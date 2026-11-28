@@ -87,9 +87,15 @@ export const keys = {
   businesses: ["businesses"] as const,
   business: (id: string) => ["business", id] as const,
 };
+const sessionClearers = new Set<() => void>();
+/** Run when the session ends, so modules can drop data they keep in memory. */
+export function onSessionCleared(clear: () => void) {
+  sessionClearers.add(clear);
+}
 export function clearSession() {
   transport.clearSession();
   queryClient.clear();
+  for (const clear of sessionClearers) clear();
 }
 
 function friendlyError(code?: string, message?: string) {
