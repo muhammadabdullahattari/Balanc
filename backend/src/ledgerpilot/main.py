@@ -6,6 +6,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -90,6 +91,18 @@ def validate_connection_budget(settings: Settings, engine: Engine) -> None:
         raise
     except Exception:
         pass
+
+
+def migration_head() -> int:
+    """The newest migration this code ships with (revisions are zero-padded numbers)."""
+    from alembic.script import ScriptDirectory
+
+    for folder in (Path(__file__).resolve().parents[2] / "migrations", Path.cwd() / "migrations"):
+        if folder.is_dir():
+            head = ScriptDirectory(str(folder)).get_current_head()
+            if head and head.isdigit():
+                return int(head)
+    raise RuntimeError("Migration scripts are missing; readiness cannot be checked.")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -395,6 +408,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return HTMLResponse(content)
 
+    expected_revision = migration_head()
+
     @application.get(
         "/health/ready",
         tags=["health"],
@@ -407,7 +422,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 version = connection.execute(
                     text("SELECT version_num FROM app.alembic_version")
                 ).scalar_one_or_none()
-                if not version or not version.isdigit() or int(version) < 39:
+                # Ready only when the schema is at least what this code expects. A newer
+                # schema is fine: older instances keep serving during a rolling deploy.
+                if not version or not version.isdigit() or int(version) < expected_revision:
                     raise ValueError
             return JSONResponse({"status": "ready"})
         except (SQLAlchemyError, ValueError):
