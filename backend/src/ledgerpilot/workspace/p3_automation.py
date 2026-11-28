@@ -45,6 +45,7 @@ from ledgerpilot.identity.mail import (
 from ledgerpilot.identity.models import MFAFactor
 from ledgerpilot.identity.security import digest, totp_counter
 from ledgerpilot.identity.security import encryption as identity_encryption
+from ledgerpilot.shared import outbound
 from ledgerpilot.shared.containment import guarded, is_hosted, operation_allowed
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema as StrictModel
@@ -802,6 +803,9 @@ def _send_whatsapp_cloud_message(
     }
 
 
+SLACK_WEBHOOK_HOSTS = frozenset({"hooks.slack.com"})
+
+
 def _send_slack_reminder_message(
     settings: Settings,
     channel: str,
@@ -819,20 +823,24 @@ def _send_slack_reminder_message(
     if webhook_url and settings.app_env != "test":
         try:
             payload = {"text": message_body}
-            req = urllib.request.Request(
+            # A business enters this URL, so it may only point at Slack.
+            reply = outbound.send(
+                "POST",
                 webhook_url,
-                data=json.dumps(payload).encode("utf-8"),
+                body=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
+                timeout=10,
+                allowed_hosts=SLACK_WEBHOOK_HOSTS,
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
-                msg_id = f"slack.webhook.{int(time.time() * 1000)}"
-                return msg_id, {
-                    "mode": "slack_webhook_live",
-                    "channel": channel,
-                    "http_status": resp.status,
-                    "response": body,
-                }
+            if not 200 <= reply.status < 300:
+                raise ValueError(f"Slack returned HTTP {reply.status}")
+            msg_id = f"slack.webhook.{int(time.time() * 1000)}"
+            return msg_id, {
+                "mode": "slack_webhook_live",
+                "channel": channel,
+                "http_status": reply.status,
+                "response": reply.body.decode("utf-8", errors="replace"),
+            }
         except Exception as exc:
             if not bot_token:
                 return f"slack.sandbox.{uuid4().hex[:12]}", {
@@ -1107,6 +1115,7 @@ def connect_workspace_reminder_channels(
         if payload.slack_workspace_name.strip():
             current["slack_workspace_name"] = payload.slack_workspace_name.strip()
         if payload.slack_webhook_url.strip():
+            outbound.check_url(payload.slack_webhook_url, allowed_hosts=SLACK_WEBHOOK_HOSTS)
             current["slack_webhook_url"] = payload.slack_webhook_url.strip()
         if payload.slack_bot_token.strip():
             current["slack_bot_token"] = payload.slack_bot_token.strip()
@@ -2051,28 +2060,27 @@ def sync_supplier_portal_invoices(
         )
     ):
         try:
-            req = urllib.request.Request(
+            portal_reply = outbound.send(
+                "GET",
                 str(conn["portal_url"]),
                 headers={
                     "Accept": "application/json, text/plain, */*",
                     "X-Portal-Username": str(conn["login_username"]),
                     "X-Portal-TOTP-Code": totp_code,
                 },
+                timeout=8,
             )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                raw_portal = resp.read().decode("utf-8", errors="replace")
-                stripe_source_note = f"live_portal_http_{resp.status}"
-                if raw_portal.strip().startswith("{"):
-                    pdata = json.loads(raw_portal)
-                    if isinstance(pdata, dict):
-                        ext_id = str(pdata.get("external_invoice_id") or pdata.get("id") or ext_id)
-                        inv_num = str(pdata.get("invoice_number") or pdata.get("number") or inv_num)
-                        if pdata.get("total_amount"):
-                            total_amt = Decimal(str(pdata["total_amount"])).quantize(
-                                Decimal("0.01")
-                            )
-                        if pdata.get("tax_amount") is not None:
-                            tax_amt = Decimal(str(pdata["tax_amount"])).quantize(Decimal("0.01"))
+            raw_portal = portal_reply.body.decode("utf-8", errors="replace")
+            stripe_source_note = f"live_portal_http_{portal_reply.status}"
+            if raw_portal.strip().startswith("{"):
+                pdata = json.loads(raw_portal)
+                if isinstance(pdata, dict):
+                    ext_id = str(pdata.get("external_invoice_id") or pdata.get("id") or ext_id)
+                    inv_num = str(pdata.get("invoice_number") or pdata.get("number") or inv_num)
+                    if pdata.get("total_amount"):
+                        total_amt = Decimal(str(pdata["total_amount"])).quantize(Decimal("0.01"))
+                    if pdata.get("tax_amount") is not None:
+                        tax_amt = Decimal(str(pdata["tax_amount"])).quantize(Decimal("0.01"))
         except Exception:
             stripe_source_note = "web_portal_totp_authenticated"
 

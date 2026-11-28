@@ -7,7 +7,6 @@ import hmac
 import json
 import secrets
 import time
-import urllib.request
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -23,6 +22,7 @@ from ledgerpilot.config import Settings
 from ledgerpilot.database import set_context
 from ledgerpilot.identity.dependencies import DB, Identity
 from ledgerpilot.reports import service as report_service
+from ledgerpilot.shared import outbound
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize
@@ -327,8 +327,11 @@ def register_webhook_endpoint(
 ) -> dict[str, Any]:
     """Register an outbound HMAC-signed webhook endpoint for workspace events."""
     authorize(db, identity, business_id, {"owner", "accountant"})
-    if not body.target_url.startswith("https://"):
-        raise DomainError("ERR_VALIDATION", "Webhook target URL must use HTTPS.", 422)
+    # Delivery checks the address again; this gives early feedback on a bad one.
+    if request.app.state.settings.app_env in {"local", "test"}:
+        outbound.check_url(body.target_url)
+    else:
+        outbound.resolve(body.target_url)
     signing_secret = f"whsec_{secrets.token_urlsafe(24)}"
     enc_secret = (
         _cipher(request.app.state.settings).encrypt(signing_secret.encode("utf-8")).decode("ascii")
@@ -405,21 +408,21 @@ def dispatch_webhook_event(
     http_code: int | None = 200
     next_retry = None
     if request.app.state.settings.app_env not in {"local", "test"}:
-        req = urllib.request.Request(
-            str(ep["target_url"]),
-            data=raw_bytes,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "X-LedgerPilot-Signature": sig,
-                "User-Agent": "LedgerPilot-Webhooks/1.0",
-            },
-        )
         try:
-            with urllib.request.urlopen(req, timeout=5.0) as resp:
-                http_code = resp.status
-                deliv_status = "delivered" if 200 <= resp.status < 300 else "queued_retry"
-        except Exception:
+            reply = outbound.send(
+                "POST",
+                str(ep["target_url"]),
+                body=raw_bytes,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-LedgerPilot-Signature": sig,
+                    "User-Agent": "LedgerPilot-Webhooks/1.0",
+                },
+                timeout=5.0,
+            )
+            http_code = reply.status
+            deliv_status = "delivered" if 200 <= reply.status < 300 else "queued_retry"
+        except (DomainError, OSError):
             http_code = None
             deliv_status = "queued_retry"
             next_retry = datetime.now(UTC) + timedelta(minutes=5)

@@ -20,6 +20,7 @@ from pydantic import SecretStr
 from ledgerpilot.config import Settings
 from ledgerpilot.connectors import router as connectors
 from ledgerpilot.identity.dependencies import db_session
+from ledgerpilot.shared import outbound as outbound_http
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.workspace import p3_automation as p3
 
@@ -160,6 +161,12 @@ def outbound(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return Reply(json.dumps({"ok": True, "messages": [{"id": "wamid.mocked"}]}).encode())
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    def send(method: str, url: str, **_k: object) -> outbound_http.Reply:
+        calls.append(url)
+        return outbound_http.Reply(200, b"ok")
+
+    monkeypatch.setattr(outbound_http, "send", send)
     return calls
 
 
@@ -210,7 +217,12 @@ def test_a_failing_business_connection_does_not_fall_back_to_the_shared_one(
         calls.append(request.full_url)
         raise urllib.error.URLError("down")
 
+    def send_fail(method: str, url: str, **_k: object) -> outbound_http.Reply:
+        calls.append(url)
+        raise OSError("down")
+
     monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr(outbound_http, "send", send_fail)
     own = "https://hooks.slack.com/services/own"
     _, result = p3._send_slack_reminder_message(
         settings("local"), "#own", "text", override_webhook_url=own
@@ -324,6 +336,7 @@ def test_failed_delivery_is_not_saved_as_sent(monkeypatch: pytest.MonkeyPatch) -
         raise urllib.error.URLError("down")
 
     monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr(outbound_http, "send", fail)
     config = {"slack_webhook_url": "https://hooks.slack.com/services/own"}
     with pytest.raises(DomainError) as error:
         dispatch(settings("local"), "slack", config, monkeypatch)

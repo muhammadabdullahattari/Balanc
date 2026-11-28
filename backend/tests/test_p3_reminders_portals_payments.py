@@ -226,6 +226,16 @@ def test_p3_live_provider_http_and_multifernet_rotation(
         return _FakeResp({"ok": True})
 
     monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen_ok)
+    from ledgerpilot.shared import outbound
+
+    sent: list[str] = []
+
+    def _send_ok(method: str, url: str, **kwargs: object) -> outbound.Reply:
+        sent.append(url)
+        assert url.startswith("https://hooks.slack.com/"), url
+        return outbound.Reply(200, b"ok")
+
+    monkeypatch.setattr(outbound, "send", _send_ok)
     live_settings = Settings(app_env="local")
 
     wa_id, wa_meta = _send_whatsapp_cloud_message(
@@ -252,6 +262,11 @@ def test_p3_live_provider_http_and_multifernet_rotation(
         raise urllib.error.URLError("upstream timeout")
 
     monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen_err)
+
+    def _send_err(method: str, url: str, **kwargs: object) -> outbound.Reply:
+        raise OSError("upstream timeout")
+
+    monkeypatch.setattr(outbound, "send", _send_err)
     _, wa_fb = _send_whatsapp_cloud_message(
         live_settings,
         "+923412685261",
