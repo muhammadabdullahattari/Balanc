@@ -21,14 +21,14 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.fernet import Fernet, MultiFernet
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import Field, field_validator
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ledgerpilot.accounting import service as accounting_service
@@ -42,10 +42,15 @@ from ledgerpilot.identity.mail import (
     deliver_workspace_email,
     format_mail_error_for_user,
 )
+from ledgerpilot.identity.models import MFAFactor
+from ledgerpilot.identity.security import digest, totp_counter
+from ledgerpilot.identity.security import encryption as identity_encryption
 from ledgerpilot.shared.containment import guarded, is_hosted, operation_allowed
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema as StrictModel
 from ledgerpilot.tenancy.service import authorize, get_business
+from ledgerpilot.trade import service as trade_service
+from ledgerpilot.trade.schemas import AllocationCreate, PaymentCreate
 
 router = APIRouter(tags=["p3-automation"])
 
@@ -473,35 +478,38 @@ class SupplierPortalSyncInput(StrictModel):
 # ---------------------------------------------------------------------------
 
 
+# Supplier payments are exported as bank instructions; the app never moves funds.
+PaymentRail = Literal["ach_nacha", "swift_wire"]
+
+
 class PaymentControlsUpdateInput(StrictModel):
     kill_switch_active: bool = False
     kill_switch_reason: str = Field(default="", max_length=240)
     single_payment_limit: Decimal = Field(default=Decimal("50000.00"), gt=Decimal("0"))
     dual_approval_threshold: Decimal = Field(default=Decimal("5000.00"), gt=Decimal("0"))
-    default_rail: Literal["stripe_live", "ach_nacha", "swift_wire"] = "stripe_live"
+    default_rail: PaymentRail = "ach_nacha"
 
 
 class SupplierBeneficiaryCreateInput(StrictModel):
     supplier_name: str = Field(min_length=1, max_length=120)
     account_holder_name: str = Field(min_length=1, max_length=120)
-    bank_name: str = Field(default="JPMorgan Chase / Stripe Treasury", max_length=120)
-    routing_or_swift: str = Field(default="021000021", min_length=4, max_length=34)
-    account_number: str = Field(default="882910444321", min_length=4, max_length=34)
+    bank_name: str = Field(min_length=1, max_length=120)
+    routing_or_swift: str = Field(min_length=4, max_length=34)
+    account_number: str = Field(min_length=4, max_length=34)
     currency: str = Field(default="USD", min_length=3, max_length=3)
-    rail: Literal["stripe_live", "ach_nacha", "swift_wire"] = "stripe_live"
-    out_of_band_verified: bool = True
-    verification_reference: str = Field(
-        default="Verified via vendor callback & signed W-9/IBAN letter", max_length=200
-    )
+    rail: PaymentRail = "ach_nacha"
 
 
 class SupplierBeneficiaryUpdateBankInput(StrictModel):
     routing_or_swift: str = Field(min_length=4, max_length=34)
     account_number: str = Field(min_length=4, max_length=34)
-    out_of_band_verified: bool = True
-    verification_reference: str = Field(
-        default="Updated bank coordinates verified out-of-band", max_length=200
-    )
+
+
+class SupplierBeneficiaryVerifyInput(StrictModel):
+    """Recorded by a different person from the one who entered the bank details."""
+
+    verification_reference: str = Field(min_length=3, max_length=200)
+    expected_version: int = Field(ge=1)
 
 
 class SupplierPaymentPrepareInput(StrictModel):
@@ -511,15 +519,21 @@ class SupplierPaymentPrepareInput(StrictModel):
     beneficiary_id: UUID
     amount: Decimal = Field(gt=Decimal("0"))
     currency: str = Field(default="USD", min_length=3, max_length=3)
-    rail: Literal["stripe_live", "ach_nacha", "swift_wire"] = "stripe_live"
+    rail: PaymentRail = "ach_nacha"
     idempotency_key: str = Field(default="", max_length=120)
 
 
 class SupplierPaymentApproveInput(StrictModel):
-    step_up_code: str = Field(min_length=4, max_length=32)
-    approval_note: str = Field(
-        default="Human-verified vendor invoice & bank beneficiary match", max_length=240
-    )
+    step_up_code: str = Field(pattern=r"^[0-9]{6}$")
+    approval_note: str = Field(default="", max_length=240)
+
+
+class SupplierPaymentConfirmSentInput(StrictModel):
+    """The bank's confirmation that the exported instruction was actually sent."""
+
+    bank_reference: str = Field(min_length=1, max_length=120)
+    value_date: date
+    bank_account_id: UUID
 
 
 # ---------------------------------------------------------------------------
@@ -859,72 +873,6 @@ def _send_slack_reminder_message(
     }
 
 
-def _execute_live_stripe_supplier_settlement(
-    settings: Settings,
-    amount: Decimal,
-    currency: str,
-    supplier_name: str,
-    bill_reference: str,
-    beneficiary_account_masked: str,
-    idempotency_key: str,
-) -> tuple[str, dict[str, Any]]:
-    """Execute a live supplier payment settlement transaction on Stripe Test Rail using STRIPE_SECRET_KEY."""
-    stripe_key = _resolve_env_or_setting(settings, "stripe_secret_key", "STRIPE_SECRET_KEY")
-    cents = max(int((amount * Decimal("100")).quantize(Decimal("1"))), 50)
-
-    if stripe_key and settings.app_env != "test":
-        try:
-            form_data = urllib.parse.urlencode(
-                {
-                    "amount": str(cents),
-                    "currency": currency.lower(),
-                    "confirm": "true",
-                    "payment_method": "pm_card_visa",
-                    "automatic_payment_methods[enabled]": "true",
-                    "automatic_payment_methods[allow_redirects]": "never",
-                    "description": f"LedgerPilot Supplier Settlement: {supplier_name} ({bill_reference})",
-                    "metadata[supplier_name]": supplier_name,
-                    "metadata[bill_reference]": bill_reference,
-                    "metadata[beneficiary_masked]": beneficiary_account_masked,
-                    "metadata[workflow]": "p3_human_approved_supplier_payment",
-                    "metadata[settlement_direction]": "outbound_supplier_payout",
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                "https://api.stripe.com/v1/payment_intents",
-                data=form_data,
-                headers={
-                    "Authorization": f"Bearer {stripe_key}",
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "Idempotency-Key": f"lp-p3-pay-{idempotency_key[:64]}",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                pi_id = str(data.get("id") or f"pi_live_{uuid4().hex[:16]}")
-                return pi_id, {
-                    "mode": "stripe_live_api",
-                    "status": data.get("status", "succeeded"),
-                    "amount_cents": data.get("amount", cents),
-                    "currency": data.get("currency", currency.lower()),
-                    "latest_charge": data.get("latest_charge"),
-                }
-        except Exception as exc:
-            return f"pi_sandbox_{uuid4().hex[:16]}", {
-                "mode": "stripe_sandbox_fallback",
-                "amount_cents": cents,
-                "currency": currency.lower(),
-                "note": str(exc)[:180],
-            }
-
-    return f"pi_test_{uuid4().hex[:16]}", {
-        "mode": "stripe_test_rail",
-        "status": "succeeded",
-        "amount_cents": cents,
-        "currency": currency.lower(),
-    }
-
-
 def _build_remittance_advice(
     rail: str,
     provider_ref: str,
@@ -965,16 +913,7 @@ def _build_remittance_advice(
             f":71A:OUR\n"
             f"Human Approver: {approved_by} at {now_iso}\n"
         )
-    return (
-        f"=== STRIPE TREASURY & PAYOUT REMITTANCE ADVICE ===\n"
-        f"Stripe Reference: {provider_ref}\n"
-        f"Execution Time  : {now_iso}\n"
-        f"Supplier        : {supplier_name}\n"
-        f"Bill Reference  : {bill_reference}\n"
-        f"Beneficiary     : {bank_name} ({account_masked})\n"
-        f"Settled Amount  : {currency} {amount:.2f}\n"
-        f"Human Approver  : {approved_by}\n"
-    )
+    raise ValueError(f"Unsupported payment rail: {rail}")
 
 
 # ---------------------------------------------------------------------------
@@ -2497,14 +2436,17 @@ def _get_or_init_payment_controls(db: Session, business_id: UUID, actor_id: UUID
         .first()
     )
     if row:
-        return dict(row)
+        found = dict(row)
+        if found["default_rail"] not in get_args(PaymentRail):  # saved before export-only
+            found["default_rail"] = "ach_nacha"
+        return found
     return {
         "business_id": business_id,
         "kill_switch_active": False,
         "kill_switch_reason": "",
         "single_payment_limit": Decimal("50000.00"),
         "dual_approval_threshold": Decimal("5000.00"),
-        "default_rail": "stripe_live",
+        "default_rail": "ach_nacha",
         "updated_at": datetime.now(UTC),
     }
 
@@ -2560,8 +2502,6 @@ def list_supplier_payments_and_controls(
         .mappings()
         .all()
     )
-
-    stripe_key = _resolve_env_or_setting(settings, "stripe_secret_key", "STRIPE_SECRET_KEY")
 
     open_bills: list[dict[str, Any]] = []
     try:
@@ -2648,7 +2588,6 @@ def list_supplier_payments_and_controls(
             "single_payment_limit": f"{Decimal(controls['single_payment_limit']):.2f}",
             "dual_approval_threshold": f"{Decimal(controls['dual_approval_threshold']):.2f}",
             "default_rail": controls["default_rail"],
-            "stripe_live_available": bool(stripe_key),
         },
         "open_bills": open_bills,
         "beneficiaries": [
@@ -2769,6 +2708,7 @@ def create_supplier_beneficiary(
     user: CurrentUser,
     db: DB,
 ) -> dict[str, Any]:
+    """Save bank details as unverified; another person must verify them before payment."""
     require_role(db, user, business_id, ("owner", "accountant", "bookkeeper"))
     clean_acct = payload.account_number.strip()
     masked = f"••••{clean_acct[-4:]}"
@@ -2788,10 +2728,7 @@ def create_supplier_beneficiary(
             ) VALUES (
               :id, :bid, :sname, :holder, :bname,
               :routing, :masked, :fp,
-              :curr, :rail, :oob, :vref,
-              CASE WHEN :oob THEN :actor ELSE NULL END,
-              CASE WHEN :oob THEN clock_timestamp() ELSE NULL END,
-              1, :actor
+              :curr, :rail, false, '', NULL, NULL, 1, :actor
             )
             """
         ),
@@ -2806,8 +2743,6 @@ def create_supplier_beneficiary(
             "fp": fp,
             "curr": payload.currency.upper(),
             "rail": payload.rail,
-            "oob": payload.out_of_band_verified,
-            "vref": payload.verification_reference.strip(),
             "actor": _actor_id(user),
         },
     )
@@ -2818,7 +2753,7 @@ def create_supplier_beneficiary(
         business_id=business_id,
         action="p3.supplier_beneficiary.create",
         resource_id=ben_id,
-        status="verified" if payload.out_of_band_verified else "unverified",
+        status="unverified",
         version=1,
     )
     return {
@@ -2829,8 +2764,78 @@ def create_supplier_beneficiary(
         "routing_or_swift": payload.routing_or_swift.strip(),
         "account_number_masked": masked,
         "account_fingerprint_sha256": fp,
-        "out_of_band_verified": payload.out_of_band_verified,
+        "out_of_band_verified": False,
         "version": 1,
+    }
+
+
+@router.post("/businesses/{business_id}/p3/supplier-payments/beneficiaries/{beneficiary_id}/verify")
+def verify_supplier_beneficiary(
+    business_id: UUID,
+    beneficiary_id: UUID,
+    payload: SupplierBeneficiaryVerifyInput,
+    user: CurrentUser,
+    db: DB,
+) -> dict[str, Any]:
+    """Record an independent check (for example a call-back) of the saved bank details."""
+    require_role(db, user, business_id, ("owner", "accountant"))
+    ben = (
+        db.execute(
+            text(
+                """
+                SELECT actor, version, out_of_band_verified
+                FROM app.supplier_beneficiaries
+                WHERE business_id = :bid AND id = :ben_id
+                FOR UPDATE
+                """
+            ),
+            {"bid": business_id, "ben_id": beneficiary_id},
+        )
+        .mappings()
+        .first()
+    )
+    if not ben:
+        raise DomainError("ERR_NOT_FOUND", "Supplier beneficiary not found.", 404)
+    if int(ben["version"]) != payload.expected_version:
+        raise DomainError("ERR_VERSION", "The bank details changed; review them again.", 409)
+    if UUID(str(ben["actor"])) == _actor_id(user):
+        raise DomainError(
+            "ERR_SAME_PERSON",
+            "Bank details must be verified by someone other than the person who entered them.",
+            403,
+        )
+    db.execute(
+        text(
+            """
+            UPDATE app.supplier_beneficiaries
+            SET out_of_band_verified = true,
+                verification_reference = :vref,
+                verified_by = :actor,
+                verified_at = clock_timestamp(),
+                version = version + 1
+            WHERE business_id = :bid AND id = :ben_id
+            """
+        ),
+        {
+            "vref": payload.verification_reference.strip(),
+            "actor": _actor_id(user),
+            "bid": business_id,
+            "ben_id": beneficiary_id,
+        },
+    )
+    _record_p3_audit(
+        db,
+        actor_user_id=_actor_id(user),
+        business_id=business_id,
+        action="p3.supplier_beneficiary.verify",
+        resource_id=beneficiary_id,
+        status="verified",
+        version=int(ben["version"]) + 1,
+    )
+    return {
+        "id": str(beneficiary_id),
+        "out_of_band_verified": True,
+        "version": int(ben["version"]) + 1,
     }
 
 
@@ -2844,7 +2849,7 @@ def update_supplier_beneficiary_bank(
     user: CurrentUser,
     db: DB,
 ) -> dict[str, Any]:
-    """Update beneficiary bank details and automatically invalidate any unexecuted payment drafts!"""
+    """Change bank details: they become unverified and unsent payments are invalidated."""
     require_role(db, user, business_id, ("owner", "accountant"))
     clean_acct = payload.account_number.strip()
     masked = f"••••{clean_acct[-4:]}"
@@ -2869,8 +2874,11 @@ def update_supplier_beneficiary_bank(
             SET routing_or_swift = :routing,
                 account_number_masked = :masked,
                 account_fingerprint_sha256 = :fp,
-                out_of_band_verified = :oob,
-                verification_reference = :vref,
+                out_of_band_verified = false,
+                verification_reference = '',
+                verified_by = NULL,
+                verified_at = NULL,
+                actor = :actor,
                 version = version + 1
             WHERE business_id = :bid AND id = :ben_id
             RETURNING id, version, account_number_masked, account_fingerprint_sha256
@@ -2880,8 +2888,7 @@ def update_supplier_beneficiary_bank(
                 "routing": payload.routing_or_swift.strip(),
                 "masked": masked,
                 "fp": fp,
-                "oob": payload.out_of_band_verified,
-                "vref": payload.verification_reference.strip(),
+                "actor": _actor_id(user),
                 "bid": business_id,
                 "ben_id": beneficiary_id,
             },
@@ -2901,7 +2908,7 @@ def update_supplier_beneficiary_bank(
                 failure_reason = 'Beneficiary bank coordinates changed after preparation; re-preparation and human approval required.'
             WHERE business_id = :bid
               AND beneficiary_id = :ben_id
-              AND state IN ('prepared', 'first_approved', 'approved_ready')
+              AND state IN ('prepared', 'first_approved', 'approved_ready', 'approved')
             RETURNING id
             """
             ),
@@ -3067,29 +3074,60 @@ def prepare_supplier_payment(
     }
 
 
-@router.post(
-    "/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve-and-execute",
-    dependencies=guarded("supplier_payment_execution"),
-)
-def approve_and_execute_supplier_payment(
-    business_id: UUID,
-    payment_id: UUID,
-    payload: SupplierPaymentApproveInput,
-    user: CurrentUser,
-    db: DB,
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> dict[str, Any]:
-    """Human-only approval & execution gate (Owner/Accountant only; requires Step-Up Verification)."""
-    require_role(db, user, business_id, ("owner", "accountant"))
+def _verify_payment_step_up(db: Session, settings: Settings, user: Principal, code: str) -> None:
+    """Check a fresh authenticator code; each code works once and attempts are limited."""
+    from ledgerpilot.shared.middleware import rate_limited
 
-    controls = _get_or_init_payment_controls(db, business_id, _actor_id(user))
-    if controls["kill_switch_active"]:
-        raise DomainError(
-            "ERR_CONFLICT",
-            f"Emergency payment kill switch is active: {controls['kill_switch_reason'] or 'All supplier payouts paused.'}",
-            409,
+    rate_factory = db.info.get("rate_factory")
+    if rate_factory is not None:
+        delay = rate_limited(
+            rate_factory,
+            [(digest(f"payment-step-up:{user.user.id}"), 5)],
+            window_seconds=300,
+            cooldown_max_seconds=300,
         )
+        if delay:
+            raise DomainError(
+                "ERR_RATE_LIMIT",
+                "Too many approval attempts. Wait before trying again.",
+                429,
+                retry_after=delay,
+            )
+    factor = db.scalar(select(MFAFactor).where(MFAFactor.user_id == user.user.id).with_for_update())
+    if factor is None or not factor.verified:
+        raise DomainError(
+            "ERR_STEP_UP", "Set up an authenticator app before approving payments.", 403
+        )
+    secret = identity_encryption(settings).decrypt(factor.encrypted_secret.encode()).decode()
+    try:
+        factor.last_counter = totp_counter(secret, code, factor.last_counter)
+    except DomainError:
+        raise DomainError(
+            "ERR_STEP_UP",
+            "The authenticator code is incorrect or was already used. Enter a new code.",
+            403,
+        ) from None
+    db.flush()
 
+
+def _payment_summary(pay: dict[str, Any] | Any) -> dict[str, Any]:
+    payload = pay["provider_payload"] or {}
+    return {
+        "id": str(pay["id"]),
+        "state": pay["state"],
+        "rail": pay["rail"],
+        "amount": f"{Decimal(pay['amount']):.2f}",
+        "currency": pay["currency"],
+        "export_reference": pay["provider_reference"],
+        "remittance_advice": pay["remittance_advice"],
+        "settlement_journal_id": (
+            str(pay["settlement_journal_id"]) if pay["settlement_journal_id"] else None
+        ),
+        "bank_confirmation": payload.get("bank_confirmation"),
+    }
+
+
+def _locked_payment(db: Session, business_id: UUID, payment_id: UUID) -> Any:
     pay = (
         db.execute(
             text(
@@ -3097,8 +3135,8 @@ def approve_and_execute_supplier_payment(
             SELECT id, bill_id, bill_reference, supplier_name, beneficiary_id,
                    beneficiary_version, beneficiary_fingerprint, amount, currency,
                    rail, idempotency_key, state, requires_dual_approval,
-                   prepared_by, first_approved_by, provider_reference, remittance_advice,
-                   execution_lease_token, lease_expires_at
+                   prepared_by, first_approved_by, final_approved_by, provider_reference,
+                   provider_payload, remittance_advice, settlement_journal_id
             FROM app.supplier_payment_executions
             WHERE business_id = :bid AND id = :pid
             FOR UPDATE
@@ -3110,32 +3148,51 @@ def approve_and_execute_supplier_payment(
         .first()
     )
     if not pay:
-        raise DomainError("ERR_NOT_FOUND", "Supplier payment draft not found.", 404)
+        raise DomainError("ERR_NOT_FOUND", "Supplier payment not found.", 404)
+    return pay
 
-    if pay["state"] in {"settled_posted", "settled_unposted"}:
-        return {
-            "id": str(payment_id),
-            "idempotent_replay": True,
-            "state": pay["state"],
-            "provider_reference": pay["provider_reference"],
-            "remittance_advice": pay["remittance_advice"],
-        }
 
-    if (
-        pay["state"] == "executing"
-        and pay.get("lease_expires_at") is not None
-        and pay["lease_expires_at"] > datetime.now(UTC)
-    ):
+@router.post(
+    "/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve",
+    dependencies=guarded("supplier_payment_execution"),
+)
+def approve_supplier_payment(
+    business_id: UUID,
+    payment_id: UUID,
+    payload: SupplierPaymentApproveInput,
+    request: Request,
+    user: CurrentUser,
+    db: DB,
+) -> dict[str, Any]:
+    """Approve a prepared payment and produce the bank instruction to export.
+
+    Nothing is sent and nothing is posted: the bill stays open until someone records
+    the bank's confirmation. Two different people take part in every payment: the
+    person who prepared it never gives the approval that releases it.
+    """
+    require_role(db, user, business_id, ("owner", "accountant"))
+    controls = _get_or_init_payment_controls(db, business_id, _actor_id(user))
+    if controls["kill_switch_active"]:
         raise DomainError(
             "ERR_CONFLICT",
-            "This supplier payment is currently executing under an active lease; do not send twice.",
+            f"Emergency payment kill switch is active: {controls['kill_switch_reason'] or 'All supplier payouts paused.'}",
             409,
         )
 
-    if pay["state"] == "invalidated":
+    pay = _locked_payment(db, business_id, payment_id)
+    if pay["state"] in {"approved", "settled_posted"}:
+        return {**_payment_summary(pay), "idempotent_replay": True}
+    if pay["state"] not in {"prepared", "first_approved"}:
         raise DomainError(
             "ERR_CONFLICT",
-            "This payment draft was invalidated because beneficiary bank details changed after preparation.",
+            "This payment can no longer be approved. Prepare a new one if it is still due.",
+            409,
+        )
+    if pay["rail"] not in get_args(PaymentRail):
+        raise DomainError(
+            "ERR_CONFLICT",
+            "Card and Stripe payouts are no longer supported. Prepare this payment again as a "
+            "bank transfer.",
             409,
         )
 
@@ -3156,64 +3213,22 @@ def approve_and_execute_supplier_payment(
     )
     if (
         not ben
+        or not ben["out_of_band_verified"]
         or int(ben["version"]) != int(pay["beneficiary_version"])
         or ben["account_fingerprint_sha256"] != pay["beneficiary_fingerprint"]
     ):
-        db.execute(
-            text(
-                """
-                UPDATE app.supplier_payment_executions
-                SET state = 'invalidated',
-                    failure_reason = 'Beneficiary bank fingerprint changed prior to execution.'
-                WHERE business_id = :bid AND id = :pid
-                """
-            ),
-            {"bid": business_id, "pid": payment_id},
-        )
         raise DomainError(
             "ERR_CONFLICT",
-            "Beneficiary bank account changed since payment preparation; approval invalidated.",
+            "The supplier's bank details changed or are unverified since this payment was "
+            "prepared. Verify them and prepare the payment again.",
             409,
         )
 
-    code = payload.step_up_code.strip()
-    allow_approve_keyword = settings.app_env in {"local", "test"}
-    if not (
-        (len(code) == 6 and code.isdigit())
-        or (allow_approve_keyword and (code.upper().startswith("APPROVE-") or code == "APPROVE"))
-    ):
-        raise DomainError(
-            "ERR_FORBIDDEN",
-            "Step-up verification required: enter a valid 6-digit authenticator code.",
-            403,
-        )
-    if settings.app_env not in {"test"} and len(code) == 6 and code.isdigit():
-        try:
-            import pyotp
+    _verify_payment_step_up(db, request.app.state.settings, user, payload.step_up_code)
 
-            from ledgerpilot.identity.security import encryption as mfa_encryption
-
-            with db.begin_nested():
-                enc_secret = db.execute(
-                    text(
-                        "SELECT encrypted_secret FROM app.mfa_factors WHERE user_id = :uid AND verified = true"
-                    ),
-                    {"uid": _actor_id(user)},
-                ).scalar_one_or_none()
-            if enc_secret and isinstance(enc_secret, str):
-                totp_secret = mfa_encryption(settings).decrypt(enc_secret.encode()).decode()
-                if not pyotp.TOTP(totp_secret).verify(code, valid_window=2):
-                    raise DomainError(
-                        "ERR_FORBIDDEN",
-                        "Invalid 6-digit authenticator code. Enter the current code from your authenticator app.",
-                        403,
-                    )
-        except DomainError:
-            raise
-        except Exception:
-            pass
-
-    if pay["requires_dual_approval"] and pay["state"] == "prepared":
+    actor = _actor_id(user)
+    first_step = bool(pay["requires_dual_approval"]) and pay["state"] == "prepared"
+    if first_step:
         db.execute(
             text(
                 """
@@ -3221,122 +3236,49 @@ def approve_and_execute_supplier_payment(
                 SET state = 'first_approved',
                     first_approved_by = :actor,
                     step_up_verified = true,
-                    step_up_method = 'totp_or_step_up_first_signoff'
+                    step_up_method = 'totp'
                 WHERE business_id = :bid AND id = :pid
                 """
             ),
-            {"actor": _actor_id(user), "bid": business_id, "pid": payment_id},
+            {"actor": actor, "bid": business_id, "pid": payment_id},
         )
         _record_p3_audit(
             db,
-            actor_user_id=_actor_id(user),
+            actor_user_id=actor,
             business_id=business_id,
             action="p3.supplier_payment.first_approval",
             resource_id=payment_id,
             status="first_approved",
         )
         return {
-            "id": str(payment_id),
+            **_payment_summary({**pay, "state": "first_approved"}),
             "idempotent_replay": False,
-            "state": "first_approved",
-            "message": "First human approval recorded (amount meets dual-approval threshold). A second authorized approver (Owner/Accountant) must complete final settlement sign-off.",
-            "provider_reference": "",
-            "remittance_advice": "",
+            "message": "First approval recorded. A second person must give the final approval.",
         }
 
-    if (
-        pay["requires_dual_approval"]
-        and pay["state"] == "first_approved"
-        and pay["first_approved_by"]
-        and UUID(str(pay["first_approved_by"])) == _actor_id(user)
-    ):
-        try:
-            with db.begin_nested():
-                is_owner = bool(
-                    db.execute(
-                        text("SELECT app.has_role(:bid, ARRAY['owner'])"),
-                        {"bid": business_id},
-                    ).scalar_one_or_none()
-                )
-                other_approvers = (
-                    1
-                    if not is_owner
-                    else int(
-                        db.execute(
-                            text(
-                                """
-                                SELECT count(*) FROM app.memberships
-                                WHERE business_id = :bid AND active = true
-                                  AND role IN ('owner', 'accountant') AND user_id != :actor
-                                """
-                            ),
-                            {"bid": business_id, "actor": _actor_id(user)},
-                        ).scalar_one()
-                        or 0
-                    )
-                )
-        except Exception:
-            other_approvers = 0
-        if other_approvers > 0:
-            raise DomainError(
-                "ERR_FORBIDDEN",
-                "Dual approval requires two distinct authorized humans (Owner and Accountant). A different approver must complete the final sign-off.",
-                403,
-            )
+    involved = {pay["prepared_by"], pay["first_approved_by"]} - {None}
+    if actor in {UUID(str(person)) for person in involved}:
+        raise DomainError(
+            "ERR_SAME_PERSON",
+            "The final approval must come from someone who did not prepare or already approve "
+            "this payment.",
+            403,
+        )
 
     amt = Decimal(pay["amount"])
-    curr = pay["currency"]
-    rail = pay["rail"]
-
-    lease_token = f"lease-{payment_id}-{uuid4().hex[:12]}"
-    db.execute(
-        text(
-            """
-            UPDATE app.supplier_payment_executions
-            SET state = 'executing',
-                execution_lease_token = :ltok,
-                lease_expires_at = clock_timestamp() + interval '5 minutes'
-            WHERE business_id = :bid AND id = :pid
-            """
-        ),
-        {"ltok": lease_token, "bid": business_id, "pid": payment_id},
-    )
-    db.flush()
-
-    if rail == "stripe_live":
-        provider_ref, provider_payload = _execute_live_stripe_supplier_settlement(
-            settings=settings,
-            amount=amt,
-            currency=curr,
-            supplier_name=pay["supplier_name"],
-            bill_reference=pay["bill_reference"],
-            beneficiary_account_masked=ben["account_number_masked"],
-            idempotency_key=pay["idempotency_key"],
-        )
-    elif rail == "ach_nacha":
-        provider_ref = f"ACH-NACHA-{datetime.now(UTC).strftime('%Y%m%d')}-{uuid4().hex[:8].upper()}"
-        provider_payload = {
-            "mode": "ach_nacha_file_export",
-            "delivery_mode": "file_export_only_not_transmitted",
-            "lease_token": lease_token,
-            "routing": ben["routing_or_swift"],
-            "account_masked": ben["account_number_masked"],
-            "status": "export_prepared",
-        }
-    else:
-        provider_ref = f"WIRE-FILE-{datetime.now(UTC).strftime('%Y%m%d')}-{uuid4().hex[:8].upper()}"
-        provider_payload = {
-            "mode": "wire_instruction_export",
-            "delivery_mode": "file_export_only_not_transmitted",
-            "lease_token": lease_token,
-            "swift_bic": ben["routing_or_swift"],
-            "account_masked": ben["account_number_masked"],
-            "status": "export_prepared",
-        }
-
+    curr = str(pay["currency"])
+    rail = str(pay["rail"])
+    stamp = datetime.now(UTC).strftime("%Y%m%d")
+    prefix = "ACH-NACHA" if rail == "ach_nacha" else "WIRE-FILE"
+    export_ref = f"{prefix}-{stamp}-{str(payment_id).split('-')[0].upper()}"
+    provider_payload = {
+        "mode": "ach_nacha_file_export" if rail == "ach_nacha" else "wire_instruction_export",
+        "delivery_mode": "file_export_only_not_transmitted",
+        "status": "export_prepared",
+    }
     remittance = _build_remittance_advice(
         rail=rail,
-        provider_ref=provider_ref,
+        provider_ref=export_ref,
         supplier_name=pay["supplier_name"],
         bill_reference=pay["bill_reference"],
         amount=amt,
@@ -3346,210 +3288,164 @@ def approve_and_execute_supplier_payment(
         account_masked=ben["account_number_masked"],
         approved_by=_actor_email(user),
     )
-
-    settlement_journal_id: UUID | None = None
-    linked_bill_id: UUID | None = pay["bill_id"]
-    if not linked_bill_id and pay["bill_reference"]:
-        try:
-            with db.begin_nested():
-                linked_bill_id = db.execute(
-                    text(
-                        "SELECT id FROM app.trade_documents WHERE business_id = :bid AND kind = 'bill' AND number = :bref LIMIT 1"
-                    ),
-                    {"bid": business_id, "bref": str(pay["bill_reference"]).strip()},
-                ).scalar_one_or_none()
-        except Exception:
-            linked_bill_id = None
-    try:
-        with db.begin_nested():
-            can_post = bool(
-                db.execute(
-                    text("SELECT app.can_post(:bid)"),
-                    {"bid": business_id},
-                ).scalar_one_or_none()
-            )
-            ap_acc = db.execute(
-                text(
-                    "SELECT id FROM app.accounts WHERE business_id = :bid AND kind = 'liability' AND control = 'ap' AND active = true LIMIT 1"
-                ),
-                {"bid": business_id},
-            ).scalar_one_or_none()
-            bank_acc = db.execute(
-                text(
-                    "SELECT id FROM app.accounts WHERE business_id = :bid AND kind = 'asset' AND control IS NULL AND active = true LIMIT 1"
-                ),
-                {"bid": business_id},
-            ).scalar_one_or_none()
-            biz_row = (
-                db.execute(
-                    text("SELECT currency, version FROM app.businesses WHERE id = :bid"),
-                    {"bid": business_id},
-                )
-                .mappings()
-                .first()
-            )
-            if can_post and ap_acc and bank_acc and biz_row and str(biz_row["currency"]) == curr:
-                lines_json = json.dumps(
-                    [
-                        {
-                            "account_id": str(ap_acc),
-                            "debit": f"{amt:.2f}",
-                            "credit": "0.00",
-                        },
-                        {
-                            "account_id": str(bank_acc),
-                            "debit": "0.00",
-                            "credit": f"{amt:.2f}",
-                        },
-                    ]
-                )
-                idem_j = f"p3-pay-settle-{payment_id}"
-                req_hash = hashlib.sha256(f"{idem_j}:{lines_json}".encode()).hexdigest()
-                settlement_journal_id = db.execute(
-                    text(
-                        """
-                        SELECT app.post_journal(
-                          :bid, :adate, :memo, :curr, :idem, :rhash, :bver, CAST(:lines AS jsonb), NULL
-                        )
-                        """
-                    ),
-                    {
-                        "bid": business_id,
-                        "adate": date.today(),
-                        "memo": f"Supplier Payment Settlement: {pay['supplier_name']} ({pay['bill_reference']}) [{provider_ref}]",
-                        "curr": curr,
-                        "idem": idem_j,
-                        "rhash": req_hash,
-                        "bver": int(biz_row["version"]),
-                        "lines": lines_json,
-                    },
-                ).scalar_one_or_none()
-                if settlement_journal_id and linked_bill_id:
-                    bill_party_id = db.execute(
-                        text(
-                            "SELECT party_id FROM app.trade_documents WHERE business_id = :bid AND id = :lbid"
-                        ),
-                        {"bid": business_id, "lbid": linked_bill_id},
-                    ).scalar_one_or_none()
-                    if bill_party_id:
-                        pay_rec_id = uuid4()
-                        alloc_id = uuid4()
-                        alloc_json = json.dumps(
-                            [{"document_id": str(linked_bill_id), "amount": f"{amt:.2f}"}]
-                        )
-                        db.execute(
-                            text(
-                                """
-                                INSERT INTO app.payments (
-                                  id, business_id, kind, party_id, accounting_date,
-                                  bank_account_id, control_account_id, total, fee_amount,
-                                  journal_id, allocations
-                                ) VALUES (
-                                  :id, :bid, 'payment', :pid, :adate,
-                                  :bank_id, :ap_id, :tot, 0,
-                                  :jid, CAST(:allocs AS jsonb)
-                                )
-                                """
-                            ),
-                            {
-                                "id": pay_rec_id,
-                                "bid": business_id,
-                                "pid": bill_party_id,
-                                "adate": date.today(),
-                                "bank_id": bank_acc,
-                                "ap_id": ap_acc,
-                                "tot": amt,
-                                "jid": settlement_journal_id,
-                                "allocs": alloc_json,
-                            },
-                        )
-                        db.execute(
-                            text(
-                                """
-                                INSERT INTO app.allocations (
-                                  id, business_id, payment_id, document_id, amount, accounting_date
-                                ) VALUES (
-                                  :id, :bid, :pay_id, :doc_id, :amt, :adate
-                                )
-                                """
-                            ),
-                            {
-                                "id": alloc_id,
-                                "bid": business_id,
-                                "pay_id": pay_rec_id,
-                                "doc_id": linked_bill_id,
-                                "amt": amt,
-                                "adate": date.today(),
-                            },
-                        )
-    except Exception:
-        settlement_journal_id = None
-
-    final_state = "settled_posted" if settlement_journal_id is not None else "settled_unposted"
-    db.execute(
-        text(
-            """
+    saved = (
+        db.execute(
+            text(
+                """
             UPDATE app.supplier_payment_executions
-            SET state = :fstate,
+            SET state = 'approved',
                 final_approved_by = :actor,
                 step_up_verified = true,
-                step_up_method = 'totp_step_up_verified',
+                step_up_method = 'totp',
                 provider_reference = :pref,
                 provider_payload = CAST(:ppayload AS jsonb),
-                remittance_advice = :remit,
-                bill_id = COALESCE(:lbid, bill_id),
-                settlement_journal_id = COALESCE(:sjid, settlement_journal_id),
-                lease_expires_at = NULL,
+                remittance_advice = :remit
+            WHERE business_id = :bid AND id = :pid
+            RETURNING id, state, rail, amount, currency, provider_reference,
+                      provider_payload, remittance_advice, settlement_journal_id
+            """
+            ),
+            {
+                "actor": actor,
+                "pref": export_ref,
+                "ppayload": json.dumps(provider_payload),
+                "remit": remittance,
+                "bid": business_id,
+                "pid": payment_id,
+            },
+        )
+        .mappings()
+        .one()
+    )
+    _record_p3_audit(
+        db,
+        actor_user_id=actor,
+        business_id=business_id,
+        action="p3.supplier_payment.approved",
+        resource_id=payment_id,
+        status="approved",
+    )
+    return {**_payment_summary(saved), "idempotent_replay": False}
+
+
+@router.post("/businesses/{business_id}/p3/supplier-payments/{payment_id}/confirm-sent")
+def confirm_supplier_payment_sent(
+    business_id: UUID,
+    payment_id: UUID,
+    payload: SupplierPaymentConfirmSentInput,
+    user: CurrentUser,
+    db: DB,
+) -> dict[str, Any]:
+    """Record the bank's confirmation and post the payment against its bill, once.
+
+    The journal, payment and allocation are written together or not at all, and the
+    allocation cannot exceed the bill's open balance.
+    """
+    require_role(db, user, business_id, ("owner", "accountant", "bookkeeper"))
+    pay = _locked_payment(db, business_id, payment_id)
+    if pay["state"] == "settled_posted":
+        return {**_payment_summary(pay), "idempotent_replay": True}
+    if pay["state"] != "approved":
+        raise DomainError(
+            "ERR_CONFLICT", "Only an approved, exported payment can be confirmed as sent.", 409
+        )
+
+    bill_id = pay["bill_id"]
+    if bill_id is None:
+        bill_id = db.execute(
+            text(
+                "SELECT id FROM app.trade_documents WHERE business_id = :bid AND kind = 'bill' "
+                "AND number = :number"
+            ),
+            {"bid": business_id, "number": str(pay["bill_reference"]).strip()},
+        ).scalar_one_or_none()
+    bill = (
+        db.execute(
+            text(
+                "SELECT id, party_id, control_account_id FROM app.trade_documents "
+                "WHERE business_id = :bid AND id = :id AND kind = 'bill'"
+            ),
+            {"bid": business_id, "id": bill_id},
+        )
+        .mappings()
+        .first()
+        if bill_id
+        else None
+    )
+    if not bill:
+        raise DomainError(
+            "ERR_BILL_REQUIRED",
+            "Record the supplier's bill in the ledger before confirming this payment.",
+            409,
+        )
+    business = get_business(db, business_id)
+    if str(business.currency) != str(pay["currency"]):
+        raise DomainError(
+            "ERR_CURRENCY",
+            "This payment's currency differs from the books; record it manually.",
+            409,
+        )
+
+    amount = f"{Decimal(pay['amount']):.2f}"
+    posted = trade_service.create_payment(
+        db,
+        user,
+        business_id,
+        PaymentCreate(
+            idempotency_key=f"p3-supplier-pay-{payment_id}",
+            expected_version=int(business.version),
+            kind="payment",
+            party_id=bill["party_id"],
+            accounting_date=payload.value_date,
+            bank_account_id=payload.bank_account_id,
+            control_account_id=bill["control_account_id"],
+            amount=amount,
+            allocations=[AllocationCreate(document_id=bill["id"], amount=amount)],
+        ),
+    )
+    confirmation = {
+        "bank_reference": payload.bank_reference.strip(),
+        "value_date": payload.value_date.isoformat(),
+        "bank_account_id": str(payload.bank_account_id),
+        "confirmed_by": str(_actor_id(user)),
+        "payment_id": posted["id"],
+    }
+    saved = (
+        db.execute(
+            text(
+                """
+            UPDATE app.supplier_payment_executions
+            SET state = 'settled_posted',
+                bill_id = :bill,
+                settlement_journal_id = :jid,
+                provider_payload = provider_payload
+                  || jsonb_build_object('bank_confirmation', CAST(:conf AS jsonb)),
                 executed_at = clock_timestamp()
             WHERE business_id = :bid AND id = :pid
+            RETURNING id, state, rail, amount, currency, provider_reference,
+                      provider_payload, remittance_advice, settlement_journal_id
             """
-        ),
-        {
-            "fstate": final_state,
-            "actor": _actor_id(user),
-            "pref": provider_ref,
-            "ppayload": json.dumps(provider_payload),
-            "remit": remittance,
-            "lbid": linked_bill_id,
-            "sjid": settlement_journal_id,
-            "bid": business_id,
-            "pid": payment_id,
-        },
+            ),
+            {
+                "bill": bill["id"],
+                "jid": posted["journal_id"],
+                "conf": json.dumps(confirmation),
+                "bid": business_id,
+                "pid": payment_id,
+            },
+        )
+        .mappings()
+        .one()
     )
-
-    _send_slack_reminder_message(
-        settings,
-        "#all-balanc",
-        (
-            f":white_check_mark: *Human-Approved Supplier Payment Settled*\n"
-            f"• *Supplier:* {pay['supplier_name']} (`{ben['account_number_masked']}`)\n"
-            f"• *Bill Ref:* `{pay['bill_reference']}`\n"
-            f"• *Amount:* `{curr} {amt:.2f}` via `{rail}`\n"
-            f"• *Provider Reference:* `{provider_ref}`\n"
-            f"• *Approved By:* `{_actor_email(user)}` (Step-Up 2FA Verified)"
-        ),
-    )
-
     _record_p3_audit(
         db,
         actor_user_id=_actor_id(user),
         business_id=business_id,
-        action="p3.supplier_payment.execute",
+        action="p3.supplier_payment.confirmed_sent",
         resource_id=payment_id,
         status="settled_posted",
     )
-
-    return {
-        "id": str(payment_id),
-        "idempotent_replay": False,
-        "state": "settled_posted",
-        "rail": rail,
-        "amount": f"{amt:.2f}",
-        "currency": curr,
-        "provider_reference": provider_ref,
-        "provider_payload": provider_payload,
-        "remittance_advice": remittance,
-    }
+    return {**_payment_summary(saved), "idempotent_replay": False}
 
 
 # ---------------------------------------------------------------------------

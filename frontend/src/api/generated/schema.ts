@@ -3955,7 +3955,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create Supplier Beneficiary */
+        /**
+         * Create Supplier Beneficiary
+         * @description Save bank details as unverified; another person must verify them before payment.
+         */
         post: operations["create_supplier_beneficiary_api_v1_businesses__business_id__p3_supplier_payments_beneficiaries_post"];
         delete?: never;
         options?: never;
@@ -3974,9 +3977,29 @@ export interface paths {
         put?: never;
         /**
          * Update Supplier Beneficiary Bank
-         * @description Update beneficiary bank details and automatically invalidate any unexecuted payment drafts!
+         * @description Change bank details: they become unverified and unsent payments are invalidated.
          */
         post: operations["update_supplier_beneficiary_bank_api_v1_businesses__business_id__p3_supplier_payments_beneficiaries__beneficiary_id__update_bank_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/businesses/{business_id}/p3/supplier-payments/beneficiaries/{beneficiary_id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Supplier Beneficiary
+         * @description Record an independent check (for example a call-back) of the saved bank details.
+         */
+        post: operations["verify_supplier_beneficiary_api_v1_businesses__business_id__p3_supplier_payments_beneficiaries__beneficiary_id__verify_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4017,7 +4040,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve-and-execute": {
+    "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve": {
         parameters: {
             query?: never;
             header?: never;
@@ -4027,10 +4050,37 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Approve And Execute Supplier Payment
-         * @description Human-only approval & execution gate (Owner/Accountant only; requires Step-Up Verification).
+         * Approve Supplier Payment
+         * @description Approve a prepared payment and produce the bank instruction to export.
+         *
+         *     Nothing is sent and nothing is posted: the bill stays open until someone records
+         *     the bank's confirmation. Two different people take part in every payment: the
+         *     person who prepared it never gives the approval that releases it.
          */
-        post: operations["approve_and_execute_supplier_payment_api_v1_businesses__business_id__p3_supplier_payments__payment_id__approve_and_execute_post"];
+        post: operations["approve_supplier_payment_api_v1_businesses__business_id__p3_supplier_payments__payment_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/confirm-sent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Supplier Payment Sent
+         * @description Record the bank's confirmation and post the payment against its bill, once.
+         *
+         *     The journal, payment and allocation are written together or not at all, and the
+         *     allocation cannot exceed the bill's open balance.
+         */
+        post: operations["confirm_supplier_payment_sent_api_v1_businesses__business_id__p3_supplier_payments__payment_id__confirm_sent_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11682,10 +11732,10 @@ export interface components {
         PaymentControlsUpdateInput: {
             /**
              * Default Rail
-             * @default stripe_live
+             * @default ach_nacha
              * @enum {string}
              */
-            default_rail: "stripe_live" | "ach_nacha" | "swift_wire";
+            default_rail: "ach_nacha" | "swift_wire";
             /**
              * Dual Approval Threshold
              * @default 5000.00
@@ -13756,15 +13806,9 @@ export interface components {
         SupplierBeneficiaryCreateInput: {
             /** Account Holder Name */
             account_holder_name: string;
-            /**
-             * Account Number
-             * @default 882910444321
-             */
+            /** Account Number */
             account_number: string;
-            /**
-             * Bank Name
-             * @default JPMorgan Chase / Stripe Treasury
-             */
+            /** Bank Name */
             bank_name: string;
             /**
              * Currency
@@ -13772,55 +13816,60 @@ export interface components {
              */
             currency: string;
             /**
-             * Out Of Band Verified
-             * @default true
-             */
-            out_of_band_verified: boolean;
-            /**
              * Rail
-             * @default stripe_live
+             * @default ach_nacha
              * @enum {string}
              */
-            rail: "stripe_live" | "ach_nacha" | "swift_wire";
-            /**
-             * Routing Or Swift
-             * @default 021000021
-             */
+            rail: "ach_nacha" | "swift_wire";
+            /** Routing Or Swift */
             routing_or_swift: string;
             /** Supplier Name */
             supplier_name: string;
-            /**
-             * Verification Reference
-             * @default Verified via vendor callback & signed W-9/IBAN letter
-             */
-            verification_reference: string;
         };
         /** SupplierBeneficiaryUpdateBankInput */
         SupplierBeneficiaryUpdateBankInput: {
             /** Account Number */
             account_number: string;
-            /**
-             * Out Of Band Verified
-             * @default true
-             */
-            out_of_band_verified: boolean;
             /** Routing Or Swift */
             routing_or_swift: string;
-            /**
-             * Verification Reference
-             * @default Updated bank coordinates verified out-of-band
-             */
+        };
+        /**
+         * SupplierBeneficiaryVerifyInput
+         * @description Recorded by a different person from the one who entered the bank details.
+         */
+        SupplierBeneficiaryVerifyInput: {
+            /** Expected Version */
+            expected_version: number;
+            /** Verification Reference */
             verification_reference: string;
         };
         /** SupplierPaymentApproveInput */
         SupplierPaymentApproveInput: {
             /**
              * Approval Note
-             * @default Human-verified vendor invoice & bank beneficiary match
+             * @default
              */
             approval_note: string;
             /** Step Up Code */
             step_up_code: string;
+        };
+        /**
+         * SupplierPaymentConfirmSentInput
+         * @description The bank's confirmation that the exported instruction was actually sent.
+         */
+        SupplierPaymentConfirmSentInput: {
+            /**
+             * Bank Account Id
+             * Format: uuid
+             */
+            bank_account_id: string;
+            /** Bank Reference */
+            bank_reference: string;
+            /**
+             * Value Date
+             * Format: date
+             */
+            value_date: string;
         };
         /** SupplierPaymentPrepareInput */
         SupplierPaymentPrepareInput: {
@@ -13847,10 +13896,10 @@ export interface components {
             idempotency_key: string;
             /**
              * Rail
-             * @default stripe_live
+             * @default ach_nacha
              * @enum {string}
              */
-            rail: "stripe_live" | "ach_nacha" | "swift_wire";
+            rail: "ach_nacha" | "swift_wire";
             /** Supplier Name */
             supplier_name: string;
         };
@@ -51874,6 +51923,161 @@ export interface operations {
             };
         };
     };
+    verify_supplier_beneficiary_api_v1_businesses__business_id__p3_supplier_payments_beneficiaries__beneficiary_id__verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                business_id: string;
+                beneficiary_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SupplierBeneficiaryVerifyInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Method Not Allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     update_supplier_payment_controls_api_v1_businesses__business_id__p3_supplier_payments_controls_post: {
         parameters: {
             query?: never;
@@ -52182,7 +52386,7 @@ export interface operations {
             };
         };
     };
-    approve_and_execute_supplier_payment_api_v1_businesses__business_id__p3_supplier_payments__payment_id__approve_and_execute_post: {
+    approve_supplier_payment_api_v1_businesses__business_id__p3_supplier_payments__payment_id__approve_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -52195,6 +52399,161 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SupplierPaymentApproveInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Method Not Allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    confirm_supplier_payment_sent_api_v1_businesses__business_id__p3_supplier_payments__payment_id__confirm_sent_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                business_id: string;
+                payment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SupplierPaymentConfirmSentInput"];
             };
         };
         responses: {

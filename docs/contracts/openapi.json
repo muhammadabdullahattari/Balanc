@@ -13224,9 +13224,8 @@
         "additionalProperties": false,
         "properties": {
           "default_rail": {
-            "default": "stripe_live",
+            "default": "ach_nacha",
             "enum": [
-              "stripe_live",
               "ach_nacha",
               "swift_wire"
             ],
@@ -17897,15 +17896,14 @@
             "type": "string"
           },
           "account_number": {
-            "default": "882910444321",
             "maxLength": 34,
             "minLength": 4,
             "title": "Account Number",
             "type": "string"
           },
           "bank_name": {
-            "default": "JPMorgan Chase / Stripe Treasury",
             "maxLength": 120,
+            "minLength": 1,
             "title": "Bank Name",
             "type": "string"
           },
@@ -17916,15 +17914,9 @@
             "title": "Currency",
             "type": "string"
           },
-          "out_of_band_verified": {
-            "default": true,
-            "title": "Out Of Band Verified",
-            "type": "boolean"
-          },
           "rail": {
-            "default": "stripe_live",
+            "default": "ach_nacha",
             "enum": [
-              "stripe_live",
               "ach_nacha",
               "swift_wire"
             ],
@@ -17932,7 +17924,6 @@
             "type": "string"
           },
           "routing_or_swift": {
-            "default": "021000021",
             "maxLength": 34,
             "minLength": 4,
             "title": "Routing Or Swift",
@@ -17943,17 +17934,14 @@
             "minLength": 1,
             "title": "Supplier Name",
             "type": "string"
-          },
-          "verification_reference": {
-            "default": "Verified via vendor callback & signed W-9/IBAN letter",
-            "maxLength": 200,
-            "title": "Verification Reference",
-            "type": "string"
           }
         },
         "required": [
           "supplier_name",
-          "account_holder_name"
+          "account_holder_name",
+          "bank_name",
+          "routing_or_swift",
+          "account_number"
         ],
         "title": "SupplierBeneficiaryCreateInput",
         "type": "object"
@@ -17967,21 +17955,10 @@
             "title": "Account Number",
             "type": "string"
           },
-          "out_of_band_verified": {
-            "default": true,
-            "title": "Out Of Band Verified",
-            "type": "boolean"
-          },
           "routing_or_swift": {
             "maxLength": 34,
             "minLength": 4,
             "title": "Routing Or Swift",
-            "type": "string"
-          },
-          "verification_reference": {
-            "default": "Updated bank coordinates verified out-of-band",
-            "maxLength": 200,
-            "title": "Verification Reference",
             "type": "string"
           }
         },
@@ -17992,18 +17969,40 @@
         "title": "SupplierBeneficiaryUpdateBankInput",
         "type": "object"
       },
+      "SupplierBeneficiaryVerifyInput": {
+        "additionalProperties": false,
+        "description": "Recorded by a different person from the one who entered the bank details.",
+        "properties": {
+          "expected_version": {
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "verification_reference": {
+            "maxLength": 200,
+            "minLength": 3,
+            "title": "Verification Reference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verification_reference",
+          "expected_version"
+        ],
+        "title": "SupplierBeneficiaryVerifyInput",
+        "type": "object"
+      },
       "SupplierPaymentApproveInput": {
         "additionalProperties": false,
         "properties": {
           "approval_note": {
-            "default": "Human-verified vendor invoice & bank beneficiary match",
+            "default": "",
             "maxLength": 240,
             "title": "Approval Note",
             "type": "string"
           },
           "step_up_code": {
-            "maxLength": 32,
-            "minLength": 4,
+            "pattern": "^[0-9]{6}$",
             "title": "Step Up Code",
             "type": "string"
           }
@@ -18012,6 +18011,35 @@
           "step_up_code"
         ],
         "title": "SupplierPaymentApproveInput",
+        "type": "object"
+      },
+      "SupplierPaymentConfirmSentInput": {
+        "additionalProperties": false,
+        "description": "The bank's confirmation that the exported instruction was actually sent.",
+        "properties": {
+          "bank_account_id": {
+            "format": "uuid",
+            "title": "Bank Account Id",
+            "type": "string"
+          },
+          "bank_reference": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Bank Reference",
+            "type": "string"
+          },
+          "value_date": {
+            "format": "date",
+            "title": "Value Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bank_reference",
+          "value_date",
+          "bank_account_id"
+        ],
+        "title": "SupplierPaymentConfirmSentInput",
         "type": "object"
       },
       "SupplierPaymentPrepareInput": {
@@ -18066,9 +18094,8 @@
             "type": "string"
           },
           "rail": {
-            "default": "stripe_live",
+            "default": "ach_nacha",
             "enum": [
-              "stripe_live",
               "ach_nacha",
               "swift_wire"
             ],
@@ -66423,6 +66450,7 @@
     },
     "/api/v1/businesses/{business_id}/p3/supplier-payments/beneficiaries": {
       "post": {
+        "description": "Save bank details as unverified; another person must verify them before payment.",
         "operationId": "create_supplier_beneficiary_api_v1_businesses__business_id__p3_supplier_payments_beneficiaries_post",
         "parameters": [
           {
@@ -66613,7 +66641,7 @@
     },
     "/api/v1/businesses/{business_id}/p3/supplier-payments/beneficiaries/{beneficiary_id}/update-bank": {
       "post": {
-        "description": "Update beneficiary bank details and automatically invalidate any unexecuted payment drafts!",
+        "description": "Change bank details: they become unverified and unsent payments are invalidated.",
         "operationId": "update_supplier_beneficiary_bank_api_v1_businesses__business_id__p3_supplier_payments_beneficiaries__beneficiary_id__update_bank_post",
         "parameters": [
           {
@@ -66807,6 +66835,207 @@
           }
         ],
         "summary": "Update Supplier Beneficiary Bank",
+        "tags": [
+          "p3-automation"
+        ]
+      }
+    },
+    "/api/v1/businesses/{business_id}/p3/supplier-payments/beneficiaries/{beneficiary_id}/verify": {
+      "post": {
+        "description": "Record an independent check (for example a call-back) of the saved bank details.",
+        "operationId": "verify_supplier_beneficiary_api_v1_businesses__business_id__p3_supplier_payments_beneficiaries__beneficiary_id__verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "business_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Business Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "beneficiary_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Beneficiary Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupplierBeneficiaryVerifyInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Verify Supplier Beneficiary Api V1 Businesses  Business Id  P3 Supplier Payments Beneficiaries  Beneficiary Id  Verify Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "BrowserSession": []
+          }
+        ],
+        "summary": "Verify Supplier Beneficiary",
         "tags": [
           "p3-automation"
         ]
@@ -67192,10 +67421,10 @@
         ]
       }
     },
-    "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve-and-execute": {
+    "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve": {
       "post": {
-        "description": "Human-only approval & execution gate (Owner/Accountant only; requires Step-Up Verification).",
-        "operationId": "approve_and_execute_supplier_payment_api_v1_businesses__business_id__p3_supplier_payments__payment_id__approve_and_execute_post",
+        "description": "Approve a prepared payment and produce the bank instruction to export.\n\nNothing is sent and nothing is posted: the bill stays open until someone records\nthe bank's confirmation. Two different people take part in every payment: the\nperson who prepared it never gives the approval that releases it.",
+        "operationId": "approve_supplier_payment_api_v1_businesses__business_id__p3_supplier_payments__payment_id__approve_post",
         "parameters": [
           {
             "in": "path",
@@ -67234,7 +67463,7 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Approve And Execute Supplier Payment Api V1 Businesses  Business Id  P3 Supplier Payments  Payment Id  Approve And Execute Post",
+                  "title": "Response Approve Supplier Payment Api V1 Businesses  Business Id  P3 Supplier Payments  Payment Id  Approve Post",
                   "type": "object"
                 }
               }
@@ -67387,7 +67616,208 @@
             "BrowserSession": []
           }
         ],
-        "summary": "Approve And Execute Supplier Payment",
+        "summary": "Approve Supplier Payment",
+        "tags": [
+          "p3-automation"
+        ]
+      }
+    },
+    "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/confirm-sent": {
+      "post": {
+        "description": "Record the bank's confirmation and post the payment against its bill, once.\n\nThe journal, payment and allocation are written together or not at all, and the\nallocation cannot exceed the bill's open balance.",
+        "operationId": "confirm_supplier_payment_sent_api_v1_businesses__business_id__p3_supplier_payments__payment_id__confirm_sent_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "business_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Business Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "payment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Payment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupplierPaymentConfirmSentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Confirm Supplier Payment Sent Api V1 Businesses  Business Id  P3 Supplier Payments  Payment Id  Confirm Sent Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "BrowserSession": []
+          }
+        ],
+        "summary": "Confirm Supplier Payment Sent",
         "tags": [
           "p3-automation"
         ]

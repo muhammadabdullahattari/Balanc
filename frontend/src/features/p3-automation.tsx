@@ -43,7 +43,7 @@ function channelName(value: string | null | undefined): string {
 
 function railLabel(value: string | null | undefined): string {
   const key = (value || "").toLowerCase();
-  if (key === "stripe_live") return "Stripe payout";
+  if (key === "stripe_live") return "Stripe payout (no longer offered)";
   if (key === "ach_nacha") return "US bank transfer (ACH)";
   if (key === "swift_wire") return "International wire";
   return humanize(value);
@@ -174,14 +174,15 @@ interface PortalsData {
   }>;
 }
 
+type PaymentRail = "ach_nacha" | "swift_wire";
+
 interface PaymentsData {
   controls: {
     kill_switch_active: boolean;
     kill_switch_reason: string;
     single_payment_limit: string;
     dual_approval_threshold: string;
-    default_rail: "stripe_live" | "ach_nacha" | "swift_wire";
-    stripe_live_available: boolean;
+    default_rail: PaymentRail;
   };
   open_bills?: Array<{
     id: string;
@@ -1590,9 +1591,18 @@ export function HumanApprovedSupplierPayments() {
   const [bankName, setBankName] = useState("");
   const [routing, setRouting] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
-  const [rail, setRail] = useState<"stripe_live" | "ach_nacha" | "swift_wire">(
-    "stripe_live",
-  );
+  const [rail, setRail] = useState<PaymentRail>("ach_nacha");
+  const [billId, setBillId] = useState<string | null>(null);
+  const [verifyBeneficiary, setVerifyBeneficiary] = useState<
+    PaymentsData["beneficiaries"][number] | null
+  >(null);
+  const [verificationNote, setVerificationNote] = useState("");
+  const [sentPayment, setSentPayment] = useState<
+    PaymentsData["payments"][number] | null
+  >(null);
+  const [bankReference, setBankReference] = useState("");
+  const [valueDate, setValueDate] = useState("");
+  const [paidFrom, setPaidFrom] = useState("");
 
   const [selectedBeneficiaryId, setSelectedBeneficiaryId] = useState("");
   const [billRef, setBillRef] = useState("");
@@ -1631,7 +1641,7 @@ export function HumanApprovedSupplierPayments() {
                 query.data?.controls.single_payment_limit || "50000.00",
               dual_approval_threshold:
                 query.data?.controls.dual_approval_threshold || "5000.00",
-              default_rail: query.data?.controls.default_rail || "stripe_live",
+              default_rail: query.data?.controls.default_rail || "ach_nacha",
             },
           },
         ),
@@ -1659,9 +1669,6 @@ export function HumanApprovedSupplierPayments() {
               account_number: accountNumber,
               currency: b.currency || "USD",
               rail,
-              out_of_band_verified: true,
-              verification_reference:
-                "Verified via vendor callback & signed W-9/IBAN letter",
             },
           },
         ),
@@ -1685,6 +1692,7 @@ export function HumanApprovedSupplierPayments() {
           {
             params: { path },
             body: {
+              bill_id: billId,
               bill_reference: billRef,
               supplier_name: benObj?.supplier_name || supplierName,
               beneficiary_id: benId,
@@ -1711,37 +1719,93 @@ export function HumanApprovedSupplierPayments() {
     },
   });
 
-  const approveAndExecute = useMutation({
-    mutationFn: async (paymentId: string) =>
-      (await result(
+  const refresh = () =>
+    void queryClient.invalidateQueries({
+      queryKey: [...keys.business(b.id), "p3-supplier-payments"],
+    });
+
+  const accounts = useQuery({
+    queryKey: [...keys.business(b.id), "accounts"],
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/accounts", {
+          signal,
+          params: { path, query: { limit: 200 } },
+        }),
+      ),
+  });
+  const bankAccounts = (accounts.data?.items ?? []).filter(
+    (a) => a.active && !a.control && a.kind === "asset",
+  );
+
+  const verify = useMutation({
+    mutationFn: async (ben: PaymentsData["beneficiaries"][number]) =>
+      result(
         api.POST(
-          "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve-and-execute",
+          "/api/v1/businesses/{business_id}/p3/supplier-payments/beneficiaries/{beneficiary_id}/verify",
           {
-            params: { path: { business_id: b.id, payment_id: paymentId } },
+            params: { path: { business_id: b.id, beneficiary_id: ben.id } },
             body: {
-              step_up_code: stepUpCode,
-              approval_note: "Human-approved with step-up 2FA verification",
+              verification_reference: verificationNote.trim(),
+              expected_version: ben.version,
             },
           },
         ),
+      ),
+    onSuccess: () => {
+      setVerifyBeneficiary(null);
+      setVerificationNote("");
+      refresh();
+    },
+  });
+
+  const approve = useMutation({
+    mutationFn: async (paymentId: string) =>
+      (await result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve",
+          {
+            params: { path: { business_id: b.id, payment_id: paymentId } },
+            body: { step_up_code: stepUpCode.trim(), approval_note: "" },
+          },
+        ),
       )) as unknown as {
-        id: string;
         state: string;
-        provider_reference: string;
+        export_reference: string;
         remittance_advice: string;
         message?: string;
       },
     onSuccess: (res) => {
-      if (res.remittance_advice) {
-        setActiveRemittance(res.remittance_advice);
-      }
+      setStepUpCode("");
+      if (res.remittance_advice) setActiveRemittance(res.remittance_advice);
       setStatusNotice(
         res.message ||
-          `Payment approved. Status: ${humanize(res.state)}.${res.provider_reference ? ` Reference: ${res.provider_reference}.` : ""}`,
+          `Approved. Send the instruction ${res.export_reference} through your bank, then record the bank's confirmation here. Nothing has been paid or posted yet.`,
       );
-      void queryClient.invalidateQueries({
-        queryKey: [...keys.business(b.id), "p3-supplier-payments"],
-      });
+      refresh();
+    },
+  });
+
+  const confirmSent = useMutation({
+    mutationFn: async (paymentId: string) =>
+      result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/confirm-sent",
+          {
+            params: { path: { business_id: b.id, payment_id: paymentId } },
+            body: {
+              bank_reference: bankReference.trim(),
+              value_date: valueDate,
+              bank_account_id: paidFrom,
+            },
+          },
+        ),
+      ),
+    onSuccess: () => {
+      setSentPayment(null);
+      setBankReference("");
+      setStatusNotice("Bank confirmation recorded. The bill is now paid.");
+      refresh();
     },
   });
 
@@ -1752,10 +1816,11 @@ export function HumanApprovedSupplierPayments() {
       <div className="panel">
         <h2>Supplier payments</h2>
         <p className="muted">
-          Prepare supplier payments, then have an owner or accountant approve
-          them. Nothing is paid until a person approves it with a verification
-          code. Start by adding the supplier's bank details, then prepare a
-          payment.
+          Add the supplier's bank details and have a second person verify them.
+          Prepare a payment, and someone other than the preparer approves it
+          with an authenticator code. Approval gives you a bank instruction to
+          send through your own bank. The bill is marked paid only after you
+          record the bank's confirmation.
         </p>
         {ctrl && (
           <div
@@ -1773,10 +1838,6 @@ export function HumanApprovedSupplierPayments() {
             <Badge>Single payment limit: ${ctrl.single_payment_limit}</Badge>
             <Badge>
               Two approvals needed above: ${ctrl.dual_approval_threshold}
-            </Badge>
-            <Badge>
-              Stripe:{" "}
-              {ctrl.stripe_live_available ? "Connected" : "Not connected yet"}
             </Badge>
             {canApprove && (
               <Button
@@ -1841,8 +1902,9 @@ export function HumanApprovedSupplierPayments() {
         <h3>Add a supplier's bank details</h3>{" "}
         <p className="muted">
           {" "}
-          Save the bank account you will pay. Confirm the details with the
-          supplier directly (for example by phone) before saving.{" "}
+          Save the bank account you will pay. Someone else then confirms the
+          details with the supplier directly (for example by phone) and marks
+          them verified.{" "}
         </p>
         <ErrorNotice error={createBeneficiary.error} />
         <div className="form-grid">
@@ -1889,13 +1951,8 @@ export function HumanApprovedSupplierPayments() {
           <Field label="How you will pay">
             <select
               value={rail}
-              onChange={(e) =>
-                setRail(
-                  e.target.value as "stripe_live" | "ach_nacha" | "swift_wire",
-                )
-              }
+              onChange={(e) => setRail(e.target.value as PaymentRail)}
             >
-              <option value="stripe_live">Stripe payout</option>
               <option value="ach_nacha">US bank transfer (ACH)</option>
               <option value="swift_wire">International wire</option>
             </select>
@@ -1907,13 +1964,89 @@ export function HumanApprovedSupplierPayments() {
         >
           Save bank details
         </Button>
+        {query.data && query.data.beneficiaries.length > 0 && (
+          <Table
+            caption="Saved bank details"
+            rows={query.data.beneficiaries}
+            rowKey={(ben) => ben.id}
+            columns={[
+              { label: "Supplier", render: (ben) => ben.supplier_name },
+              {
+                label: "Account",
+                render: (ben) =>
+                  `${ben.bank_name} ${ben.account_number_masked}`,
+              },
+              {
+                label: "Status",
+                render: (ben) => (
+                  <Badge>
+                    {ben.out_of_band_verified ? "Verified" : "Needs verifying"}
+                  </Badge>
+                ),
+              },
+              {
+                label: "Action",
+                render: (ben) =>
+                  !ben.out_of_band_verified && canApprove ? (
+                    <Button
+                      variant="secondary"
+                      onClick={() => setVerifyBeneficiary(ben)}
+                    >
+                      Verify
+                    </Button>
+                  ) : null,
+              },
+            ]}
+          />
+        )}
+        {verifyBeneficiary && (
+          <Modal
+            open={true}
+            title="Verify bank details"
+            description="Confirm these details with the supplier using contact details you already hold, not ones sent with the request."
+            onClose={() => setVerifyBeneficiary(null)}
+          >
+            <div className="stack" style={{ gap: "12px" }}>
+              <p>
+                {verifyBeneficiary.supplier_name}: {verifyBeneficiary.bank_name}{" "}
+                · {verifyBeneficiary.routing_or_swift} ·{" "}
+                {verifyBeneficiary.account_number_masked}
+              </p>
+              <ErrorNotice error={verify.error} />
+              <Field label="How you checked">
+                <input
+                  value={verificationNote}
+                  onChange={(e) => setVerificationNote(e.target.value)}
+                  placeholder="e.g. Called the supplier on the number in our files"
+                />
+              </Field>
+              <div className="p3-modal-actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setVerifyBeneficiary(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  disabled={verificationNote.trim().length < 3}
+                  busy={verify.isPending}
+                  onClick={() => verify.mutate(verifyBeneficiary)}
+                >
+                  Mark verified
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        )}
       </div>
 
       <div className="panel">
         <h3>Prepare a payment</h3>
         <p className="muted">
           Choose an open supplier bill (or type a reference), pick the
-          supplier's saved bank details and enter the amount. The payment is
+          supplier's verified bank details and enter the amount. The payment is
           only a draft until someone approves it.
         </p>
         <ErrorNotice error={preparePayment.error} />
@@ -1925,6 +2058,7 @@ export function HumanApprovedSupplierPayments() {
                 const chosen = (query.data?.open_bills || []).find(
                   (ob) => `${ob.source}:${ob.id}` === e.target.value,
                 );
+                setBillId(chosen?.source === "ledger_bill" ? chosen.id : null);
                 if (chosen) {
                   setBillRef(chosen.bill_reference);
                   setPayAmount(chosen.amount);
@@ -1976,7 +2110,10 @@ export function HumanApprovedSupplierPayments() {
             {" "}
             <input
               value={billRef}
-              onChange={(e) => setBillRef(e.target.value)}
+              onChange={(e) => {
+                setBillRef(e.target.value);
+                setBillId(null);
+              }}
               placeholder="e.g. INV-2026-114"
             />
           </Field>
@@ -1993,13 +2130,8 @@ export function HumanApprovedSupplierPayments() {
           <Field label="Payment method">
             <select
               value={rail}
-              onChange={(e) =>
-                setRail(
-                  e.target.value as "stripe_live" | "ach_nacha" | "swift_wire",
-                )
-              }
+              onChange={(e) => setRail(e.target.value as PaymentRail)}
             >
-              <option value="stripe_live">Stripe payout</option>
               <option value="ach_nacha">US bank transfer (ACH)</option>
               <option value="swift_wire">International wire</option>
             </select>
@@ -2019,24 +2151,16 @@ export function HumanApprovedSupplierPayments() {
           <h3>Approve payments</h3>
           <p className="muted">
             {" "}
-            Payments wait here until an owner or accountant approves them. Enter
-            your approval code to release a payment.{" "}
+            An owner or accountant who did not prepare a payment approves it.
+            Then send the bank instruction and record the bank's
+            confirmation.{" "}
           </p>{" "}
-          <ErrorNotice error={approveAndExecute.error} />
+          <ErrorNotice error={approve.error} />
           {statusNotice && (
             <p role="status" className="success-text">
               {statusNotice}
             </p>
           )}
-          <div style={{ maxWidth: "360px", marginBottom: "14px" }}>
-            <Field label="Approval code (from your authenticator app)">
-              <input
-                value={stepUpCode}
-                onChange={(e) => setStepUpCode(e.target.value)}
-                placeholder="6-digit code"
-              />
-            </Field>
-          </div>
           <Table
             caption="Supplier payments"
             rows={query.data.payments}
@@ -2061,7 +2185,9 @@ export function HumanApprovedSupplierPayments() {
                 render: (p) =>
                   p.provider_reference ||
                   p.failure_reason ||
-                  "Awaiting approval",
+                  (p.state === "first_approved"
+                    ? "Waiting for a second approval"
+                    : "Waiting for approval"),
               },
               {
                 label: "Recorded in your books",
@@ -2074,14 +2200,19 @@ export function HumanApprovedSupplierPayments() {
                     {(p.state === "prepared" || p.state === "first_approved") &&
                       canApprove && (
                         <Button
-                          busy={approveAndExecute.isPending}
+                          busy={approve.isPending}
                           onClick={() => setConfirmPayment(p)}
                         >
                           {p.state === "first_approved"
-                            ? "Give final approval and pay"
-                            : "Approve and pay"}
+                            ? "Give final approval"
+                            : "Approve"}
                         </Button>
                       )}
+                    {p.state === "approved" && (
+                      <Button onClick={() => setSentPayment(p)}>
+                        Record bank confirmation
+                      </Button>
+                    )}
                     {p.remittance_advice && (
                       <Button
                         variant="secondary"
@@ -2099,14 +2230,10 @@ export function HumanApprovedSupplierPayments() {
             <Modal
               open={true}
               title="Approve supplier payment"
-              description="Check the bank details below and enter your approval code to release the payment."
+              description="Check the details below. Approving creates the bank instruction; it does not send money."
               onClose={() => setConfirmPayment(null)}
             >
               <div className="stack" style={{ gap: "12px" }}>
-                <p className="muted">
-                  Check the bank details and enter your approval code before
-                  releasing the payment.
-                </p>
                 <div
                   className="panel"
                   style={{
@@ -2143,6 +2270,8 @@ export function HumanApprovedSupplierPayments() {
                     value={stepUpCode}
                     onChange={(e) => setStepUpCode(e.target.value)}
                     placeholder="6-digit code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
                     autoFocus
                   />
                 </Field>
@@ -2162,15 +2291,75 @@ export function HumanApprovedSupplierPayments() {
                   </Button>
                   <Button
                     type="button"
-                    disabled={!stepUpCode.trim()}
-                    busy={approveAndExecute.isPending}
+                    disabled={!/^[0-9]{6}$/.test(stepUpCode.trim())}
+                    busy={approve.isPending}
                     onClick={() => {
-                      approveAndExecute.mutate(confirmPayment.id, {
+                      approve.mutate(confirmPayment.id, {
                         onSuccess: () => setConfirmPayment(null),
                       });
                     }}
                   >
-                    Approve payment
+                    Approve
+                  </Button>
+                </div>
+              </div>
+            </Modal>
+          )}
+          {sentPayment && (
+            <Modal
+              open={true}
+              title="Record bank confirmation"
+              description="Use the details on your bank's confirmation. This posts the payment and marks the bill paid."
+              onClose={() => setSentPayment(null)}
+            >
+              <div className="stack" style={{ gap: "12px" }}>
+                <p>
+                  {sentPayment.supplier_name} · {sentPayment.currency}{" "}
+                  {sentPayment.amount} · {sentPayment.provider_reference}
+                </p>
+                <ErrorNotice error={confirmSent.error ?? accounts.error} />
+                <Field label="Bank reference">
+                  <input
+                    value={bankReference}
+                    onChange={(e) => setBankReference(e.target.value)}
+                    placeholder="Reference on the bank confirmation"
+                  />
+                </Field>
+                <Field label="Date the bank sent it">
+                  <input
+                    type="date"
+                    value={valueDate}
+                    onChange={(e) => setValueDate(e.target.value)}
+                  />
+                </Field>
+                <Field label="Paid from">
+                  <select
+                    value={paidFrom}
+                    onChange={(e) => setPaidFrom(e.target.value)}
+                  >
+                    <option value="">Choose a bank account</option>
+                    {bankAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} · {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <div className="p3-modal-actions">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setSentPayment(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={!bankReference.trim() || !valueDate || !paidFrom}
+                    busy={confirmSent.isPending}
+                    onClick={() => confirmSent.mutate(sentPayment.id)}
+                  >
+                    Record and post
                   </Button>
                 </div>
               </div>

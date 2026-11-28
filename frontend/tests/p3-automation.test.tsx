@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { P3AutomationHub } from "../src/features/p3-automation";
 import {
@@ -40,8 +40,7 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
             kill_switch_reason: "",
             single_payment_limit: "50000.00",
             dual_approval_threshold: "5000.00",
-            default_rail: "stripe_live",
-            stripe_live_available: true,
+            default_rail: "ach_nacha",
           },
           beneficiaries: [
             {
@@ -52,9 +51,22 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
               routing_or_swift: "021000021",
               account_number_masked: "********4321",
               currency: "USD",
-              rail: "stripe_live",
+              rail: "ach_nacha",
               out_of_band_verified: true,
               verification_reference: "Callback verified",
+              version: 2,
+            },
+            {
+              id: "ben-2",
+              supplier_name: "Synthetic supplier",
+              account_holder_name: "Synthetic supplier",
+              bank_name: "Synthetic bank",
+              routing_or_swift: "000000000",
+              account_number_masked: "********1234",
+              currency: "USD",
+              rail: "ach_nacha",
+              out_of_band_verified: false,
+              verification_reference: "",
               version: 1,
             },
           ],
@@ -67,12 +79,30 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
               beneficiary_version: 1,
               amount: "425.00",
               currency: "USD",
-              rail: "stripe_live",
+              rail: "ach_nacha",
               state: "prepared",
               requires_dual_approval: false,
               step_up_verified: false,
               provider_reference: "",
               remittance_advice: "",
+              failure_reason: "",
+              created_at: "2026-11-25T00:00:00Z",
+              executed_at: null,
+            },
+            {
+              id: "pay-2",
+              bill_reference: "BILL-SYN-1",
+              supplier_name: "Amazon Web Services Inc.",
+              beneficiary_id: "ben-1",
+              beneficiary_version: 2,
+              amount: "100.00",
+              currency: "USD",
+              rail: "ach_nacha",
+              state: "approved",
+              requires_dual_approval: false,
+              step_up_verified: true,
+              provider_reference: "ACH-NACHA-20261125-ABCD1234",
+              remittance_advice: "instruction",
               failure_reason: "",
               created_at: "2026-11-25T00:00:00Z",
               executed_at: null,
@@ -347,23 +377,40 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
     ).toBeEnabled();
 
     fireEvent.click(screen.getByRole("tab", { name: "Supplier payments" }));
-    const stepUpInput = await screen.findByLabelText(
+    // Unverified bank details offer verification; no Stripe option remains.
+    expect(
+      await screen.findByRole("button", { name: "Verify" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Stripe/ })).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    const approval = await screen.findByRole("dialog", {
+      name: "Approve supplier payment",
+    });
+    const code = within(approval).getByLabelText(
       /Approval code \(from your authenticator app\)/,
     );
-    expect((stepUpInput as HTMLInputElement).value).toBe("");
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Approve and pay" }),
-    );
+    expect((code as HTMLInputElement).value).toBe("");
     expect(
-      await screen.findByRole("dialog", {
-        name: "Approve supplier payment",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Approve payment" }),
+      within(approval).getByRole("button", { name: "Approve" }),
     ).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.change(code, { target: { value: "123456" } });
+    expect(
+      within(approval).getByRole("button", { name: "Approve" }),
+    ).toBeEnabled();
+    fireEvent.click(within(approval).getByRole("button", { name: "Cancel" }));
+
+    // An approved export is confirmed with the bank's details, which are required.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Record bank confirmation" }),
+    );
+    const sent = await screen.findByRole("dialog", {
+      name: "Record bank confirmation",
+    });
+    expect(
+      within(sent).getByRole("button", { name: "Record and post" }),
+    ).toBeDisabled();
+    fireEvent.click(within(sent).getByRole("button", { name: "Cancel" }));
 
     fireEvent.click(screen.getByRole("tab", { name: "Daily reconciliation" }));
     expect(
