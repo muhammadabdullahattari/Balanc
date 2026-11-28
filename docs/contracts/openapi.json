@@ -5823,12 +5823,6 @@
             ],
             "title": "Target Entity Id"
           },
-          "target_entity_type": {
-            "default": "bank_transaction",
-            "maxLength": 40,
-            "title": "Target Entity Type",
-            "type": "string"
-          },
           "transaction_summary": {
             "default": "",
             "maxLength": 300,

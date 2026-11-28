@@ -149,7 +149,6 @@ class FluxRunIn(BaseModel):
 
 class DocumentChaseIn(BaseModel):
     recipient_email: str = Field(min_length=5, max_length=255)
-    target_entity_type: str = Field(default="bank_transaction", max_length=40)
     target_entity_id: UUID | None = None
     channel: str = Field(default="email", pattern="^(email|slack|whatsapp)$")
     transaction_summary: str = Field(default="", max_length=300)
@@ -599,8 +598,7 @@ def post_chase(
         request.app.state.settings,
         business_id,
         recipient_email=payload.recipient_email,
-        target_entity_type=payload.target_entity_type,
-        target_entity_id=payload.target_entity_id,
+        bank_transaction_id=payload.target_entity_id,
         channel=payload.channel,
         transaction_summary=payload.transaction_summary,
     )

@@ -8662,11 +8662,6 @@ export interface components {
             /** Target Entity Id */
             target_entity_id?: string | null;
             /**
-             * Target Entity Type
-             * @default bank_transaction
-             */
-            target_entity_type: string;
-            /**
              * Transaction Summary
              * @default
              */
