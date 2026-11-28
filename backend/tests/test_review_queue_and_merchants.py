@@ -136,3 +136,34 @@ async def test_merchant_normalization_remembers_what_it_learned(
             )
         assert cached["source"] == "alias_cache", cached
         assert cached["normalized_name"] == first.json()["normalized_name"]
+
+
+async def test_an_automatic_match_never_overwrites_a_category_a_person_chose(
+    client: httpx.AsyncClient,  # noqa: F811
+    database_settings: FileSettings,  # noqa: F811
+) -> None:
+    from ledgerpilot.banking.merchants import learn_merchant_category
+
+    # Different descriptors that clean to the same merchant name.
+    taught, seen_later = "POS BLUE BOTTLE COFFEE", "BLUE BOTTLE COFFEE #12"
+    async with accountant_context(client, database_settings) as (bid, api):
+        app = api._transport.app
+        user = (await api.get("/api/v1/auth/me")).json()["id"]
+        with app.state.sessions.begin() as db:
+            db.execute(
+                text(
+                    "SELECT set_config('app.user_id', :u, true), "
+                    "set_config('app.business_id', :b, true)"
+                ),
+                {"u": user, "b": bid},
+            )
+            learn_merchant_category(db, UUID(bid), taught, "Client entertainment")
+            normalize_merchant(db, UUID(bid), seen_later, use_llm=False)
+            kept = db.execute(
+                text(
+                    "SELECT business_category, source FROM app.merchant_profiles "
+                    "WHERE business_id = :b AND normalized_name = 'Blue Bottle Coffee'"
+                ),
+                {"b": bid},
+            ).one()
+        assert tuple(kept) == ("Client entertainment", "user")

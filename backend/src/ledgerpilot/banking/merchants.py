@@ -427,7 +427,12 @@ def normalize_merchant(
                     VALUES (:id, :bid, :name, :cat, :logo, :src, :conf)
                     ON CONFLICT (business_id, normalized_name)
                     DO UPDATE SET
-                        business_category = EXCLUDED.business_category,
+                        -- A category a person chose is never replaced automatically.
+                        business_category = CASE
+                            WHEN app.merchant_profiles.source = 'user'
+                            THEN app.merchant_profiles.business_category
+                            ELSE EXCLUDED.business_category
+                        END,
                         confidence = GREATEST(
                             app.merchant_profiles.confidence, EXCLUDED.confidence
                         ),
