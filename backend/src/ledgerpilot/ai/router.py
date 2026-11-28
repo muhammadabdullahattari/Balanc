@@ -134,6 +134,12 @@ def _enforce_ai_tenant_controls(db: DB, business_id: UUID) -> None:
         )
 
 
+def _guarded_adapter(db: DB, business_id: UUID, settings: Settings) -> GroqModelAdapter:
+    """Check pause and budget before any tenant data is sent to the model provider."""
+    _enforce_ai_tenant_controls(db, business_id)
+    return GroqModelAdapter(settings)
+
+
 def _persist_ai_run(
     db: DB,
     *,
@@ -829,7 +835,7 @@ def run_ai_financial_impact_preview(
         ),
     }
 
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     model_res = adapter.generate_structured(
         feature_id="AI-02",
         system_prompt=(
@@ -985,7 +991,7 @@ def create_ai_accounting_memory(
         "version": next_version,
         "status": "pending_review",
     }
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     model_res = adapter.generate_structured(
         feature_id="AI-04",
         system_prompt="Validate accounting memory candidate without auto-approving policy.",
@@ -1211,7 +1217,7 @@ def run_ai_reconciliation_detective(
         "explanation": fallback_explanation,
         "status": inv_status,
     }
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     model_res = adapter.generate_structured(
         feature_id="AI-01",
         system_prompt=(
@@ -1427,7 +1433,7 @@ def create_ai_client_clarification(
     open_docs = tool_get_open_trade_documents(
         db, OpenDocumentsToolInput(business_id=business_id, limit=10)
     )
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     model_res = adapter.generate_structured(
         feature_id="AI-03",
         system_prompt="Generate concise client accounting clarification questions in JSON.",
@@ -1685,7 +1691,7 @@ def run_ai_continuous_close_assistant(
         ),
     }
 
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     model_res = adapter.generate_structured(
         feature_id="AI-05",
         system_prompt=("Draft a cited close readiness summary in JSON. Never claim AI sign-off."),
@@ -1849,7 +1855,7 @@ def create_ai_voice_accounting_session(
             },
         }
 
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     clean_input, was_san = sanitize_untrusted_text(payload.transcript_input, max_length=600)
     stt_res = adapter.transcribe_audio(
         audio_base64=payload.audio_base64,
@@ -2202,7 +2208,7 @@ def run_ai_contract_verification(
         "proposed_action": proposed_action,
         "status": status,
     }
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     model_res = adapter.generate_structured(
         feature_id="AI-07",
         system_prompt="Verify contract clauses against deterministic invoice figures in JSON.",
@@ -2369,7 +2375,7 @@ def run_ai_cash_flow_scenario(
         "plain_language_suggestions": plain_suggestions,
         "weekly_series": weekly_series,
     }
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     model_res = adapter.generate_structured(
         feature_id="AI-08",
         system_prompt=("Explain deterministic cash-flow scenario in JSON without altering totals."),
@@ -2538,7 +2544,7 @@ def run_ai_portfolio_work_planner(
         ),
     }
 
-    adapter = GroqModelAdapter(settings)
+    adapter = _guarded_adapter(db, business_id, settings)
     model_res = adapter.generate_structured(
         feature_id="AI-09",
         system_prompt=(
