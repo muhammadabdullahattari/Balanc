@@ -324,6 +324,16 @@ def inserted(db: MagicMock) -> bool:
 def test_hosted_dispatch_without_a_connection_records_nothing(
     channel: str, outbound: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from datetime import datetime as real_datetime
+
+    class Noon(real_datetime):
+        """Hosted profiles ignore the hour override; keep the test out of quiet hours."""
+
+        @classmethod
+        def now(cls, tz: Any = None) -> "Noon":  # type: ignore[override]
+            return cls(2026, 11, 2, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(p3, "datetime", Noon)
     config = {"default_whatsapp_recipient": "+15550100005"}
     with pytest.raises(DomainError) as error:
         dispatch(settings("production"), channel, config, monkeypatch)
