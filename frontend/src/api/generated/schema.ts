@@ -10406,6 +10406,16 @@ export interface components {
              */
             allocation_basis: string;
             /**
+             * Bill Reference
+             * @default
+             */
+            bill_reference: string;
+            /**
+             * Cost Kind
+             * @default freight
+             */
+            cost_kind: string;
+            /**
              * Save
              * @default false
              */

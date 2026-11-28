@@ -10238,6 +10238,18 @@
             "title": "Allocation Basis",
             "type": "string"
           },
+          "bill_reference": {
+            "default": "",
+            "maxLength": 120,
+            "title": "Bill Reference",
+            "type": "string"
+          },
+          "cost_kind": {
+            "default": "freight",
+            "pattern": "^(freight|customs|duty|insurance)$",
+            "title": "Cost Kind",
+            "type": "string"
+          },
           "save": {
             "default": false,
             "title": "Save",

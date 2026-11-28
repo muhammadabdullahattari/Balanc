@@ -108,27 +108,32 @@ def save_landed_cost_allocation(
     business_id: UUID,
     *,
     result: dict[str, Any],
-    source_bill_id: UUID | None = None,
-    po_id: UUID | None = None,
+    bill_reference: str,
+    created_by: UUID,
+    cost_kind: str = "freight",
+    currency: str = "USD",
 ) -> dict[str, Any]:
     aid = uuid4()
     db.execute(
         text(
             """
             INSERT INTO app.landed_cost_allocations
-                (id, business_id, source_bill_id, po_id, allocation_basis,
-                 total_landed_cost, allocations)
-            VALUES (:id, :bid, :sbid, :poid, :basis, :tot, CAST(:alloc AS jsonb))
+                (id, business_id, bill_reference, cost_kind, proration_basis,
+                 total_landed_cost, currency, lines_json, created_by)
+            VALUES (:id, :bid, :bref, :kind, :basis, :tot, :ccy,
+                    CAST(:lines AS jsonb), :uid)
             """
         ),
         {
             "id": aid,
             "bid": business_id,
-            "sbid": source_bill_id,
-            "poid": po_id,
+            "bref": bill_reference,
+            "kind": cost_kind,
             "basis": result["allocation_basis"],
             "tot": Decimal(result["total_landed_cost"]),
-            "alloc": json.dumps(result["allocations"]),
+            "ccy": currency,
+            "lines": json.dumps(result["allocations"]),
+            "uid": created_by,
         },
     )
     return {"id": str(aid), **result}

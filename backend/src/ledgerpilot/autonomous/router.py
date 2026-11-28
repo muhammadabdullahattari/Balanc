@@ -249,6 +249,8 @@ class LandedCostIn(BaseModel):
     allocation_basis: str = Field(default="weight", pattern="^(weight|volume|value|quantity)$")
     sku_lines: list[dict[str, Any]]
     save: bool = False
+    bill_reference: str = Field(default="", max_length=120)
+    cost_kind: str = Field(default="freight", pattern="^(freight|customs|duty|insurance)$")
 
 
 class WorkpapersRequestIn(BaseModel):
@@ -861,7 +863,18 @@ def post_prorate_landed_cost(
         sku_lines=payload.sku_lines,
     )
     if payload.save:
-        res = save_landed_cost_allocation(db, business_id, result=res)
+        reference = payload.bill_reference.strip()
+        if not reference:
+            raise DomainError("ERR_VALIDATION", "Give the supplier bill this cost belongs to.", 422)
+        res = save_landed_cost_allocation(
+            db,
+            business_id,
+            result=res,
+            bill_reference=reference,
+            created_by=identity.user.id,
+            cost_kind=payload.cost_kind,
+            currency=get_business(db, business_id).currency,
+        )
         db.commit()
     return res
 

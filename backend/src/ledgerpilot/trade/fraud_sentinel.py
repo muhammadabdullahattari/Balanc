@@ -277,30 +277,40 @@ def log_fraud_sentinel_event(
     *,
     evaluation: dict[str, Any],
     vendor_id: UUID | None = None,
-    invoice_id: UUID | None = None,
 ) -> dict[str, Any]:
+    tax_status = {
+        "valid": "VALID",
+        "valid_format": "VALID",
+        "invalid": "INVALID",
+        "unavailable": "UNAVAILABLE",
+    }.get(str((evaluation.get("tax_check") or {}).get("status", "")), "UNCHECKED")
     lid = uuid4()
     db.execute(
         text(
             """
             INSERT INTO app.vendor_fraud_sentinel_logs
-                (id, business_id, vendor_id, invoice_id, anomaly_type, risk_score,
-                 details, status)
+                (id, business_id, vendor_id, vendor_name, tax_id_value,
+                 tin_verification_status, bank_routing_hash, risk_score, frozen,
+                 flag_reason, signals)
             VALUES
-                (:id, :bid, :vid, :iid, :atype, :score, CAST(:details AS jsonb), :st)
+                (:id, :bid, :vid, :vname, :taxid, :taxst, :bankhash, :score, :frozen,
+                 :reason, CAST(:signals AS jsonb))
             """
         ),
         {
             "id": lid,
             "bid": business_id,
             "vid": vendor_id,
-            "iid": invoice_id,
-            "atype": "bank_change_or_fraud_risk"
-            if evaluation["payment_frozen"]
-            else "fraud_screen",
+            "vname": str(evaluation.get("vendor_name") or "")[:160],
+            "taxid": str((evaluation.get("tax_check") or {}).get("tax_id") or "")[:64],
+            "taxst": tax_status,
+            "bankhash": str(evaluation.get("bank_hash") or "")[:128],
             "score": int(evaluation["risk_score"]),
-            "details": json.dumps(evaluation),
-            "st": evaluation["status"],
+            # The freeze decision is what later payment checks must be able to read.
+            "frozen": bool(evaluation["payment_frozen"]),
+            "reason": "; ".join(str(r) for r in evaluation.get("reasons") or [])[:1000]
+            or str(evaluation.get("status") or ""),
+            "signals": json.dumps(evaluation.get("reasons") or []),
         },
     )
     return {"id": str(lid), **evaluation}
@@ -383,17 +393,18 @@ def register_push_subscription(
     if not endpoint.startswith("https://"):
         raise DomainError("ERR_VALIDATION", "Push subscription endpoint must use https://.", 422)
     sid = uuid4()
-    db.execute(
+    saved_id: UUID = db.execute(
         text(
             """
             INSERT INTO app.push_subscriptions
-                (id, business_id, user_id, endpoint, p256dh, auth_secret, active)
+                (id, business_id, user_id, endpoint, p256dh_key, auth_secret, active)
             VALUES (:id, :bid, :uid, :ep, :p256, :auth, TRUE)
             ON CONFLICT (business_id, user_id, endpoint)
             DO UPDATE SET
-                p256dh = EXCLUDED.p256dh,
+                p256dh_key = EXCLUDED.p256dh_key,
                 auth_secret = EXCLUDED.auth_secret,
                 active = TRUE
+            RETURNING id
             """
         ),
         {
@@ -404,5 +415,5 @@ def register_push_subscription(
             "p256": p256dh[:255],
             "auth": auth_secret[:255],
         },
-    )
-    return {"id": str(sid), "endpoint": endpoint, "active": True}
+    ).scalar_one()
+    return {"id": str(saved_id), "endpoint": endpoint, "active": True}
