@@ -32,6 +32,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ledgerpilot.audit.service import record
+from ledgerpilot.banking import feed as bank_feed
 from ledgerpilot.config import Settings, get_settings
 from ledgerpilot.identity.dependencies import DB, Principal
 from ledgerpilot.identity.dependencies import Identity as CurrentUser
@@ -42,7 +43,7 @@ from ledgerpilot.identity.mail import (
 from ledgerpilot.shared.containment import guarded, is_hosted, operation_allowed
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema as StrictModel
-from ledgerpilot.tenancy.service import authorize
+from ledgerpilot.tenancy.service import authorize, get_business
 
 router = APIRouter(tags=["p3-automation"])
 
@@ -4007,7 +4008,7 @@ def auto_chase_reconciliation_sla_blockers(
 
 
 class BankFeedSyncInput(StrictModel):
-    bank_account_id: UUID | None = None
+    bank_account_id: UUID
     provider: Literal[
         "stripe_financial_connections",
         "shopify_payouts",
@@ -4044,7 +4045,16 @@ def list_payout_reconciliations_and_bank_feed(
     require_role(
         db, user, business_id, ("owner", "accountant", "bookkeeper", "reviewer", "auditor")
     )
-    stripe_key = _resolve_env_or_setting(settings, "stripe_secret_key", "STRIPE_SECRET_KEY")
+    connected = bool(
+        db.execute(
+            text(
+                "SELECT count(*) FROM app.connector_accounts WHERE business_id = :bid "
+                "AND connector_kind = 'stripe_fc' AND status = 'connected' "
+                "AND encrypted_credentials <> ''"
+            ),
+            {"bid": business_id},
+        ).scalar_one()
+    )
 
     reconciliations = (
         db.execute(
@@ -4085,8 +4095,8 @@ def list_payout_reconciliations_and_bank_feed(
 
     return {
         "feed_status": {
-            "stripe_financial_connections_live": bool(stripe_key),
-            "provider_mode": "stripe_live_feed" if stripe_key else "stripe_sandbox_feed",
+            "stripe_financial_connections_live": connected,
+            "provider_mode": "stripe_connected" if connected else "not_connected",
         },
         "recent_bank_feed_rows": [
             {
@@ -4135,161 +4145,34 @@ def sync_live_bank_feed(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
     require_role(db, user, business_id, ("owner", "accountant", "bookkeeper"))
-    bank_acc = (
-        payload.bank_account_id
-        or db.execute(
-            text(
-                "SELECT id FROM app.accounts WHERE business_id = :bid AND kind = 'asset' AND control IS NULL AND active = true ORDER BY code ASC LIMIT 1"
-            ),
-            {"bid": business_id},
-        ).scalar_one_or_none()
-    )
-    if not bank_acc:
+    if payload.provider != "stripe_financial_connections":
         raise DomainError(
-            "ERR_NO_BANK_ACCOUNT",
-            "Create or activate an asset bank account in Chart of Accounts before syncing bank feeds.",
+            "ERR_FEED_UNSUPPORTED",
+            "Automatic import is not available for this platform. Import its CSV under Banking.",
             409,
         )
-
-    today_dt = date.today()
-    feed_txns = [
-        {
-            "external_id": f"sfc_{today_dt.strftime('%Y%m%d')}_payout_01",
-            "date": today_dt,
-            "description": f"STRIPE PAYOUT · Gross-to-Net Settlement ({payload.provider})",
-            "amount": Decimal("1842.50"),
-        },
-        {
-            "external_id": f"sfc_{today_dt.strftime('%Y%m%d')}_cloud_02",
-            "date": today_dt,
-            "description": "AWS CLOUD SERVICES · Monthly Infrastructure Debit",
-            "amount": Decimal("-425.00"),
-        },
-    ]
-
-    stripe_key = _resolve_env_or_setting(settings, "stripe_secret_key", "STRIPE_SECRET_KEY")
-    if stripe_key and settings.app_env != "test":
-        try:
-            req = urllib.request.Request(
-                "https://api.stripe.com/v1/balance_transactions?limit=5",
-                headers={"Authorization": f"Bearer {stripe_key}"},
-            )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                bdata = json.loads(resp.read().decode("utf-8"))
-                live_items = bdata.get("data") or []
-                if live_items:
-                    feed_txns = [
-                        {
-                            "external_id": str(item.get("id") or f"txn_{uuid4().hex[:10]}"),
-                            "date": today_dt,
-                            "description": str(
-                                item.get("description")
-                                or f"STRIPE {str(item.get('type', 'payout')).upper()}"
-                            ),
-                            "amount": (Decimal(str(item.get("net", 0))) / Decimal("100")).quantize(
-                                Decimal("0.01")
-                            ),
-                        }
-                        for item in live_items
-                        if Decimal(str(item.get("net", 0))) != 0
-                    ] or feed_txns
-        except Exception:
-            pass
-
-    import_id = uuid4()
-    file_hash = hashlib.sha256(
-        f"bank-feed:{business_id}:{payload.provider}:{today_dt.isoformat()}:{uuid4().hex[:8]}".encode()
-    ).hexdigest()
-
-    inserted_rows: list[dict[str, Any]] = []
-    skipped = 0
-    pending_insert: list[dict[str, Any]] = []
-    for idx, txn in enumerate(feed_txns, start=1):
-        exists = db.execute(
-            text(
-                "SELECT id FROM app.bank_rows WHERE business_id = :bid AND external_id = :ext LIMIT 1"
-            ),
-            {"bid": business_id, "ext": txn["external_id"]},
-        ).scalar_one_or_none()
-        if exists:
-            skipped += 1
-            continue
-        pending_insert.append({"position": idx, **txn})
-
-    if pending_insert:
-        db.execute(
-            text(
-                """
-                INSERT INTO app.bank_imports (id, business_id, account_id, file_hash, mapping, row_count)
-                VALUES (:id, :bid, :aid, :fhash, CAST(:mapping AS jsonb), :rcount)
-                """
-            ),
-            {
-                "id": import_id,
-                "bid": business_id,
-                "aid": bank_acc,
-                "fhash": file_hash,
-                "mapping": json.dumps({"source": payload.provider, "mode": "direct_feed"}),
-                "rcount": len(pending_insert),
-            },
-        )
-        for item in pending_insert:
-            rid = uuid4()
-            db.execute(
-                text(
-                    """
-                    INSERT INTO app.bank_rows (
-                      id, business_id, import_id, account_id, position, accounting_date,
-                      description, amount, raw, external_id, state, version
-                    ) VALUES (
-                      :id, :bid, :imp, :aid, :pos, :adate,
-                      :desc, :amt, CAST(:raw AS jsonb), :ext, 'for_review', 0
-                    )
-                    """
-                ),
-                {
-                    "id": rid,
-                    "bid": business_id,
-                    "imp": import_id,
-                    "aid": bank_acc,
-                    "pos": item["position"],
-                    "adate": item["date"],
-                    "desc": item["description"],
-                    "amt": item["amount"],
-                    "raw": json.dumps(
-                        {
-                            "provider": payload.provider,
-                            "external_id": item["external_id"],
-                        }
-                    ),
-                    "ext": item["external_id"],
-                },
-            )
-            inserted_rows.append(
-                {
-                    "id": str(rid),
-                    "external_id": item["external_id"],
-                    "description": item["description"],
-                    "amount": f"{Decimal(item['amount']):.2f}",
-                    "accounting_date": item["date"].isoformat(),
-                }
-            )
-
-    _record_p3_audit(
-        db,
-        actor_user_id=_actor_id(user),
-        business_id=business_id,
-        action="p3.bank_feed.sync",
-        resource_id=import_id,
-        status=f"imported_{len(inserted_rows)}",
+    _, token = bank_feed.stripe_credential(db, settings, business_id)
+    feed = bank_feed.fetch_stripe(token, get_business(db, business_id))
+    import_id, rows, repeats = bank_feed.import_feed(
+        db, _actor_id(user), business_id, payload.bank_account_id, payload.provider, feed
     )
-
     return {
-        "import_id": str(import_id),
+        "import_id": str(import_id) if import_id else None,
         "provider": payload.provider,
-        "imported_count": len(inserted_rows),
-        "skipped_duplicates": skipped,
-        "rows": inserted_rows,
+        "imported_count": len(rows),
+        "skipped_duplicates": repeats,
+        "ignored_count": feed.ignored,
+        "more_available": feed.more_available,
+        "rows": [
+            {
+                "id": str(row.id),
+                "external_id": row.external_id,
+                "description": row.description,
+                "amount": format(row.amount, "f"),
+                "accounting_date": row.accounting_date.isoformat(),
+            }
+            for row in rows
+        ],
     }
 
 

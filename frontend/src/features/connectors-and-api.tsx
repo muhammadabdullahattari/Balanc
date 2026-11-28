@@ -13,6 +13,7 @@ import {
   humanize,
 } from "../components/ui";
 import { useBusiness } from "./context";
+import { FeedAccountSelect } from "./feed-account-select";
 
 type ConnectorTab = "connectors" | "developer";
 
@@ -136,6 +137,8 @@ export function ConnectorsAndApi({
     },
   });
 
+  const [feedAccount, setFeedAccount] = useState("");
+
   const syncBank = useMutation({
     mutationFn: (connectorId: string) =>
       result(
@@ -143,7 +146,7 @@ export function ConnectorsAndApi({
           "/api/v1/businesses/{business_id}/connectors/bank-feeds/{connector_id}/sync",
           {
             params: { path: { ...path, connector_id: connectorId } },
-            body: {},
+            body: { ledger_account_id: feedAccount || null },
           },
         ),
       ),
@@ -555,6 +558,14 @@ export function ConnectorsAndApi({
 
             <section className="panel">
               <h2>Connected accounts & recent sync runs</h2>
+              {connectors.data?.accounts.some(
+                (a) => a.connector_kind === "stripe_fc",
+              ) && (
+                <FeedAccountSelect
+                  value={feedAccount}
+                  onChange={setFeedAccount}
+                />
+              )}
               {connectors.data?.accounts.length ? (
                 <Table
                   caption="Connected accounts"
@@ -580,10 +591,10 @@ export function ConnectorsAndApi({
                     {
                       label: "Action",
                       render: (r) =>
-                        r.connector_kind === "plaid" ||
                         r.connector_kind === "stripe_fc" ? (
                           <Button
                             variant="ghost"
+                            disabled={!feedAccount}
                             busy={syncBank.isPending}
                             onClick={() => syncBank.mutate(r.id)}
                           >

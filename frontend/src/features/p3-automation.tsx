@@ -24,6 +24,7 @@ import {
   Table,
 } from "../components/ui";
 import { useAccess, useBusiness } from "./context";
+import { FeedAccountSelect } from "./feed-account-select";
 
 function humanize(value: string | null | undefined): string {
   if (!value) return "—";
@@ -2502,6 +2503,7 @@ export function PayoutReconciliationHub() {
   const [refundAmount, setRefundAmount] = useState("75.00");
   const [taxWithheld, setTaxWithheld] = useState("20.00");
   const [payoutNotice, setPayoutNotice] = useState("");
+  const [feedAccount, setFeedAccount] = useState("");
 
   const query = useQuery({
     queryKey: [...keys.business(b.id), "p3-payout-reconciliation"],
@@ -2556,16 +2558,28 @@ export function PayoutReconciliationHub() {
           "/api/v1/businesses/{business_id}/p3/payout-reconciliation/sync-bank-feed",
           {
             params: { path },
-            body: { provider },
+            body: { provider, bank_account_id: feedAccount },
           },
         ),
       )) as unknown as {
         imported_count: number;
         skipped_duplicates: number;
+        ignored_count: number;
+        more_available: boolean;
       },
     onSuccess: (res) => {
       setPayoutNotice(
-        `Imported ${res.imported_count} bank transaction(s) (${res.skipped_duplicates} duplicate(s) skipped).`,
+        [
+          `Imported ${res.imported_count} bank transaction(s) (${res.skipped_duplicates} duplicate(s) skipped).`,
+          res.ignored_count
+            ? `${res.ignored_count} could not be imported, for example because of another currency.`
+            : "",
+          res.more_available
+            ? "Older transactions remain at the provider. Import a CSV to add them."
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "p3-payout-reconciliation"],
@@ -2636,11 +2650,13 @@ export function PayoutReconciliationHub() {
           >
             Bank feed:{" "}
             {query.data?.feed_status.stripe_financial_connections_live
-              ? "Live connection"
-              : "Ready"}
+              ? "Stripe connected"
+              : "Not connected"}
           </Badge>
+          <FeedAccountSelect value={feedAccount} onChange={setFeedAccount} />
           <Button
             variant="secondary"
+            disabled={!feedAccount}
             busy={syncFeedMutation.isPending}
             onClick={() => syncFeedMutation.mutate()}
           >

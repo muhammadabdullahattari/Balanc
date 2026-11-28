@@ -2138,7 +2138,7 @@ export interface paths {
         put?: never;
         /**
          * Sync Live Bank Feed Connector
-         * @description E1: Incremental cursor bank/card feed sync into app.bank_rows with deduplication.
+         * @description Import new transactions from a business's own connected bank feed.
          */
         post: operations["sync_live_bank_feed_connector_api_v1_businesses__business_id__connectors_bank_feeds__connector_id__sync_post"];
         delete?: never;
@@ -7310,10 +7310,18 @@ export interface components {
             /** Target Account Id */
             target_account_id?: string | null;
         };
+        /** BankFeedConnectorSync */
+        BankFeedConnectorSync: {
+            /** Ledger Account Id */
+            ledger_account_id?: string | null;
+        };
         /** BankFeedSyncInput */
         BankFeedSyncInput: {
-            /** Bank Account Id */
-            bank_account_id?: string | null;
+            /**
+             * Bank Account Id
+             * Format: uuid
+             */
+            bank_account_id: string;
             /**
              * Provider
              * @default stripe_financial_connections
@@ -34690,9 +34698,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["BankFeedConnectorSync"];
             };
         };
         responses: {
