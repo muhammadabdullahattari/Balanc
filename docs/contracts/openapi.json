@@ -9668,7 +9668,7 @@
             "title": "Counterparty Business Id",
             "type": "string"
           },
-          "due_from_account_id": {
+          "ic_receivable_account_id": {
             "anyOf": [
               {
                 "format": "uuid",
@@ -9678,9 +9678,9 @@
                 "type": "null"
               }
             ],
-            "title": "Due From Account Id"
+            "title": "Ic Receivable Account Id"
           },
-          "due_to_account_id": {
+          "ic_revenue_account_id": {
             "anyOf": [
               {
                 "format": "uuid",
@@ -9690,7 +9690,7 @@
                 "type": "null"
               }
             ],
-            "title": "Due To Account Id"
+            "title": "Ic Revenue Account Id"
           }
         },
         "required": [
@@ -9774,6 +9774,12 @@
               }
             ],
             "title": "Posting Date"
+          },
+          "reference": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Reference",
+            "type": "string"
           },
           "source_journal_id": {
             "anyOf": [

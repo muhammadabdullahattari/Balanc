@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
@@ -69,6 +69,7 @@ from ledgerpilot.workspace.intercompany import (
     create_intercompany_link,
     list_intercompany_pairs,
     record_intercompany_pair,
+    verify_dual_membership,
 )
 from ledgerpilot.workspace.landed_cost import (
     prorate_landed_cost,
@@ -188,8 +189,8 @@ class SettlementUnbundleIn(BaseModel):
 
 class IntercompanyLinkIn(BaseModel):
     counterparty_business_id: UUID
-    due_from_account_id: UUID | None = None
-    due_to_account_id: UUID | None = None
+    ic_receivable_account_id: UUID | None = None
+    ic_revenue_account_id: UUID | None = None
 
 
 class IntercompanyMirrorIn(BaseModel):
@@ -201,6 +202,7 @@ class IntercompanyMirrorIn(BaseModel):
     currency: str = Field(default="USD", min_length=3, max_length=3)
     fx_rate_to_b: Decimal = Field(default=Decimal("1.000000"), gt=Decimal("0"))
     description: str = Field(default="Intercompany management fee", max_length=240)
+    reference: str = Field(default="", max_length=200)
     posting_date: date | None = None
 
 
@@ -695,8 +697,8 @@ def post_intercompany_link(
         user_id=identity.user.id,
         business_id=business_id,
         counterparty_business_id=payload.counterparty_business_id,
-        due_from_account_id=payload.due_from_account_id,
-        due_to_account_id=payload.due_to_account_id,
+        ic_receivable_account_id=payload.ic_receivable_account_id,
+        ic_revenue_account_id=payload.ic_revenue_account_id,
     )
     db.commit()
     return res
@@ -726,11 +728,22 @@ def post_intercompany_mirror(
         posting_date=payload.posting_date,
     )
     if payload.counterparty_business_id:
+        # Membership of both businesses is checked before anything else is reported.
+        verify_dual_membership(db, identity.user.id, business_id, payload.counterparty_business_id)
+        if payload.source_journal_id is None:
+            raise DomainError(
+                "ERR_VALIDATION",
+                "Name the journal in this business that the pair records.",
+                422,
+            )
         pair = record_intercompany_pair(
             db,
+            user_id=identity.user.id,
             business_id=business_id,
             counterparty_business_id=payload.counterparty_business_id,
-            source_journal_id=payload.source_journal_id or uuid4(),
+            source_journal_id=payload.source_journal_id,
+            reference=payload.reference.strip() or str(payload.source_journal_id),
+            accounting_date=payload.posting_date or date.today(),
             amount=payload.amount,
             currency=payload.currency,
         )

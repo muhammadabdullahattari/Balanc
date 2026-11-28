@@ -10194,10 +10194,10 @@ export interface components {
              * Format: uuid
              */
             counterparty_business_id: string;
-            /** Due From Account Id */
-            due_from_account_id?: string | null;
-            /** Due To Account Id */
-            due_to_account_id?: string | null;
+            /** Ic Receivable Account Id */
+            ic_receivable_account_id?: string | null;
+            /** Ic Revenue Account Id */
+            ic_revenue_account_id?: string | null;
         };
         /** IntercompanyMirrorIn */
         IntercompanyMirrorIn: {
@@ -10226,6 +10226,11 @@ export interface components {
             fx_rate_to_b: number | string;
             /** Posting Date */
             posting_date?: string | null;
+            /**
+             * Reference
+             * @default
+             */
+            reference: string;
             /** Source Journal Id */
             source_journal_id?: string | null;
         };
