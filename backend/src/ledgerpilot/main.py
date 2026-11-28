@@ -179,9 +179,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 db_url = configured.database_url.get_secret_value()
                                 cfg.set_main_option("sqlalchemy.url", db_url)
                                 command.upgrade(cfg, "head")
-                                from ledgerpilot.ai.schema_sync import ensure_extended_schema
-
-                                ensure_extended_schema(lock_conn)
                                 lock_conn.commit()
                                 logger.info("Automatic database migrations completed successfully.")
                                 break

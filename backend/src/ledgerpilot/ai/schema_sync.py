@@ -1,4 +1,4 @@
-"""Idempotent startup schema guard for P3, P4, and W0..AI-10 tables on pre-stamped DBs."""
+"""Table definitions applied by migration 0048 (previously applied at API start)."""
 
 from __future__ import annotations
 
