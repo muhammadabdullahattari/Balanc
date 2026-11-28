@@ -12747,7 +12747,7 @@ export interface components {
             recipient_name: string;
             /**
              * Slack Channel
-             * @default #all-balanc
+             * @default
              */
             slack_channel: string;
             /**
@@ -12767,7 +12767,7 @@ export interface components {
             whatsapp_opt_in: boolean;
             /**
              * Whatsapp Phone
-             * @default +923412685261
+             * @default
              */
             whatsapp_phone: string;
         };
