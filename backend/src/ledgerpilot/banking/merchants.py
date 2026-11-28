@@ -315,6 +315,43 @@ def _enrich_with_llm(
         return None
 
 
+def learn_merchant_category(
+    db: Session, business_id: UUID, raw_descriptor: str, category: str
+) -> None:
+    """Remember the category a person chose for this kind of bank descriptor."""
+    key = descriptor_key(raw_descriptor)
+    if not key:
+        return
+    name = clean_merchant_descriptor(raw_descriptor)[0]
+    profile_id: UUID = db.execute(
+        text(
+            """
+            INSERT INTO app.merchant_profiles
+                (id, business_id, normalized_name, business_category, source, confidence)
+            VALUES (:id, :bid, :name, :cat, 'user', 1.0000)
+            ON CONFLICT (business_id, normalized_name) DO UPDATE SET
+                business_category = EXCLUDED.business_category,
+                source = 'user',
+                confidence = EXCLUDED.confidence,
+                updated_at = now()
+            RETURNING id
+            """
+        ),
+        {"id": uuid4(), "bid": business_id, "name": name, "cat": category[:80]},
+    ).scalar_one()
+    db.execute(
+        text(
+            """
+            INSERT INTO app.merchant_aliases (id, business_id, raw_pattern, merchant_profile_id)
+            VALUES (:id, :bid, :raw, :mpid)
+            ON CONFLICT (business_id, raw_pattern)
+            DO UPDATE SET merchant_profile_id = EXCLUDED.merchant_profile_id
+            """
+        ),
+        {"id": uuid4(), "bid": business_id, "raw": key, "mpid": profile_id},
+    )
+
+
 def normalize_merchant(
     db: Session | None,
     business_id: UUID,
@@ -332,11 +369,11 @@ def normalize_merchant(
             db.execute(
                 text(
                     """
-                    SELECT mp.id, mp.normalized_name, mp.business_category, mp.default_account_id,
-                           mp.logo_url, mp.source, mp.confidence
+                    SELECT mp.id, mp.normalized_name, mp.business_category,
+                           mp.suggested_account_id, mp.logo_url, mp.source, mp.confidence
                     FROM app.merchant_aliases ma
                     JOIN app.merchant_profiles mp ON mp.id = ma.merchant_profile_id
-                    WHERE ma.business_id = :bid AND ma.raw_descriptor = :raw
+                    WHERE ma.business_id = :bid AND ma.raw_pattern = :raw
                     LIMIT 1
                     """
                 ),
@@ -353,8 +390,8 @@ def normalize_merchant(
                 "raw_descriptor": raw_descriptor,
                 "normalized_name": name,
                 "business_category": cat,
-                "default_account_id": str(cached["default_account_id"])
-                if cached["default_account_id"]
+                "default_account_id": str(cached["suggested_account_id"])
+                if cached["suggested_account_id"]
                 else None,
                 "logo_url": cached["logo_url"],
                 "confidence": str(cached["confidence"]),
@@ -366,16 +403,16 @@ def normalize_merchant(
             }
 
     name, category, domain, confidence = clean_merchant_descriptor(raw_descriptor)
-    source = "deterministic_rules"
+    source = "deterministic"
     rationale = "Cleaned bank descriptor prefix/suffixes and matched merchant category rules."
 
     if use_llm and confidence < Decimal("0.90"):
         llm_res = _enrich_with_llm(raw_descriptor, name, category, settings)
         if llm_res is not None:
             name, category, confidence, rationale = llm_res
-            source = "ai_llm"
+            source = "llm"
 
-    logo = brandfetch_logo_url(domain)
+    logo = brandfetch_logo_url(domain) or ""
     profile_id: str | None = None
 
     if db is not None and key:
@@ -416,9 +453,9 @@ def normalize_merchant(
             text(
                 """
                 INSERT INTO app.merchant_aliases
-                    (id, business_id, raw_descriptor, merchant_profile_id)
+                    (id, business_id, raw_pattern, merchant_profile_id)
                 VALUES (:id, :bid, :raw, :mpid)
-                ON CONFLICT (business_id, raw_descriptor) DO NOTHING
+                ON CONFLICT (business_id, raw_pattern) DO NOTHING
                 """
             ),
             {"id": uuid4(), "bid": business_id, "raw": key, "mpid": row["id"]},

@@ -79,11 +79,10 @@ export function SwipeReview() {
       ),
     onSuccess: (_data, vars) => {
       setStatusMessage(
-        vars.action === "approve"
-          ? "Transaction approved and categorized."
-          : vars.action === "reclassify"
-            ? `Updated category to ${vars.category ?? "selected category"}.`
-            : "Skipped for later review.",
+        vars.action === "skip"
+          ? "Skipped for later review."
+          : `Saved ${vars.category ?? "your choice"} for this merchant. ` +
+              "Post it to the ledger from Banking.",
       );
       setSelectedCategory("");
       setNote("");

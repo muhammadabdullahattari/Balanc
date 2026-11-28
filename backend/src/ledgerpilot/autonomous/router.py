@@ -15,7 +15,8 @@ from ledgerpilot.accounting.macrs import (
     compute_dual_depreciation_schedule,
     scan_capitalization_candidates,
 )
-from ledgerpilot.banking.merchants import normalize_merchant
+from ledgerpilot.audit.service import record
+from ledgerpilot.banking.merchants import learn_merchant_category, normalize_merchant
 from ledgerpilot.banking.ofx_parser import ofx_to_rows
 from ledgerpilot.connectors.payroll import parse_payroll_register_csv
 from ledgerpilot.connectors.settlements import (
@@ -31,7 +32,7 @@ from ledgerpilot.jobs.scheduler import (
 from ledgerpilot.reports.flux import generate_flux_report
 from ledgerpilot.shared.containment import guarded
 from ledgerpilot.shared.errors import DomainError
-from ledgerpilot.tenancy.service import authorize
+from ledgerpilot.tenancy.service import authorize, get_business
 from ledgerpilot.trade.deductions import evaluate_short_pay
 from ledgerpilot.trade.fraud_sentinel import (
     build_vapid_alert_payload,
@@ -373,10 +374,10 @@ def get_review_queue(
         db.execute(
             text(
                 """
-                SELECT id, posted_date, description, amount, currency
+                SELECT id, accounting_date, description, amount
                 FROM app.bank_rows
-                WHERE business_id = :bid AND status = 'unmatched'
-                ORDER BY posted_date DESC
+                WHERE business_id = :bid AND state = 'for_review'
+                ORDER BY accounting_date DESC, id
                 LIMIT 50
                 """
             ),
@@ -385,11 +386,12 @@ def get_review_queue(
         .mappings()
         .all()
     )
+    currency = get_business(db, business_id).currency
     items: list[dict[str, Any]] = []
     for r in rows:
         amt = Decimal(str(r["amount"])).quantize(Decimal("0.01"))
         norm = normalize_merchant(
-            None,
+            db,
             business_id,
             str(r["description"]),
             amount=amt,
@@ -399,10 +401,10 @@ def get_review_queue(
         items.append(
             {
                 "bank_row_id": str(r["id"]),
-                "posted_date": r["posted_date"].isoformat(),
+                "posted_date": r["accounting_date"].isoformat(),
                 "raw_description": r["description"],
                 "amount": str(amt),
-                "currency": r["currency"],
+                "currency": currency,
                 "merchant_name": norm["normalized_name"],
                 "suggested_category": norm["business_category"],
                 "confidence": norm["confidence"],
@@ -422,13 +424,46 @@ def decide_review_item(
     db: DB,
 ) -> dict[str, Any]:
     authorize(db, identity, business_id, _WRITE_ROLES)
+    row = (
+        db.execute(
+            text(
+                "SELECT id, description, state FROM app.bank_rows "
+                "WHERE business_id = :bid AND id = :rid"
+            ),
+            {"bid": business_id, "rid": bank_row_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise DomainError("ERR_NOT_FOUND", "Bank transaction not found.", 404)
+
+    category = (payload.category or "").strip()
+    if payload.action == "reclassify" and not category:
+        raise DomainError("ERR_VALIDATION", "Choose a category to reclassify.", 422)
+    if category:
+        learn_merchant_category(db, business_id, str(row["description"]), category)
+
+    record(
+        db,
+        identity.user.id,
+        "review_queue.decision",
+        business_id,
+        bank_row_id,
+        {"status": payload.action, "reason": payload.note.strip() or payload.action},
+    )
+    # Reviewing only records the decision. Categorising a transaction posts a journal,
+    # which happens through the Banking disposition workflow with its own approval.
     return {
         "bank_row_id": str(bank_row_id),
         "action": payload.action,
-        "category": payload.category,
+        "category": category or None,
         "note": payload.note,
         "decided_by": str(identity.user.id),
         "status": "recorded",
+        "categorized": False,
+        "bank_row_state": str(row["state"]),
+        "next_step": "Post this transaction from Banking to record it in the ledger.",
     }
 
 
