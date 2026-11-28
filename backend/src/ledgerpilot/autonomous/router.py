@@ -536,6 +536,7 @@ def post_amortization(
         start_date=payload.start_date,
         end_date=payload.end_date,
         currency=payload.currency,
+        created_by=identity.user.id,
     )
     db.commit()
     return res
