@@ -18,8 +18,8 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
           channels_status: {
             whatsapp_cloud_connected: true,
             whatsapp_mode: "workspace_custom",
-            whatsapp_phone_number_id: "1391722684032246",
-            default_whatsapp_recipient: "+923412685261",
+            whatsapp_phone_number_id: "100000000000001",
+            default_whatsapp_recipient: "+15550100001",
             slack_connected: true,
             slack_mode: "workspace_custom",
             slack_workspace_name: "Acme Finance",

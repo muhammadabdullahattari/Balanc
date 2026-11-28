@@ -93,10 +93,10 @@ def test_phase3_sla_status_and_voice_note_nlu_extraction() -> None:
 def test_whatsapp_and_slack_sandbox_dispatch_in_test_env() -> None:
     settings = Settings(app_env="test")
     wa_id, wa_meta = _send_whatsapp_cloud_message(
-        settings, "+923412685261", "Overdue bill reminder", "hello_world"
+        settings, "+15550100001", "Overdue bill reminder", "hello_world"
     )
     assert wa_id.startswith("wamid.sandbox.")
-    assert wa_meta["recipient"] == "923412685261"
+    assert wa_meta["recipient"] == "15550100001"
 
     slack_id, slack_meta = _send_slack_reminder_message(
         settings, "#all-balanc", "Overdue bill reminder"
@@ -240,10 +240,10 @@ def test_p3_live_provider_http_and_multifernet_rotation(
 
     wa_id, wa_meta = _send_whatsapp_cloud_message(
         live_settings,
-        "+923412685261",
+        "+15550100001",
         "Live WhatsApp check",
         override_token="EAA_mock_token",
-        override_phone_id="1391722684032246",
+        override_phone_id="100000000000001",
     )
     assert wa_id == "wamid.live.mocked123"
     assert wa_meta["mode"] == "meta_cloud_text_live"
@@ -269,10 +269,10 @@ def test_p3_live_provider_http_and_multifernet_rotation(
     monkeypatch.setattr(outbound, "send", _send_err)
     _, wa_fb = _send_whatsapp_cloud_message(
         live_settings,
-        "+923412685261",
+        "+15550100001",
         "Fallback check",
         override_token="EAA_mock_token",
-        override_phone_id="1391722684032246",
+        override_phone_id="100000000000001",
     )
     assert wa_fb["mode"] == "whatsapp_sandbox_fallback"
 
@@ -303,10 +303,10 @@ async def test_p3_cde_end_to_end_under_real_postgres_rls(
             f"/api/v1/businesses/{bid}/p3/reminders/channels",
             headers=headers,
             json={
-                "whatsapp_phone_number_id": "1391722684032246",
+                "whatsapp_phone_number_id": "100000000000001",
                 "whatsapp_business_account_id": "1877048859962524",
                 "whatsapp_access_token": "EAAaCustomWorkspaceWhatsAppToken1234567890",
-                "default_whatsapp_recipient": "+923412685261",
+                "default_whatsapp_recipient": "+15550100001",
                 "slack_workspace_name": "Acme Finance Slack",
                 "slack_webhook_url": "https://hooks.slack.com/services/T000/B000/CustomSecret",
                 "default_slack_channel": "#all-balanc",
@@ -325,7 +325,7 @@ async def test_p3_cde_end_to_end_under_real_postgres_rls(
             json={
                 "recipient_key": "vendor-ap-contact",
                 "recipient_name": "Finance Approver",
-                "whatsapp_phone": "+923412685261",
+                "whatsapp_phone": "+15550100001",
                 "slack_channel": "#all-balanc",
                 "email_address": "finance@balanc.local",
                 "whatsapp_opt_in": True,

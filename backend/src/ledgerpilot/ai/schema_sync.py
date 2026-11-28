@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS app.channel_reminder_preferences (
 
 CREATE TABLE IF NOT EXISTS app.workspace_channel_connections (
   business_id uuid PRIMARY KEY REFERENCES app.businesses(id),
-  default_whatsapp_recipient text NOT NULL DEFAULT '+923412685261',
+  default_whatsapp_recipient text NOT NULL DEFAULT '',
   default_slack_channel text NOT NULL DEFAULT '#all-balanc',
   encrypted_config text NOT NULL DEFAULT '',
   actor uuid NOT NULL REFERENCES app.users(id),

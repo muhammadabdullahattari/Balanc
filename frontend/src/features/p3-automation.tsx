@@ -523,7 +523,7 @@ export function MultichannelReminders({
                 <input
                   name="whatsapp_phone_number_id"
                   placeholder={
-                    cs?.whatsapp_phone_number_id || "e.g. 1391722684032246"
+                    cs?.whatsapp_phone_number_id || "e.g. 100000000000001"
                   }
                 />
               </Field>
