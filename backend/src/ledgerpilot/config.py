@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     frontend_origins: str = "http://localhost:5173"
     stripe_secret_key: SecretStr | None = None
     stripe_webhook_secret: SecretStr | None = None
+    # Bearer token a metrics scraper must send. Hosted /metrics is off without it.
+    metrics_token: SecretStr | None = None
     stripe_starter_price_id: str = ""
     stripe_growth_price_id: str = ""
     stripe_enterprise_price_id: str = ""
