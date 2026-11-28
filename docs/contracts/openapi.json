@@ -15663,7 +15663,7 @@
             "type": "string"
           },
           "slack_channel": {
-            "default": "#all-balanc",
+            "default": "",
             "maxLength": 80,
             "title": "Slack Channel",
             "type": "string"
@@ -15685,7 +15685,7 @@
             "type": "boolean"
           },
           "whatsapp_phone": {
-            "default": "+923412685261",
+            "default": "",
             "maxLength": 40,
             "title": "Whatsapp Phone",
             "type": "string"

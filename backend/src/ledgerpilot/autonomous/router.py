@@ -29,6 +29,7 @@ from ledgerpilot.jobs.scheduler import (
     upsert_scheduled_job,
 )
 from ledgerpilot.reports.flux import generate_flux_report
+from ledgerpilot.shared.containment import guarded
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.tenancy.service import authorize
 from ledgerpilot.trade.deductions import evaluate_short_pay
@@ -569,7 +570,7 @@ def post_chase(
     return res
 
 
-@router.post("/public-uploads/{token}")
+@router.post("/public-uploads/{token}", dependencies=guarded("public_receipt_upload"))
 def post_public_chase_upload(
     token: str,
     payload: PublicUploadIn,

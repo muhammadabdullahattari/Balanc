@@ -39,6 +39,7 @@ from ledgerpilot.identity.mail import (
     deliver_workspace_email,
     format_mail_error_for_user,
 )
+from ledgerpilot.shared.containment import guarded, is_hosted, operation_allowed
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema as StrictModel
 from ledgerpilot.tenancy.service import authorize
@@ -176,8 +177,8 @@ def _default_channel_order() -> list[Literal["whatsapp", "slack", "email"]]:
 class ReminderPreferenceInput(StrictModel):
     recipient_key: str = Field(min_length=1, max_length=120)
     recipient_name: str = Field(min_length=1, max_length=120)
-    whatsapp_phone: str = Field(default="+923412685261", max_length=40)
-    slack_channel: str = Field(default="#all-balanc", max_length=80)
+    whatsapp_phone: str = Field(default="", max_length=40)
+    slack_channel: str = Field(default="", max_length=80)
     email_address: str = Field(default="", max_length=160)
     whatsapp_opt_in: bool = True
     slack_opt_in: bool = True
@@ -497,6 +498,34 @@ def _resolve_env_or_setting(settings: Settings, attr: str, env_key: str) -> str:
     return os.environ.get(env_key, "").strip()
 
 
+# Only these results mean a messaging provider accepted the message.
+LIVE_DELIVERY_MODES = frozenset(
+    {"meta_cloud_text_live", "meta_cloud_template_live", "slack_webhook_live", "slack_bot_live"}
+)
+# Auto channel choice moves on after these; if nothing else is left, nothing is recorded.
+UNDELIVERED_CODES = frozenset(
+    {"ERR_REMINDER_NOT_DELIVERED", "ERR_REMINDER_NO_DESTINATION", "ERR_EMAIL_DELIVERY_FAILED"}
+)
+
+
+def _platform_messaging(settings: Settings, attr: str, env_key: str) -> str:
+    """Deployment-wide messaging value.
+
+    Hosted deployments ignore it unless "shared_messaging_credentials" is enabled.
+    """
+    if not operation_allowed(settings, "shared_messaging_credentials"):
+        return ""
+    return _resolve_env_or_setting(settings, attr, env_key)
+
+
+def _reminder_delivered(settings: Settings, provider_response: dict[str, Any]) -> bool:
+    mode = str(provider_response.get("mode", ""))
+    if mode in LIVE_DELIVERY_MODES:
+        return True
+    # A "*_fallback" mode is a failed real attempt. Other simulations count only locally.
+    return not mode.endswith("_fallback") and not is_hosted(settings)
+
+
 def _mask_secret(raw: str) -> str:
     val = raw.strip()
     if not val:
@@ -534,19 +563,14 @@ def _load_workspace_channel_config(
                     parsed_ded = {str(k): str(v) for k, v in data.items() if v is not None}
             except Exception:
                 parsed_ded = {}
-        if dedicated["default_whatsapp_recipient"] and not parsed_ded.get(
-            "default_whatsapp_recipient"
-        ):
-            parsed_ded["default_whatsapp_recipient"] = str(dedicated["default_whatsapp_recipient"])
-        if dedicated["default_slack_channel"] and not parsed_ded.get("default_slack_channel"):
-            parsed_ded["default_slack_channel"] = str(dedicated["default_slack_channel"])
+        # The encrypted values are the ones the business entered.
         return parsed_ded
 
     row = (
         db.execute(
             text(
                 """
-                SELECT whatsapp_phone, slack_channel, email_address
+                SELECT email_address
                 FROM app.channel_reminder_preferences
                 WHERE business_id = :bid AND recipient_key = :rkey
                 """
@@ -568,10 +592,6 @@ def _load_workspace_channel_config(
                 parsed = {str(k): str(v) for k, v in data.items() if v is not None}
         except Exception:
             parsed = {}
-    if row["whatsapp_phone"] and not parsed.get("default_whatsapp_recipient"):
-        parsed["default_whatsapp_recipient"] = str(row["whatsapp_phone"])
-    if row["slack_channel"] and not parsed.get("default_slack_channel"):
-        parsed["default_slack_channel"] = str(row["slack_channel"])
     return parsed
 
 
@@ -581,20 +601,15 @@ def _build_channels_status(settings: Settings, ws_cfg: dict[str, str]) -> dict[s
     ws_wa_biz_id = ws_cfg.get("whatsapp_business_account_id", "").strip()
     ws_wa_recipient = ws_cfg.get("default_whatsapp_recipient", "").strip()
 
-    env_wa_token = _resolve_env_or_setting(
-        settings, "whatsapp_access_token", "WHATSAPP_ACCESS_TOKEN"
-    )
-    env_wa_phone_id = _resolve_env_or_setting(
+    env_wa_token = _platform_messaging(settings, "whatsapp_access_token", "WHATSAPP_ACCESS_TOKEN")
+    env_wa_phone_id = _platform_messaging(
         settings, "whatsapp_phone_number_id", "WHATSAPP_PHONE_NUMBER_ID"
     )
-    env_wa_biz_id = _resolve_env_or_setting(
+    env_wa_biz_id = _platform_messaging(
         settings, "whatsapp_business_account_id", "WHATSAPP_BUSINESS_ACCOUNT_ID"
     )
-    env_wa_recipient = (
-        _resolve_env_or_setting(
-            settings, "whatsapp_default_recipient", "WHATSAPP_DEFAULT_RECIPIENT"
-        )
-        or "+923412685261"
+    env_wa_recipient = _platform_messaging(
+        settings, "whatsapp_default_recipient", "WHATSAPP_DEFAULT_RECIPIENT"
     )
 
     wa_custom = bool(ws_wa_token and ws_wa_phone_id)
@@ -613,12 +628,9 @@ def _build_channels_status(settings: Settings, ws_cfg: dict[str, str]) -> dict[s
     ws_slack_name = ws_cfg.get("slack_workspace_name", "").strip()
     ws_slack_ch = ws_cfg.get("default_slack_channel", "").strip()
 
-    env_slack_webhook = _resolve_env_or_setting(settings, "slack_webhook_url", "SLACK_WEBHOOK_URL")
-    env_slack_bot = _resolve_env_or_setting(settings, "slack_bot_token", "SLACK_BOT_TOKEN")
-    env_slack_ch = (
-        _resolve_env_or_setting(settings, "slack_default_channel", "SLACK_DEFAULT_CHANNEL")
-        or "#all-balanc"
-    )
+    env_slack_webhook = _platform_messaging(settings, "slack_webhook_url", "SLACK_WEBHOOK_URL")
+    env_slack_bot = _platform_messaging(settings, "slack_bot_token", "SLACK_BOT_TOKEN")
+    env_slack_ch = _platform_messaging(settings, "slack_default_channel", "SLACK_DEFAULT_CHANNEL")
 
     slack_custom = bool(ws_slack_webhook or ws_slack_bot)
     slack_webhook = ws_slack_webhook if slack_custom else env_slack_webhook
@@ -633,13 +645,13 @@ def _build_channels_status(settings: Settings, ws_cfg: dict[str, str]) -> dict[s
     return {
         "whatsapp_cloud_connected": bool(wa_token and wa_phone_id),
         "whatsapp_mode": wa_mode,
-        "whatsapp_phone_number_id": wa_phone_id or "1391722684032246",
+        "whatsapp_phone_number_id": wa_phone_id,
         "whatsapp_business_account_id": wa_biz_id,
         "whatsapp_token_masked": _mask_secret(wa_token),
         "default_whatsapp_recipient": wa_recipient,
         "slack_connected": bool(slack_webhook or slack_bot),
         "slack_mode": slack_mode,
-        "slack_workspace_name": ws_slack_name or "Balanc Finance Workspace",
+        "slack_workspace_name": ws_slack_name,
         "slack_credentials_masked": _mask_secret(slack_webhook or slack_bot),
         "default_slack_channel": slack_ch,
         "email_fallback_enabled": True,
@@ -655,15 +667,20 @@ def _send_whatsapp_cloud_message(
     override_phone_id: str = "",
 ) -> tuple[str, dict[str, Any]]:
     """Deliver a reminder via Official Meta WhatsApp Cloud API (or deterministic sandbox in offline/test mode)."""
-    token = override_token.strip() or _resolve_env_or_setting(
-        settings, "whatsapp_access_token", "WHATSAPP_ACCESS_TOKEN"
-    )
-    phone_id = override_phone_id.strip() or _resolve_env_or_setting(
-        settings, "whatsapp_phone_number_id", "WHATSAPP_PHONE_NUMBER_ID"
-    )
+    token, phone_id = override_token.strip(), override_phone_id.strip()
+    # Use one source for both values.
+    if not (token or phone_id):
+        token = _platform_messaging(settings, "whatsapp_access_token", "WHATSAPP_ACCESS_TOKEN")
+        phone_id = _platform_messaging(
+            settings, "whatsapp_phone_number_id", "WHATSAPP_PHONE_NUMBER_ID"
+        )
     clean_to = "".join(ch for ch in phone_number if ch.isdigit())
     if not clean_to:
-        clean_to = "923412685261"
+        raise DomainError(
+            "ERR_REMINDER_NO_DESTINATION",
+            "No WhatsApp number is set for this recipient. No reminder was recorded.",
+            422,
+        )
 
     if token and phone_id and settings.app_env != "test":
         url = f"https://graph.facebook.com/v22.0/{phone_id}/messages"
@@ -740,13 +757,12 @@ def _send_slack_reminder_message(
     override_webhook_url: str = "",
     override_bot_token: str = "",
 ) -> tuple[str, dict[str, Any]]:
-    """Deliver a reminder to the connected Slack workspace (#all-balanc) via Incoming Webhook or Bot Token."""
-    webhook_url = override_webhook_url.strip() or _resolve_env_or_setting(
-        settings, "slack_webhook_url", "SLACK_WEBHOOK_URL"
-    )
-    bot_token = override_bot_token.strip() or _resolve_env_or_setting(
-        settings, "slack_bot_token", "SLACK_BOT_TOKEN"
-    )
+    """Deliver a reminder to the connected Slack workspace via Incoming Webhook or Bot Token."""
+    webhook_url, bot_token = override_webhook_url.strip(), override_bot_token.strip()
+    # A business's own connection never falls back to a shared one.
+    if not (webhook_url or bot_token):
+        webhook_url = _platform_messaging(settings, "slack_webhook_url", "SLACK_WEBHOOK_URL")
+        bot_token = _platform_messaging(settings, "slack_bot_token", "SLACK_BOT_TOKEN")
 
     if webhook_url and settings.app_env != "test":
         try:
@@ -775,7 +791,7 @@ def _send_slack_reminder_message(
 
     if bot_token and settings.app_env != "test":
         try:
-            payload = {"channel": channel or "#all-balanc", "text": message_body}
+            payload = {"channel": channel, "text": message_body}
             req = urllib.request.Request(
                 "https://slack.com/api/chat.postMessage",
                 data=json.dumps(payload).encode("utf-8"),
@@ -786,6 +802,9 @@ def _send_slack_reminder_message(
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+                # Slack reports rejections with HTTP 200 and "ok": false.
+                if data.get("ok") is not True:
+                    raise ValueError(f"Slack rejected the message: {data.get('error')}")
                 ts = str(data.get("ts") or f"slack.bot.{int(time.time() * 1000)}")
                 return ts, {"mode": "slack_bot_live", "channel": channel, "response": data}
         except Exception as exc:
@@ -1136,8 +1155,8 @@ def connect_workspace_reminder_channels(
         ),
         {
             "bid": business_id,
-            "wa_phone": current.get("default_whatsapp_recipient", "+923412685261"),
-            "slack_ch": current.get("default_slack_channel", "#all-balanc"),
+            "wa_phone": current.get("default_whatsapp_recipient", ""),
+            "slack_ch": current.get("default_slack_channel", ""),
             "blob": enc_blob,
             "actor": _actor_id(user),
         },
@@ -1456,17 +1475,11 @@ def dispatch_multichannel_reminder(
     )
 
     ws_cfg = _load_workspace_channel_config(db, settings, business_id)
-    default_wa = (
-        ws_cfg.get("default_whatsapp_recipient", "").strip()
-        or _resolve_env_or_setting(
-            settings, "whatsapp_default_recipient", "WHATSAPP_DEFAULT_RECIPIENT"
-        )
-        or "+923412685261"
+    default_wa = ws_cfg.get("default_whatsapp_recipient", "").strip() or _platform_messaging(
+        settings, "whatsapp_default_recipient", "WHATSAPP_DEFAULT_RECIPIENT"
     )
-    default_slack = (
-        ws_cfg.get("default_slack_channel", "").strip()
-        or _resolve_env_or_setting(settings, "slack_default_channel", "SLACK_DEFAULT_CHANNEL")
-        or "#all-balanc"
+    default_slack = ws_cfg.get("default_slack_channel", "").strip() or _platform_messaging(
+        settings, "slack_default_channel", "SLACK_DEFAULT_CHANNEL"
     )
 
     wa_phone = pref["whatsapp_phone"] if pref and pref["whatsapp_phone"] else default_wa
@@ -1602,7 +1615,11 @@ def dispatch_multichannel_reminder(
         for idx, candidate_ch in enumerate(eligible):
             chosen_channel = candidate_ch
             destination = _dest_for(candidate_ch)
+            can_try_next = payload.channel == "auto" and idx < len(eligible) - 1
             if candidate_ch == "whatsapp":
+                if can_try_next and not any(ch.isdigit() for ch in wa_phone):
+                    failed_channels.append(candidate_ch)
+                    continue
                 provider_msg_id, provider_resp = _send_whatsapp_cloud_message(
                     settings,
                     wa_phone,
@@ -1643,13 +1660,17 @@ def dispatch_multichannel_reminder(
                     provider_msg_id = f"{prov_used}.{uuid4().hex[:14]}"
                     provider_resp = {"mode": f"email_{prov_used}", "recipient": email_addr}
 
-            if (
-                payload.channel == "auto"
-                and str(provider_resp.get("mode", "")).endswith("_fallback")
-                and idx < len(eligible) - 1
-            ):
-                failed_channels.append(candidate_ch)
-                continue
+            if candidate_ch != "email" and not _reminder_delivered(settings, provider_resp):
+                if can_try_next:
+                    failed_channels.append(candidate_ch)
+                    continue
+                name = "WhatsApp" if candidate_ch == "whatsapp" else "Slack"
+                raise DomainError(
+                    "ERR_REMINDER_NOT_DELIVERED",
+                    f"The {name} reminder was not delivered. Check this business's {name} "
+                    "connection. No reminder was recorded as sent.",
+                    502,
+                )
             break
 
         if failed_channels:
@@ -1955,7 +1976,10 @@ def revoke_supplier_portal_connection(
     return {"id": str(connection_id), "status": "revoked"}
 
 
-@router.post("/businesses/{business_id}/p3/supplier-portals/{connection_id}/sync")
+@router.post(
+    "/businesses/{business_id}/p3/supplier-portals/{connection_id}/sync",
+    dependencies=guarded("supplier_portal_sync"),
+)
 def sync_supplier_portal_invoices(
     business_id: UUID,
     connection_id: UUID,
@@ -3005,7 +3029,10 @@ def prepare_supplier_payment(
     }
 
 
-@router.post("/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve-and-execute")
+@router.post(
+    "/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve-and-execute",
+    dependencies=guarded("supplier_payment_execution"),
+)
 def approve_and_execute_supplier_payment(
     business_id: UUID,
     payment_id: UUID,
@@ -3896,23 +3923,34 @@ def auto_chase_reconciliation_sla_blockers(
     require_role(db, user, business_id, ("owner", "accountant", "bookkeeper"))
     metrics = _compute_live_sla_metrics(db, business_id)
     dispatched: list[dict[str, Any]] = []
+    undelivered: list[DomainError] = []
 
     for bill in metrics["unlinked_bills"][:5]:
-        res = dispatch_multichannel_reminder(
-            business_id=business_id,
-            payload=ReminderDispatchInput(
-                target_kind="evidence",
-                target_id=UUID(bill["id"]),
-                target_label=f"Missing Receipt for Bill #{bill['number']} ({bill['currency']} {bill['total']})",
-                recipient_key=payload.recipient_key,
-                channel=payload.channel,
-                custom_message=f"[1-Day Reconciliation SLA Chase] Please upload supporting receipt for Bill #{bill['number']} ({bill['currency']} {bill['total']}).",
-            ),
-            user=user,
-            db=db,
-            settings=settings,
-        )
+        try:
+            res = dispatch_multichannel_reminder(
+                business_id=business_id,
+                payload=ReminderDispatchInput(
+                    target_kind="evidence",
+                    target_id=UUID(bill["id"]),
+                    target_label=f"Missing Receipt for Bill #{bill['number']} ({bill['currency']} {bill['total']})",
+                    recipient_key=payload.recipient_key,
+                    channel=payload.channel,
+                    custom_message=f"[1-Day Reconciliation SLA Chase] Please upload supporting receipt for Bill #{bill['number']} ({bill['currency']} {bill['total']}).",
+                ),
+                user=user,
+                db=db,
+                settings=settings,
+            )
+        except DomainError as error:
+            # Rolling back here would lose the record of reminders already delivered.
+            if error.code not in UNDELIVERED_CODES:
+                raise
+            undelivered.append(error)
+            continue
         dispatched.append(res)
+
+    if undelivered and not dispatched:
+        raise undelivered[0]
 
     if not dispatched:
         summary_label = (
@@ -4085,7 +4123,10 @@ def list_payout_reconciliations_and_bank_feed(
     }
 
 
-@router.post("/businesses/{business_id}/p3/payout-reconciliation/sync-bank-feed")
+@router.post(
+    "/businesses/{business_id}/p3/payout-reconciliation/sync-bank-feed",
+    dependencies=guarded("bank_feed_sync"),
+)
 def sync_live_bank_feed(
     business_id: UUID,
     payload: BankFeedSyncInput,
@@ -6374,7 +6415,10 @@ def list_p4_online_ledger_migrations(
     }
 
 
-@router.post("/businesses/{business_id}/p4/online-migrations/run")
+@router.post(
+    "/businesses/{business_id}/p4/online-migrations/run",
+    dependencies=guarded("online_migration"),
+)
 def run_p4_online_ledger_migration(
     business_id: UUID,
     payload: P4OnlineMigrationRunInput,
@@ -6583,7 +6627,10 @@ def list_p4_bulk_ingestion_batches(
     }
 
 
-@router.post("/businesses/{business_id}/p4/bulk-ingestion/submit")
+@router.post(
+    "/businesses/{business_id}/p4/bulk-ingestion/submit",
+    dependencies=guarded("bulk_ingestion"),
+)
 def submit_p4_bulk_ingestion_batch(
     business_id: UUID,
     payload: P4BulkIngestionSubmitInput,
@@ -6835,7 +6882,10 @@ def list_p4_regional_dr_drills(
     }
 
 
-@router.post("/businesses/{business_id}/p4/disaster-recovery/drill")
+@router.post(
+    "/businesses/{business_id}/p4/disaster-recovery/drill",
+    dependencies=guarded("disaster_recovery_drill"),
+)
 def run_p4_regional_dr_drill(
     business_id: UUID,
     payload: P4RegionalDrDrillInput,

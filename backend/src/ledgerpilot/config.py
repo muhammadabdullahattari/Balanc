@@ -18,6 +18,22 @@ from sqlalchemy.exc import ArgumentError
 TEST_WORKSPACE_ID = UUID("42132f25-4948-45c0-9142-8def637b0a9c")
 
 
+UnverifiedOperation = Literal[
+    "bank_feed_sync",
+    "supplier_payment_execution",
+    "supplier_portal_sync",
+    "disaster_recovery_drill",
+    "online_migration",
+    "bulk_ingestion",
+    "connector_bank_feed_sync",
+    "ecommerce_sync",
+    "cloud_drive_sync",
+    "inbound_email",
+    "public_receipt_upload",
+    "shared_messaging_credentials",
+]
+
+
 class Settings(BaseSettings):
     """Runtime configuration; secrets must not be sent to the web client."""
 
@@ -181,6 +197,8 @@ class Settings(BaseSettings):
     p2_export_disposal_approval: str = Field(default="", max_length=200)
     p2_retention_business_ids: frozenset[UUID] = frozenset()
     p2_audit_business_ids: frozenset[UUID] = frozenset()
+    # Features that are off outside local/test unless named here.
+    unverified_operations: frozenset[UnverifiedOperation] = frozenset()
 
     @field_validator(
         "p2_email_delivery_business_ids",
@@ -191,6 +209,7 @@ class Settings(BaseSettings):
         "p2_micro_close_business_ids",
         "p2_retention_business_ids",
         "p2_audit_business_ids",
+        "unverified_operations",
         mode="before",
     )
     @classmethod

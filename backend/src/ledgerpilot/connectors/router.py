@@ -26,6 +26,7 @@ from ledgerpilot.documents.understanding import (
     extract_structured_document,
 )
 from ledgerpilot.identity.dependencies import DB, Identity
+from ledgerpilot.shared.containment import guarded
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize, get_business
@@ -261,7 +262,10 @@ def connect_integration_account(
     }
 
 
-@router.post("/businesses/{business_id}/connectors/bank-feeds/{connector_id}/sync")
+@router.post(
+    "/businesses/{business_id}/connectors/bank-feeds/{connector_id}/sync",
+    dependencies=guarded("connector_bank_feed_sync"),
+)
 def sync_live_bank_feed_connector(
     business_id: UUID,
     connector_id: UUID,
@@ -790,7 +794,11 @@ def import_from_xero(
     }
 
 
-@router.post("/businesses/{business_id}/connectors/ecommerce/{provider}/sync", status_code=201)
+@router.post(
+    "/businesses/{business_id}/connectors/ecommerce/{provider}/sync",
+    status_code=201,
+    dependencies=guarded("ecommerce_sync"),
+)
 def sync_ecommerce_sales_connector(
     business_id: UUID,
     provider: Literal["shopify", "square"],
@@ -875,7 +883,11 @@ def sync_ecommerce_sales_connector(
     }
 
 
-@router.post("/businesses/{business_id}/connectors/cloud-drive/{provider}/sync", status_code=201)
+@router.post(
+    "/businesses/{business_id}/connectors/cloud-drive/{provider}/sync",
+    status_code=201,
+    dependencies=guarded("cloud_drive_sync"),
+)
 def sync_cloud_drive_folder(
     business_id: UUID,
     provider: Literal["google_drive", "dropbox"],
@@ -952,7 +964,7 @@ def sync_cloud_drive_folder(
     }
 
 
-@router.post("/webhooks/inbound-email", status_code=201)
+@router.post("/webhooks/inbound-email", status_code=201, dependencies=guarded("inbound_email"))
 async def inbound_invoice_email_webhook(
     request: Request,
     db: DB,
@@ -962,13 +974,15 @@ async def inbound_invoice_email_webhook(
     settings: Settings = request.app.state.settings
     raw_body = await request.body()
 
-    if settings.inbound_email_webhook_secret is not None:
-        secret_bytes = settings.inbound_email_webhook_secret.get_secret_value().encode("utf-8")
-        expected_sig = hmac.new(secret_bytes, raw_body, hashlib.sha256).hexdigest()
-        if not x_inbound_signature or not hmac.compare_digest(
-            x_inbound_signature.strip().removeprefix("sha256="), expected_sig
-        ):
-            raise DomainError("ERR_AUTH", "Invalid inbound email webhook signature.", 401)
+    secret = settings.inbound_email_webhook_secret
+    secret_bytes = secret.get_secret_value().strip().encode("utf-8") if secret else b""
+    expected_sig = hmac.new(secret_bytes, raw_body, hashlib.sha256).hexdigest()
+    given_sig = (x_inbound_signature or "").strip().removeprefix("sha256=")
+    # A configured secret is required.
+    if not secret_bytes or not hmac.compare_digest(
+        given_sig.encode("utf-8"), expected_sig.encode("ascii")
+    ):
+        raise DomainError("ERR_AUTH", "Invalid inbound email webhook signature.", 401)
 
     payload = json.loads(raw_body.decode("utf-8"))
     recipient = str(payload.get("to") or payload.get("recipient") or "").strip().lower()
@@ -976,20 +990,23 @@ async def inbound_invoice_email_webhook(
     subject = str(payload.get("subject") or "").strip()[:240]
     msg_id = str(payload.get("message_id") or uuid4().hex).strip()[:160]
     body_text = str(payload.get("text") or payload.get("raw_text") or subject)
-    spf_dkim_ok = bool(payload.get("spf_dkim_passed", True))
+    spf_dkim_ok = payload.get("spf_dkim_passed") is True
 
-    # Resolve target business_id from explicit business_id or bills+<slug>-<shortid>@domain
+    # The inbox address selects the business.
     bid: UUID | None = None
-    if payload.get("business_id"):
-        bid = UUID(str(payload["business_id"]))
-    else:
-        m = re.match(r"^bills\+([a-z0-9\-]+)@", recipient)
-        if m:
-            slug_part = m.group(1).split("-")[-1]
-            bid = db.scalar(
-                text("SELECT app.resolve_inbound_email_business(:s)"),
-                {"s": slug_part},
-            )
+    inbox = re.fullmatch(
+        r"bills\+(?:[a-z0-9-]*-)?([0-9a-f]{8})@" + re.escape(settings.inbound_email_domain.lower()),
+        recipient,
+    )
+    if inbox:
+        short_id = inbox.group(1)
+        found = db.scalar(
+            text("SELECT app.resolve_inbound_email_business(:s)"),
+            {"s": short_id},
+        )
+        # Confirm the result matches the ID in the address.
+        if found is not None and str(found).startswith(short_id):
+            bid = UUID(str(found))
     if bid is None:
         raise DomainError("ERR_NOT_FOUND", "Target workspace inbox not found.", 404)
 
