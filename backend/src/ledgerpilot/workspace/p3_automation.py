@@ -4330,6 +4330,7 @@ def reconcile_gross_to_net_payout(
             )
             if (
                 can_post
+                and user.family.mfa  # posting needs MFA for every role, as in authorize()
                 and bank_acc
                 and rev_acc
                 and exp_acc
