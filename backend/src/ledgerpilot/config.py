@@ -31,6 +31,7 @@ UnverifiedOperation = Literal[
     "inbound_email",
     "public_receipt_upload",
     "shared_messaging_credentials",
+    "quickbooks_sample_import",
 ]
 
 

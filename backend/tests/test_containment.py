@@ -32,7 +32,7 @@ GUARDED: dict[str, UnverifiedOperation] = {
     "/public-uploads/{token}": "public_receipt_upload",
 }
 # Gates behavior inside a handler rather than a whole route.
-NOT_A_ROUTE = {"shared_messaging_credentials"}
+NOT_A_ROUTE = {"shared_messaging_credentials", "quickbooks_sample_import"}
 ROUTERS = (p3_router, connectors_router, autonomous_router)
 HOSTED = ("demo", "staging", "production")
 

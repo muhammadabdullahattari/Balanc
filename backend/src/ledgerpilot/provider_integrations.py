@@ -29,6 +29,7 @@ from ledgerpilot.database import set_context
 from ledgerpilot.identity.dependencies import DB, Identity, Principal
 from ledgerpilot.identity.mail import send_transactional_email
 from ledgerpilot.identity.security import encryption
+from ledgerpilot.shared.containment import operation_allowed
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.telemetry import emit
 from ledgerpilot.tenancy.service import authorize
@@ -2483,7 +2484,8 @@ def import_quickbooks(
     dry_run: bool = False,
     async_job: bool = False,
 ) -> dict[str, Any]:
-    authorize(db, identity, business_id, {"owner", "accountant"})
+    # Importing writes journals, so the same posting rule as the worker applies.
+    authorize(db, identity, business_id, {"owner", "accountant"}, posting=not dry_run)
     settings: Settings = request.app.state.settings
     current = load(db, business_id, "quickbooks")
     if (
@@ -2491,6 +2493,13 @@ def import_quickbooks(
         or "realm_id" not in current
         or current.get("realm_id") == "sandbox-demo"
     ):
+        # Sample data is for local and test use; elsewhere it would mix into real books.
+        if not operation_allowed(settings, "quickbooks_sample_import"):
+            raise DomainError(
+                "ERR_PROVIDER_NOT_CONNECTED",
+                "Connect QuickBooks before importing. No changes were made.",
+                409,
+            )
         return _execute_builtin_sandbox_quickbooks_import(
             db=db,
             business_id=business_id,
@@ -2543,7 +2552,7 @@ def import_quickbooks(
                 user_id=identity.user.id,
             )
         except Exception:
-            if not is_demo_token:
+            if not (is_demo_token and operation_allowed(settings, "quickbooks_sample_import")):
                 raise
             return _execute_builtin_sandbox_quickbooks_import(
                 db=db,
