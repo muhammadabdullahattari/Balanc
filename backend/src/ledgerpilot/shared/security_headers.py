@@ -17,6 +17,8 @@ def security_headers(settings: Settings, scheme: str, path: str) -> dict[str, st
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Referrer-Policy": "no-referrer",
+        # Nothing the API returns belongs in a search index.
+        "X-Robots-Tag": "noindex, nofollow, noarchive",
         "Permissions-Policy": (
             "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()"
         ),
