@@ -141,12 +141,17 @@ def scan_month_end_accruals(
         db.execute(
             text(
                 """
-                SELECT id, number, supplier_name, total
-                FROM app.purchase_orders
-                WHERE business_id = :bid
-                  AND status IN ('approved', 'partially_matched')
-                  AND issue_date <= :period_end
-                ORDER BY issue_date ASC
+                SELECT po.id, po.number, po.supplier_name, po.total,
+                       coalesce(
+                         (SELECT sum(m.invoiced_amount) FROM app.purchase_order_matches m
+                          WHERE m.business_id = po.business_id AND m.purchase_order_id = po.id),
+                         0
+                       ) AS invoiced
+                FROM app.purchase_orders po
+                WHERE po.business_id = :bid
+                  AND po.status IN ('approved', 'partially_matched')
+                  AND po.issue_date <= :period_end
+                ORDER BY po.issue_date ASC
                 LIMIT 100
                 """
             ),
@@ -157,20 +162,7 @@ def scan_month_end_accruals(
     )
     for order in open_orders:
         # Only the part of the order that has not been invoiced yet is accrued.
-        invoiced = Decimal(
-            str(
-                db.execute(
-                    text(
-                        """
-                        SELECT coalesce(sum(invoiced_amount), 0)
-                        FROM app.purchase_order_matches
-                        WHERE business_id = :bid AND purchase_order_id = :poid
-                        """
-                    ),
-                    {"bid": business_id, "poid": order["id"]},
-                ).scalar_one()
-            )
-        )
+        invoiced = Decimal(str(order["invoiced"]))
         remaining = (Decimal(str(order["total"])) - invoiced).quantize(Decimal("0.01"))
         if remaining <= Decimal("0.00"):
             continue
