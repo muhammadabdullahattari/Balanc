@@ -64,6 +64,7 @@ async def test_a_bookkeeper_without_mfa_gets_a_draft_not_a_journal(
         )
         assert posted.status_code == 200, posted.text
         assert posted.json()["status"] == "reconciled_posted"
+        assert posted.json()["posting_blocked"] is None
 
         app = create_app(database_settings)
         async with (
@@ -114,3 +115,4 @@ async def test_a_bookkeeper_without_mfa_gets_a_draft_not_a_journal(
             assert reply.status_code == 200, reply.text
             assert reply.json()["status"] == "draft_created"
             assert reply.json()["journal_id"] is None
+            assert reply.json()["posting_blocked"] == "ERR_MFA_REQUIRED"

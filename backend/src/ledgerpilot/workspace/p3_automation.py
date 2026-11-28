@@ -31,6 +31,8 @@ from pydantic import Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from ledgerpilot.accounting import service as accounting_service
+from ledgerpilot.accounting.schemas import JournalCreate, LineCreate
 from ledgerpilot.audit.service import record
 from ledgerpilot.banking import feed as bank_feed
 from ledgerpilot.config import Settings, get_settings
@@ -50,6 +52,41 @@ router = APIRouter(tags=["p3-automation"])
 
 def require_role(db: Session, user: Principal, business_id: UUID, roles: tuple[str, ...]) -> None:
     authorize(db, user, business_id, set(roles))
+
+
+def _post_through_gateway(
+    db: Session,
+    user: Principal,
+    business_id: UUID,
+    *,
+    accounting_date: date,
+    memo: str,
+    currency: str,
+    key: str,
+    version: int,
+    lines: list[dict[str, Any]],
+) -> tuple[UUID | None, str | None]:
+    """Post via the accounting service; return why it was refused instead of hiding it.
+
+    Refusals (no MFA or posting right, locked period, stale version) leave a draft.
+    Any other failure is a real error and propagates.
+    """
+    request = JournalCreate(
+        accounting_date=accounting_date,
+        memo=memo,
+        currency=currency,
+        idempotency_key=key,
+        expected_version=version,
+        lines=[
+            LineCreate(account_id=line["account_id"], debit=line["debit"], credit=line["credit"])
+            for line in lines
+        ],
+    )
+    try:
+        with db.begin_nested():
+            return accounting_service.post(db, user, business_id, request), None
+    except DomainError as refused:
+        return None, refused.code
 
 
 def _actor_id(user: Principal) -> UUID:
@@ -4310,66 +4347,35 @@ def reconcile_gross_to_net_payout(
     )
 
     journal_id: UUID | None = None
+    posting_blocked: str | None = None
     source_draft_id: UUID | None = None
     status = "previewed"
 
-    try:
-        with db.begin_nested():
-            can_post = bool(
-                db.execute(
-                    text("SELECT app.can_post(:bid)"), {"bid": business_id}
-                ).scalar_one_or_none()
-            )
-            biz_row = (
-                db.execute(
-                    text("SELECT currency, version FROM app.businesses WHERE id = :bid"),
-                    {"bid": business_id},
-                )
-                .mappings()
-                .first()
-            )
-            if (
-                can_post
-                and user.family.mfa  # posting needs MFA for every role, as in authorize()
-                and bank_acc
-                and rev_acc
-                and exp_acc
-                and biz_row
-                and str(biz_row["currency"]) == curr
-            ):
-                post_lines = [
-                    {
-                        "account_id": line["account_id"],
-                        "debit": line["debit"],
-                        "credit": line["credit"],
-                    }
-                    for line in split_lines
-                ]
-                lines_json = json.dumps(post_lines)
-                req_hash = hashlib.sha256(f"{idem_key}:{lines_json}".encode()).hexdigest()
-                journal_id = db.execute(
-                    text(
-                        """
-                        SELECT app.post_journal(
-                          :bid, :adate, :memo, :curr, :idem, :rhash, :bver, CAST(:lines AS jsonb), NULL
-                        )
-                        """
-                    ),
-                    {
-                        "bid": business_id,
-                        "adate": pdate,
-                        "memo": f"Gross-to-Net Payout Split: {payload.payout_reference} (Gross {curr} {gross:.2f} -> Net {curr} {net:.2f})",
-                        "curr": curr,
-                        "idem": idem_key[:64],
-                        "rhash": req_hash,
-                        "bver": int(biz_row["version"]),
-                        "lines": lines_json,
-                    },
-                ).scalar_one_or_none()
-                if journal_id:
-                    status = "reconciled_posted"
-    except Exception:
-        journal_id = None
+    biz_row = (
+        db.execute(
+            text("SELECT currency, version FROM app.businesses WHERE id = :bid"),
+            {"bid": business_id},
+        )
+        .mappings()
+        .first()
+    )
+    if bank_acc and rev_acc and exp_acc and biz_row and str(biz_row["currency"]) == curr:
+        journal_id, posting_blocked = _post_through_gateway(
+            db,
+            user,
+            business_id,
+            accounting_date=pdate,
+            memo=f"Gross-to-Net Payout Split: {payload.payout_reference} "
+            f"(Gross {curr} {gross:.2f} -> Net {curr} {net:.2f})",
+            currency=curr,
+            key="p3-payout-" + hashlib.sha256(idem_key.encode()).hexdigest()[:40],
+            version=int(biz_row["version"]),
+            lines=split_lines,
+        )
+        if journal_id:
+            status = "reconciled_posted"
+    else:
+        posting_blocked = "ERR_ACCOUNTS_MISSING"
 
     if not journal_id:
         source_draft_id = _insert_document_create_draft(
@@ -4449,6 +4455,7 @@ def reconcile_gross_to_net_payout(
         "source_draft_id": str(source_draft_id) if source_draft_id else None,
         "split_lines": split_lines,
         "status": status,
+        "posting_blocked": posting_blocked,
     }
 
 
@@ -4722,82 +4729,52 @@ def review_voice_note_instruction(
     new_status = "rejected" if payload.decision == "reject" else "approved_to_draft"
     journal_id: UUID | None = None
 
+    posting_blocked: str | None = None
     if payload.decision == "approve":
-        try:
-            with db.begin_nested():
-                can_post = bool(
-                    db.execute(
-                        text("SELECT app.can_post(:bid)"), {"bid": business_id}
-                    ).scalar_one_or_none()
-                )
-                exp_acc = db.execute(
-                    text(
-                        "SELECT id FROM app.accounts WHERE business_id = :bid AND kind = 'expense' AND active = true LIMIT 1"
-                    ),
-                    {"bid": business_id},
-                ).scalar_one_or_none()
-                cred_acc = db.execute(
-                    text(
-                        "SELECT id FROM app.accounts WHERE business_id = :bid AND ((kind = 'liability' AND control = 'ap') OR (kind = 'asset' AND control IS NULL)) AND active = true ORDER BY kind DESC LIMIT 1"
-                    ),
-                    {"bid": business_id},
-                ).scalar_one_or_none()
-                biz_row = (
-                    db.execute(
-                        text("SELECT currency, version FROM app.businesses WHERE id = :bid"),
-                        {"bid": business_id},
-                    )
-                    .mappings()
-                    .first()
-                )
-                amt = Decimal(row["extracted_amount"])
-                curr = str(row["extracted_currency"])
-                if (
-                    can_post
-                    and exp_acc
-                    and cred_acc
-                    and biz_row
-                    and str(biz_row["currency"]) == curr
-                ):
-                    lines_json = json.dumps(
-                        [
-                            {
-                                "account_id": str(exp_acc),
-                                "debit": f"{amt:.2f}",
-                                "credit": "0.00",
-                            },
-                            {
-                                "account_id": str(cred_acc),
-                                "debit": "0.00",
-                                "credit": f"{amt:.2f}",
-                            },
-                        ]
-                    )
-                    idem_j = f"p3-voice-post-{instruction_id}"
-                    rhash = hashlib.sha256(f"{idem_j}:{lines_json}".encode()).hexdigest()
-                    journal_id = db.execute(
-                        text(
-                            """
-                            SELECT app.post_journal(
-                              :bid, :adate, :memo, :curr, :idem, :rhash, :bver, CAST(:lines AS jsonb), NULL
-                            )
-                            """
-                        ),
-                        {
-                            "bid": business_id,
-                            "adate": row["extracted_date"],
-                            "memo": str(row["extracted_memo"])[:200],
-                            "curr": curr,
-                            "idem": idem_j,
-                            "rhash": rhash,
-                            "bver": int(biz_row["version"]),
-                            "lines": lines_json,
-                        },
-                    ).scalar_one_or_none()
-                    if journal_id:
-                        new_status = "posted"
-        except Exception:
-            journal_id = None
+        exp_acc = db.execute(
+            text(
+                "SELECT id FROM app.accounts WHERE business_id = :bid AND kind = 'expense' "
+                "AND active = true LIMIT 1"
+            ),
+            {"bid": business_id},
+        ).scalar_one_or_none()
+        cred_acc = db.execute(
+            text(
+                "SELECT id FROM app.accounts WHERE business_id = :bid AND "
+                "((kind = 'liability' AND control = 'ap') OR (kind = 'asset' AND control IS NULL)) "
+                "AND active = true ORDER BY kind DESC LIMIT 1"
+            ),
+            {"bid": business_id},
+        ).scalar_one_or_none()
+        biz_row = (
+            db.execute(
+                text("SELECT currency, version FROM app.businesses WHERE id = :bid"),
+                {"bid": business_id},
+            )
+            .mappings()
+            .first()
+        )
+        amt = Decimal(row["extracted_amount"])
+        curr = str(row["extracted_currency"])
+        if exp_acc and cred_acc and biz_row and str(biz_row["currency"]) == curr:
+            journal_id, posting_blocked = _post_through_gateway(
+                db,
+                user,
+                business_id,
+                accounting_date=row["extracted_date"],
+                memo=str(row["extracted_memo"])[:200],
+                currency=curr,
+                key=f"p3-voice-post-{instruction_id}",
+                version=int(biz_row["version"]),
+                lines=[
+                    {"account_id": str(exp_acc), "debit": f"{amt:.2f}", "credit": "0.00"},
+                    {"account_id": str(cred_acc), "debit": "0.00", "credit": f"{amt:.2f}"},
+                ],
+            )
+            if journal_id:
+                new_status = "posted"
+        else:
+            posting_blocked = "ERR_ACCOUNTS_MISSING"
 
     db.execute(
         text(
@@ -4835,6 +4812,7 @@ def review_voice_note_instruction(
         "status": new_status,
         "source_draft_id": str(row["source_draft_id"]) if row["source_draft_id"] else None,
         "journal_id": str(journal_id) if journal_id else None,
+        "posting_blocked": posting_blocked,
         "reviewer_note": payload.reviewer_note.strip(),
     }
 

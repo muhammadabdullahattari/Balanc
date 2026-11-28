@@ -908,6 +908,10 @@ async def test_p3_cde_end_to_end_under_real_postgres_rls(
         )
         assert voice_review.status_code == 200, voice_review.text
         assert voice_review.json()["status"] in ("approved_to_draft", "posted")
+        # A draft always says why it was not posted.
+        assert (voice_review.json()["status"] == "posted") == (
+            voice_review.json()["posting_blocked"] is None
+        ), voice_review.text
 
         list_voice = await accountant.get(
             f"/api/v1/businesses/{bid}/p3/voice-instructions",
