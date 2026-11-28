@@ -158,9 +158,7 @@ def queue_depth_summary(db: Session, business_id: UUID) -> dict[str, int]:
         "bulk_completed_pages": 0,
     }
     for r in rows:
-        key = (
-            f"{r['lane']}_{'queued' if r['state'] in {'queued', 'leased'} else 'completed'}_pages"
-        )
+        key = f"{r['lane']}_{'queued' if r['state'] in {'queued', 'leased'} else 'completed'}_pages"
         if key in out:
             out[key] += int(r["pages"] or 0)
     return out
