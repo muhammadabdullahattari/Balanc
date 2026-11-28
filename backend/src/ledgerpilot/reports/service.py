@@ -449,9 +449,22 @@ def aging(
 
 
 def controls(
-    db: Session, bid: UUID, as_of: date, *, outstanding: dict[UUID, Decimal] | None = None
+    db: Session,
+    bid: UUID,
+    as_of: date,
+    *,
+    outstanding: dict[UUID, Decimal] | None = None,
+    ledger: dict[UUID, Decimal] | None = None,
+    accounts: list[Account] | None = None,
+    business: Business | None = None,
 ) -> dict[str, Any]:
-    ledger = balances(db, bid, as_of)
+    """Tie AR, AP and loan control accounts to their subledgers.
+
+    Callers that already hold the posted balances at ``as_of``, the chart of accounts
+    or the business pass them in instead of having them read again.
+    """
+    if ledger is None:
+        ledger = balances(db, bid, as_of)
     source: dict[UUID, Decimal] = defaultdict(Decimal)
     due = outstanding if outstanding is not None else repo.due(db, bid, as_of)
     for item in bounded_scalars(
@@ -489,14 +502,19 @@ def controls(
     )
     for aid, direction, amount in bounded_rows(db, movements):
         source[UUID(str(aid))] += Decimal(str(amount)) * (-1 if direction == "payable" else 1)
+    control_kinds = ("ar", "ap", "loan_payable", "loan_receivable")
+    control_accounts = (
+        sorted((a for a in accounts if a.control in control_kinds), key=lambda a: a.code)
+        if accounts is not None
+        else bounded_scalars(
+            db,
+            select(Account)
+            .where(Account.business_id == bid, Account.control.in_(control_kinds))
+            .order_by(Account.code),
+        )
+    )
     items: list[dict[str, Any]] = []
-    for account in bounded_scalars(
-        db,
-        select(Account).where(
-            Account.business_id == bid,
-            Account.control.in_(["ar", "ap", "loan_payable", "loan_receivable"]),
-        ),
-    ):
+    for account in control_accounts:
         gl, sl = ledger.get(account.id, Decimal(0)), source[account.id]
         items.append(
             {
@@ -509,7 +527,7 @@ def controls(
             }
         )
     return {
-        **context(db, bid, as_of, "accrual"),
+        **context(db, bid, as_of, "accrual", business),
         "items": items,
         "balanced": all(i["balanced"] for i in items),
     }
@@ -718,19 +736,40 @@ def forecast(
     return result
 
 
-def tax_support(db: Session, bid: UUID, start: date, end: date) -> dict[str, Any]:
+def tax_support(
+    db: Session,
+    bid: UUID,
+    start: date,
+    end: date,
+    *,
+    ledger: dict[date, dict[UUID, Decimal]] | None = None,
+    accounts: list[Account] | None = None,
+    business: Business | None = None,
+) -> dict[str, Any]:
+    """Tie tax control accounts to their source documents and remittances.
+
+    ``ledger`` may hold the posted balances for the day before ``start`` and for
+    ``end``; ``accounts`` the chart sorted by code. Both are read when omitted.
+    """
     from ledgerpilot.trade.models import Operation
     from ledgerpilot.workspace.models import ImportBatch
 
     if end < start or start == date.min or end == date.max:
         raise DomainError("ERR_DATE_RANGE", "Report dates must be ordered.")
-    opening, closing = balances(db, bid, start - timedelta(days=1)), balances(db, bid, end)
+    if ledger is not None:
+        opening, closing = ledger[start - timedelta(days=1)], ledger[end]
+    else:
+        opening, closing = balances(db, bid, start - timedelta(days=1)), balances(db, bid, end)
     source: dict[UUID, Decimal] = defaultdict(Decimal)
-    accounts = list(
-        db.scalars(
-            select(Account)
-            .where(Account.business_id == bid, Account.control == "tax")
-            .order_by(Account.code)
+    accounts = (
+        [a for a in accounts if a.control == "tax"]
+        if accounts is not None
+        else list(
+            db.scalars(
+                select(Account)
+                .where(Account.business_id == bid, Account.control == "tax")
+                .order_by(Account.code)
+            )
         )
     )
     baseline = db.scalar(
@@ -793,7 +832,7 @@ def tax_support(db: Session, bid: UUID, start: date, end: date) -> dict[str, Any
             }
         )
     return {
-        **context(db, bid, end, "accrual"),
+        **context(db, bid, end, "accrual", business),
         "kind": "tax-support",
         "start_date": start,
         "items": items,
