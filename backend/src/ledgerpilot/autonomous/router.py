@@ -16,7 +16,11 @@ from ledgerpilot.accounting.macrs import (
     scan_capitalization_candidates,
 )
 from ledgerpilot.audit.service import record
-from ledgerpilot.banking.merchants import learn_merchant_category, normalize_merchant
+from ledgerpilot.banking.merchants import (
+    learn_merchant_category,
+    normalize_merchant,
+    suggest_merchants,
+)
 from ledgerpilot.banking.ofx_parser import ofx_to_rows
 from ledgerpilot.connectors.payroll import parse_payroll_register_csv
 from ledgerpilot.connectors.settlements import (
@@ -368,7 +372,6 @@ def normalize_merchant_descriptor(
 @router.get("/businesses/{business_id}/review-queue")
 def get_review_queue(
     business_id: UUID,
-    request: Request,
     identity: Identity,
     db: DB,
 ) -> dict[str, Any]:
@@ -390,31 +393,27 @@ def get_review_queue(
         .all()
     )
     currency = get_business(db, business_id).currency
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        amt = Decimal(str(r["amount"])).quantize(Decimal("0.01"))
-        norm = normalize_merchant(
-            db,
-            business_id,
-            str(r["description"]),
-            amount=amt,
-            settings=request.app.state.settings,
-            use_llm=False,
-        )
-        items.append(
-            {
-                "bank_row_id": str(r["id"]),
-                "posted_date": r["accounting_date"].isoformat(),
-                "raw_description": r["description"],
-                "amount": str(amt),
-                "currency": currency,
-                "merchant_name": norm["normalized_name"],
-                "suggested_category": norm["business_category"],
-                "confidence": norm["confidence"],
-                "logo_url": norm["logo_url"],
-                "journal_preview": norm["journal_preview"],
-            }
-        )
+    amounts = [Decimal(str(r["amount"])).quantize(Decimal("0.01")) for r in rows]
+    suggestions = suggest_merchants(
+        db,
+        business_id,
+        [(str(r["description"]), amt) for r, amt in zip(rows, amounts, strict=True)],
+    )
+    items: list[dict[str, Any]] = [
+        {
+            "bank_row_id": str(r["id"]),
+            "posted_date": r["accounting_date"].isoformat(),
+            "raw_description": r["description"],
+            "amount": str(amt),
+            "currency": currency,
+            "merchant_name": norm["normalized_name"],
+            "suggested_category": norm["business_category"],
+            "confidence": norm["confidence"],
+            "logo_url": norm["logo_url"],
+            "journal_preview": norm["journal_preview"],
+        }
+        for r, amt, norm in zip(rows, amounts, suggestions, strict=True)
+    ]
     return {"items": items, "count": len(items)}
 
 

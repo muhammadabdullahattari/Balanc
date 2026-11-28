@@ -475,3 +475,72 @@ def normalize_merchant(
             merchant_name=name, category=category, amount=amount
         ),
     }
+
+
+def suggest_merchants(
+    db: Session, business_id: UUID, items: list[tuple[str, Decimal]]
+) -> list[dict[str, Any]]:
+    """Suggest a merchant and category for many bank rows, read-only, in one query.
+
+    Learned aliases win; anything else uses the deterministic rules. Nothing is saved,
+    so a read never changes what the business has taught the system.
+    """
+    keys = {descriptor_key(raw) for raw, _ in items} - {""}
+    learned: dict[str, Any] = {}
+    if keys:
+        for row in db.execute(
+            text(
+                """
+                SELECT ma.raw_pattern, mp.id, mp.normalized_name, mp.business_category,
+                       mp.suggested_account_id, mp.logo_url, mp.confidence
+                FROM app.merchant_aliases ma
+                JOIN app.merchant_profiles mp ON mp.id = ma.merchant_profile_id
+                WHERE ma.business_id = :bid AND ma.raw_pattern = ANY(:raw)
+                """
+            ),
+            {"bid": business_id, "raw": sorted(keys)},
+        ).mappings():
+            learned[str(row["raw_pattern"])] = row
+    suggestions = []
+    for raw, amount in items:
+        hit = learned.get(descriptor_key(raw))
+        if hit is not None:
+            name, category = str(hit["normalized_name"]), str(hit["business_category"])
+            suggestions.append(
+                {
+                    "merchant_profile_id": str(hit["id"]),
+                    "raw_descriptor": raw,
+                    "normalized_name": name,
+                    "business_category": category,
+                    "default_account_id": str(hit["suggested_account_id"])
+                    if hit["suggested_account_id"]
+                    else None,
+                    "logo_url": hit["logo_url"],
+                    "confidence": str(hit["confidence"]),
+                    "source": "alias_cache",
+                    "rationale": "Matched previously learned workspace merchant alias.",
+                    "journal_preview": build_double_entry_preview(
+                        merchant_name=name, category=category, amount=amount
+                    ),
+                }
+            )
+            continue
+        name, category, domain, confidence = clean_merchant_descriptor(raw)
+        suggestions.append(
+            {
+                "merchant_profile_id": None,
+                "raw_descriptor": raw,
+                "normalized_name": name,
+                "business_category": category,
+                "default_account_id": None,
+                "logo_url": brandfetch_logo_url(domain) or "",
+                "confidence": str(confidence),
+                "source": "deterministic",
+                "rationale": "Cleaned bank descriptor prefix/suffixes and matched merchant "
+                "category rules.",
+                "journal_preview": build_double_entry_preview(
+                    merchant_name=name, category=category, amount=amount
+                ),
+            }
+        )
+    return suggestions
