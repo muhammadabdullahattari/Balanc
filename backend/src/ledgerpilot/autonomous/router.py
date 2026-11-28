@@ -483,7 +483,7 @@ def post_accruals_scan(
     db: DB,
 ) -> dict[str, Any]:
     authorize(db, identity, business_id, _APPROVE_ROLES)
-    staged = scan_month_end_accruals(db, business_id, payload.period_end)
+    staged = scan_month_end_accruals(db, business_id, payload.period_end, identity.user.id)
     db.commit()
     return {"staged_count": len(staged), "items": staged}
 
