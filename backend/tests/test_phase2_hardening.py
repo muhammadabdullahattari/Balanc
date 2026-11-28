@@ -36,29 +36,26 @@ from ledgerpilot.shared.errors import DomainError
 # ---------------------------------------------------------------------------
 
 
-def test_stripe_webhook_intake_enqueues_background_job() -> None:
+@pytest.mark.parametrize("first_delivery", [True, False])
+def test_stripe_webhook_intake_applies_an_event_once_without_queueing(
+    first_delivery: bool,
+) -> None:
     db = MagicMock(spec=Session)
     settings = MagicMock(spec=Settings)
-    settings.jobs_default_max_attempts = 5
-    settings.jobs_default_timeout_seconds = 300
-    settings.stripe_webhook_async = True
-
     event = {
         "id": f"evt_{uuid4().hex[:12]}",
         "type": "invoice.payment_succeeded",
         "data": {"object": {"customer": "cus_123"}},
     }
+    db.execute.return_value.scalar_one.return_value = first_delivery
 
-    db.execute.return_value.scalar_one.return_value = True
-
-    with patch("ledgerpilot.jobs.service.enqueue") as mock_enqueue:
+    with (
+        patch("ledgerpilot.jobs.service.enqueue") as mock_enqueue,
+        patch("ledgerpilot.provider_integrations.process_stripe_event") as mock_process,
+    ):
         receive_stripe_event(db, settings, event)
-        mock_enqueue.assert_called_once()
-        args, kwargs = mock_enqueue.call_args
-        assert kwargs["queue"] == "webhook"
-        assert kwargs["kind"] == "stripe_webhook"
-        assert kwargs["payload"]["event_id"] == event["id"]
-        assert kwargs["idempotency_key"] == f"stripe_webhook:{event['id']}"
+    mock_enqueue.assert_not_called()
+    assert mock_process.call_count == (1 if first_delivery else 0)
 
 
 def test_handle_stripe_webhook_worker_success_and_failure() -> None:

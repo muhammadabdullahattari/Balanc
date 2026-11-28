@@ -1369,46 +1369,18 @@ def process_stripe_event(db: DB, settings: Settings, event: dict[str, Any]) -> N
 
 
 def receive_stripe_event(db: Session, settings: Settings, event: dict[str, Any]) -> None:
-    try:
-        inserted: bool = db.execute(
-            text("SELECT app.stripe_claim_event(:id, :type, CAST(:payload AS jsonb))"),
-            {"id": event["id"], "type": event["type"], "payload": json.dumps(event)},
-        ).scalar_one()
-    except Exception:
-        inserted = db.execute(
-            text("SELECT app.stripe_claim_event(:id, :type)"),
-            {"id": event["id"], "type": event["type"]},
-        ).scalar_one()
-
-    if inserted:
-        from ledgerpilot.jobs import service as job_service
-
-        with contextlib.suppress(Exception):
-            job_service.enqueue(
-                db,
-                business_id=None,
-                created_by=None,
-                queue="webhook",
-                kind="stripe_webhook",
-                payload={"event_id": event["id"], "event": event},
-                idempotency_key=f"stripe_webhook:{event['id']}",
-                max_attempts=settings.jobs_default_max_attempts,
-                timeout_seconds=settings.jobs_default_timeout_seconds,
-            )
-        try:
-            process_stripe_event(db, settings, event)
-            with contextlib.suppress(Exception):
-                db.execute(
-                    text("SELECT app.stripe_record_event_result(:id, 'processed')"),
-                    {"id": event["id"]},
-                )
-        except Exception as exc:
-            with contextlib.suppress(Exception):
-                db.execute(
-                    text("SELECT app.stripe_record_event_result(:id, 'failed', :err)"),
-                    {"id": event["id"], "err": str(exc)},
-                )
-            raise
+    """Apply a verified event once; on failure the claim rolls back and Stripe retries."""
+    inserted: bool = db.execute(
+        text("SELECT app.stripe_claim_event(:id, :type, CAST(:payload AS jsonb))"),
+        {"id": event["id"], "type": event["type"], "payload": json.dumps(event)},
+    ).scalar_one()
+    if not inserted:
+        return
+    process_stripe_event(db, settings, event)
+    db.execute(
+        text("SELECT app.stripe_record_event_result(:id, 'processed')"),
+        {"id": event["id"]},
+    )
 
 
 @router.post("/billing/stripe/webhook")
