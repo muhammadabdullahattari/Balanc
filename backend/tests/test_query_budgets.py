@@ -171,12 +171,16 @@ async def measure(
     results: dict[str, dict[str, Any]] = {}
     for name, template in found.items():
         url = template.replace("{business_id}", bid)
-        durations = []
+        durations, runs = [], []
         for _ in range(3):
             with statements(engine) as seen:
                 began = time.perf_counter()
                 reply = await api.get(url)
                 durations.append((time.perf_counter() - began) * 1000)
+            runs.append(seen)
+        # Periodic housekeeping (such as refreshing a session's last-seen time) lands
+        # in one call at random; a per-row query appears in every call.
+        seen = min(runs, key=len)
         results[name] = {
             "status": reply.status_code,
             "queries": len(seen),
