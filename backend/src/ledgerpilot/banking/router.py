@@ -116,25 +116,28 @@ def propose_bank_matches(
                     )
                 )
     else:
-        rows = db.execute(
-            text(
-                """
-                SELECT td.id, td.number, td.kind, td.due_date, td.currency,
-                       td.total - coalesce((
-                         SELECT sum(al.amount) FROM app.allocations al
-                         WHERE al.business_id = td.business_id AND al.document_id = td.id
-                       ), 0) AS outstanding
+        from ledgerpilot.trade import repository as trade_repo
+
+        rows = (
+            db.execute(
+                text(
+                    """
+                SELECT td.id, td.number, td.kind, td.due_date
                 FROM app.trade_documents td
-                WHERE td.business_id = :bid
-                  AND td.kind IN ('invoice', 'bill')
+                WHERE td.business_id = :bid AND td.kind IN ('invoice', 'bill')
                 ORDER BY td.due_date ASC NULLS LAST, td.number ASC
-                LIMIT 60
+                LIMIT 2000
                 """
-            ),
-            {"bid": business_id},
-        ).mappings()
+                ),
+                {"bid": business_id},
+            )
+            .mappings()
+            .all()
+        )
+        # Credit notes, advances and refunds also reduce what is outstanding.
+        balances = trade_repo.due(db, business_id, date.today())
         for r in rows:
-            out_val = Decimal(str(r["outstanding"]))
+            out_val = balances.get(r["id"], Decimal("0"))
             if out_val > Decimal("0"):
                 candidates.append(
                     MatchCandidateDoc(
@@ -142,10 +145,12 @@ def propose_bank_matches(
                         number=str(r["number"]),
                         kind=str(r["kind"]),
                         outstanding=out_val,
-                        currency=str(r["currency"] or biz.currency),
+                        currency=biz.currency,
                         due_date=str(r["due_date"] or ""),
                     )
                 )
+            if len(candidates) >= 60:
+                break
 
     raw_rates = body.get("fx_rates") or {}
     fx_rates = {str(k).upper(): Decimal(str(v)) for k, v in raw_rates.items()}
