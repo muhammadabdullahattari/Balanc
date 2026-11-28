@@ -5,7 +5,7 @@ import html
 import io
 import json
 import logging
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -14,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import Select, Text, cast, func, select
+from sqlalchemy import Select, Text, cast, func, select, text
 from sqlalchemy.orm import Session
 
 from ledgerpilot.accounting.models import Journal
@@ -26,6 +26,7 @@ from ledgerpilot.reports import service as reports
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.query_limits import bounded_scalars as limited_scalars
 from ledgerpilot.shared.telemetry import emit
+from ledgerpilot.tenancy.service import get_business
 from ledgerpilot.trade.models import TradeDocument
 from ledgerpilot.workspace.models import (
     DocumentIdentity,
@@ -82,6 +83,58 @@ def quarter_bounds(quarter: str) -> tuple[date, date]:
     raise DomainError("ERR_VALIDATION", "Quarter must be Q1 through Q4.", 422)
 
 
+def quarter_evidence_rows(
+    db: Session,
+    bid: UUID,
+    journal_ids: list[UUID],
+    start: date,
+    end: date,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Line-level evidence links and AI runs for the journals this pack covers."""
+    evidence_rows: list[dict[str, Any]] = []
+    if journal_ids:
+        evidence_rows = [
+            dict(row)
+            for row in db.execute(
+                text(
+                    """
+                    SELECT e.id, e.journal_id, l.position AS line_position, e.journal_line_id,
+                           e.evidence_id, e.page, e.region, e.model_version, e.extraction_field,
+                           e.approved_by, e.created_at
+                    FROM app.journal_line_evidence e
+                    LEFT JOIN app.journal_lines l
+                      ON l.business_id = e.business_id AND l.id = e.journal_line_id
+                    WHERE e.business_id = :bid AND e.journal_id = ANY(CAST(:jids AS uuid[]))
+                    ORDER BY e.created_at ASC
+                    LIMIT 5000
+                    """
+                ),
+                {"bid": bid, "jids": [str(j) for j in journal_ids]},
+            )
+            .mappings()
+            .all()
+        ]
+    ai_rows = [
+        dict(row)
+        for row in db.execute(
+            text(
+                """
+                SELECT id, feature_id, model_name, prompt_version, status,
+                       confidence_score, approval_state, approved_by, created_at
+                FROM app.ai_runs
+                WHERE business_id = :bid AND created_at >= :start AND created_at < :after_end
+                ORDER BY created_at DESC
+                LIMIT 1000
+                """
+            ),
+            {"bid": bid, "start": start, "after_end": end + timedelta(days=1)},
+        )
+        .mappings()
+        .all()
+    ]
+    return evidence_rows, ai_rows
+
+
 def pack(
     db: Session,
     settings: Settings,
@@ -93,8 +146,6 @@ def pack(
     full_quarter: bool = False,
     quarter: str | None = None,
 ) -> bytes:
-    from sqlalchemy import text
-
     from ledgerpilot.workspace.service import save_report
 
     max_files = 2500 if full_quarter else 20
@@ -420,56 +471,15 @@ def pack(
         + "</ul>"
     ).encode()
     if full_quarter:
-        line_ev_rows: list[dict[str, Any]] = []
-        ai_run_rows: list[dict[str, Any]] = []
-        try:
-            with db.begin_nested():
-                if journal_ids:
-                    line_ev_rows = [
-                        dict(r)
-                        for r in db.execute(
-                            text(
-                                """
-                                SELECT id, journal_id, line_position, evidence_id,
-                                       page_number, bbox_left, bbox_top, bbox_right,
-                                       bbox_bottom, field_name, extracted_value, confidence
-                                FROM app.journal_line_evidence
-                                WHERE business_id = :bid
-                                ORDER BY created_at ASC
-                                LIMIT 5000
-                                """
-                            ),
-                            {"bid": bid},
-                        )
-                        .mappings()
-                        .all()
-                    ]
-                ai_run_rows = [
-                    dict(r)
-                    for r in db.execute(
-                        text(
-                            """
-                            SELECT id, feature_id, model_name, prompt_version, status,
-                                   confidence_score, approval_state, approved_by, created_at
-                            FROM app.ai_runs
-                            WHERE business_id = :bid
-                            ORDER BY created_at DESC
-                            LIMIT 1000
-                            """
-                        ),
-                        {"bid": bid},
-                    )
-                    .mappings()
-                    .all()
-                ]
-        except Exception:
-            pass
+        # A failure here must stop the pack: a signed archive containing an empty
+        # file would assert that no evidence exists.
+        line_ev_rows, ai_run_rows = quarter_evidence_rows(db, bid, journal_ids, start, end)
         add_json("journal-line-evidence.json", line_ev_rows)
         add_json("ai-audit-trail.json", ai_run_rows)
         from ledgerpilot.workspace.workpapers import build_workpapers_xlsx
 
         files["workpapers.xlsx"] = build_workpapers_xlsx(
-            business_name=str(bid),
+            business_name=get_business(db, bid).name,
             period_start=start,
             period_end=end,
         )
