@@ -57,9 +57,7 @@ async def command(api: httpx.AsyncClient, base: str) -> dict[str, Any]:
     return {"idempotency_key": uuid4().hex, "expected_version": version}
 
 
-async def seed(
-    api: httpx.AsyncClient, base: str, accounts: dict[str, str], index: int
-) -> None:
+async def seed(api: httpx.AsyncClient, base: str, accounts: dict[str, str], index: int) -> None:
     """One more of everything the measured routes list."""
     party = (
         await post(
@@ -221,8 +219,7 @@ async def test_read_routes_use_a_constant_number_of_queries(
     growing = {
         name: (row["small"]["queries"], row["large"]["queries"])
         for name, row in report.items()
-        if row["large"]["status"] == 200
-        and row["large"]["queries"] > row["small"]["queries"]
+        if row["large"]["status"] == 200 and row["large"]["queries"] > row["small"]["queries"]
     }
     assert not growing, "query count grows with data (small, large): " + re.sub(
         r"\s+", " ", json.dumps(growing)
