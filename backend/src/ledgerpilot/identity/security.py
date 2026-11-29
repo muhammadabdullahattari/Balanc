@@ -1,5 +1,6 @@
 """Password, token and one-time MFA primitives; no custom JWT implementation."""
 
+import base64
 import hashlib
 import logging
 import secrets
@@ -7,6 +8,7 @@ import unicodedata
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from threading import BoundedSemaphore
+from typing import Any
 from uuid import UUID
 
 import jwt
@@ -14,7 +16,7 @@ import pyotp
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from argon2.low_level import Type
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from email_validator import EmailNotValidError, validate_email
 
 from ledgerpilot.config import Settings
@@ -124,6 +126,40 @@ def encryption(settings: Settings) -> Fernet:
         )
         return Fernet(derived)
     raise DomainError("ERR_CONFIGURATION", "MFA encryption is not configured.", 503)
+
+
+def _older_mfa_ciphers(settings: Settings) -> list[Fernet]:
+    """Keys earlier versions derived from the session signing key when no MFA key was set."""
+    if not settings.session_signing_key:
+        return []
+    seed = settings.session_signing_key.get_secret_value()
+    return [
+        Fernet(base64.urlsafe_b64encode(hashlib.sha256(value.encode()).digest()))
+        for value in (seed + ":mfa", seed)
+    ]
+
+
+def mfa_secret(settings: Settings, factor: Any) -> str:
+    """Decrypt an authenticator secret, moving one saved under an older key to the current key."""
+    current = encryption(settings)
+    stored = factor.encrypted_secret.encode()
+    try:
+        return current.decrypt(stored).decode()
+    except InvalidToken:
+        pass
+    for older in _older_mfa_ciphers(settings):
+        try:
+            secret = older.decrypt(stored).decode()
+        except InvalidToken:
+            continue
+        factor.encrypted_secret = current.encrypt(secret.encode()).decode()
+        return secret
+    raise DomainError(
+        "ERR_MFA_UNREADABLE",
+        "Your authenticator could not be checked. Sign in with a recovery code, "
+        "then set up your authenticator again in Settings.",
+        409,
+    )
 
 
 def encode_access(settings: Settings, user_id: UUID, session_id: UUID) -> str:
