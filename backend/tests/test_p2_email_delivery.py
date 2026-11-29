@@ -243,17 +243,18 @@ async def test_workspace_email_delivery_dedupes_and_holds_interrupted_sends(
                 "suppressed",
                 "uncertain",
             ]
-        async with httpx.AsyncClient(base_url="http://127.0.0.1:8025") as mailbox:
-            messages = await mailbox.get(
-                "/api/v1/search", params={"query": "to:" + recipient["email"]}
-            )
-        assert messages.status_code == 200
-        subjects = [
-            item["Subject"]
-            for item in messages.json()["messages"]
-            if item["Subject"].startswith("LedgerPilot | ")
-        ]
-        assert sorted(subjects) == [
-            "LedgerPilot | Overdue invoices missing supporting evidence",
-            "LedgerPilot | Overdue invoices to review",
-        ]
+            # The app's capture mailbox stops with its lifespan, so read it inside.
+            async with httpx.AsyncClient(base_url="http://127.0.0.1:8025") as mailbox:
+                messages = await mailbox.get(
+                    "/api/v1/search", params={"query": "to:" + recipient["email"]}
+                )
+            assert messages.status_code == 200
+            subjects = [
+                item["Subject"]
+                for item in messages.json()["messages"]
+                if item["Subject"].startswith("LedgerPilot | ")
+            ]
+            assert sorted(subjects) == [
+                "LedgerPilot | Overdue invoices missing supporting evidence",
+                "LedgerPilot | Overdue invoices to review",
+            ]
