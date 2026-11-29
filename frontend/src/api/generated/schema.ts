@@ -13945,26 +13945,17 @@ export interface components {
         };
         /** SupplierPortalCreateInput */
         SupplierPortalCreateInput: {
-            /**
-             * Login Username
-             * @default billing-viewer@balanc.local
-             */
+            /** Login Username */
             login_username: string;
-            /**
-             * Password
-             * @default ViewerSubUser#2026
-             */
+            /** Password */
             password: string;
             /**
              * Portal Kind
              * @default web_totp
              * @enum {string}
              */
-            portal_kind: "web_totp" | "api_stripe" | "utility_portal" | "telecom_portal" | "cloud_portal";
-            /**
-             * Portal Url
-             * @default https://portal.vendor-billing.example/invoices
-             */
+            portal_kind: "web_totp" | "utility_portal" | "telecom_portal" | "cloud_portal";
+            /** Portal Url */
             portal_url: string;
             /**
              * Schedule Frequency
@@ -13985,7 +13976,11 @@ export interface components {
             /** Vendor Name */
             vendor_name: string;
         };
-        /** SupplierPortalSyncInput */
+        /**
+         * SupplierPortalSyncInput
+         * @description Enter an invoice read from the portal by a person, or leave the amount empty to
+         *     fetch it from the portal. Nothing is ever filled in by guesswork.
+         */
         SupplierPortalSyncInput: {
             /**
              * Currency
@@ -14002,21 +13997,10 @@ export interface components {
              * @default
              */
             invoice_number: string;
-            /**
-             * Simulate Portal Changed
-             * @default false
-             */
-            simulate_portal_changed: boolean;
-            /**
-             * Tax Amount
-             * @default 25.00
-             */
-            tax_amount: number | string;
-            /**
-             * Total Amount
-             * @default 425.00
-             */
-            total_amount: number | string;
+            /** Tax Amount */
+            tax_amount?: number | string | null;
+            /** Total Amount */
+            total_amount?: number | string | null;
         };
         /** TaskCreate */
         TaskCreate: {

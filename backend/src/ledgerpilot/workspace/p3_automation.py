@@ -452,26 +452,26 @@ class ReminderDispatchInput(StrictModel):
 
 class SupplierPortalCreateInput(StrictModel):
     vendor_name: str = Field(min_length=1, max_length=120)
-    portal_kind: Literal[
-        "web_totp", "api_stripe", "utility_portal", "telecom_portal", "cloud_portal"
-    ] = "web_totp"
-    portal_url: str = Field(
-        default="https://portal.vendor-billing.example/invoices", max_length=300
+    portal_kind: Literal["web_totp", "utility_portal", "telecom_portal", "cloud_portal"] = (
+        "web_totp"
     )
-    login_username: str = Field(default="billing-viewer@balanc.local", max_length=160)
-    password: str = Field(default="ViewerSubUser#2026", max_length=200)
+    portal_url: str = Field(min_length=8, max_length=300)
+    login_username: str = Field(min_length=1, max_length=160)
+    password: str = Field(min_length=1, max_length=200)
     totp_enabled: bool = True
     totp_seed: str = Field(default="", max_length=128)
     schedule_frequency: Literal["manual", "daily", "weekly", "monthly"] = "monthly"
 
 
 class SupplierPortalSyncInput(StrictModel):
+    """Enter an invoice read from the portal by a person, or leave the amount empty to
+    fetch it from the portal. Nothing is ever filled in by guesswork."""
+
     external_invoice_id: str = Field(default="", max_length=120)
     invoice_number: str = Field(default="", max_length=80)
-    total_amount: Decimal = Field(default=Decimal("425.00"), gt=Decimal("0"))
-    tax_amount: Decimal = Field(default=Decimal("25.00"), ge=Decimal("0"))
+    total_amount: Decimal | None = Field(default=None, gt=Decimal("0"))
+    tax_amount: Decimal | None = Field(default=None, ge=Decimal("0"))
     currency: str = Field(default="USD", min_length=3, max_length=3)
-    simulate_portal_changed: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -1996,20 +1996,10 @@ def sync_supplier_portal_invoices(
     if conn["status"] == "revoked":
         raise DomainError("ERR_CONFLICT", "Supplier portal connection has been revoked.", 409)
 
-    if payload.simulate_portal_changed:
-        db.execute(
-            text(
-                """
-                UPDATE app.supplier_portal_connections
-                SET status = 'portal_changed'
-                WHERE business_id = :bid AND id = :cid
-                """
-            ),
-            {"bid": business_id, "cid": connection_id},
-        )
+    if conn["portal_kind"] == "api_stripe":
         raise DomainError(
             "ERR_CONFLICT",
-            "Vendor portal DOM/layout changed; automated retrieval halted cleanly for manual upload fallback.",
+            "This kind of portal connection is no longer supported. Upload the invoice instead.",
             409,
         )
 
@@ -2022,80 +2012,53 @@ def sync_supplier_portal_invoices(
 
     today = date.today()
     due = today + timedelta(days=30)
-    ext_id = (
-        payload.external_invoice_id.strip()
-        or f"PORTAL-INV-{today.strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
-    )
-    inv_num = payload.invoice_number.strip() or ext_id
-    total_amt = payload.total_amount
-    tax_amt = payload.tax_amount
-
-    stripe_source_note = "web_portal_totp_runner"
-    if conn["portal_kind"] == "api_stripe":
-        stripe_key = _resolve_env_or_setting(settings, "stripe_secret_key", "STRIPE_SECRET_KEY")
-        if stripe_key and settings.app_env != "test" and not payload.external_invoice_id.strip():
-            try:
-                req = urllib.request.Request(
-                    "https://api.stripe.com/v1/invoices?limit=1",
-                    headers={"Authorization": f"Bearer {stripe_key}"},
-                )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    sdata = json.loads(resp.read().decode("utf-8")).get("data") or []
-                    if sdata:
-                        sinv = sdata[0]
-                        ext_id = str(sinv.get("id") or ext_id)
-                        inv_num = str(sinv.get("number") or ext_id)
-                        cents = int(sinv.get("amount_due") or sinv.get("total") or 42500)
-                        if cents > 0:
-                            total_amt = (Decimal(cents) / Decimal("100")).quantize(Decimal("0.01"))
-                        stripe_source_note = "stripe_live_invoices_api"
-            except Exception:
-                stripe_source_note = "stripe_portal_adapter"
-    elif (
-        conn["portal_url"]
-        and settings.app_env != "test"
-        and not any(
-            dom in str(conn["portal_url"])
-            for dom in (".example", ".local", "localhost", "127.0.0.1")
+    portal_answered = False
+    if payload.total_amount is not None:
+        # Typed in by a person from the portal's own invoice.
+        inv_num = payload.invoice_number.strip()
+        ext_id = payload.external_invoice_id.strip() or inv_num
+        if not inv_num:
+            raise DomainError("ERR_VALIDATION", "Enter the invoice number.", 422)
+        total_amt = payload.total_amount.quantize(Decimal("0.01"))
+        tax_amt = (payload.tax_amount or Decimal("0")).quantize(Decimal("0.01"))
+        source_note = "entered_by_user"
+    else:
+        # Read from the portal; any failure or missing field saves nothing.
+        unreadable = DomainError(
+            "ERR_PORTAL_UNREADABLE",
+            "The supplier portal did not return a complete invoice. Nothing was saved; "
+            "upload the invoice or enter its details instead.",
+            502,
         )
-    ):
         try:
-            portal_reply = outbound.send(
+            reply = outbound.send(
                 "GET",
                 str(conn["portal_url"]),
                 headers={
-                    "Accept": "application/json, text/plain, */*",
+                    "Accept": "application/json",
                     "X-Portal-Username": str(conn["login_username"]),
                     "X-Portal-TOTP-Code": totp_code,
                 },
                 timeout=8,
             )
-            raw_portal = portal_reply.body.decode("utf-8", errors="replace")
-            stripe_source_note = f"live_portal_http_{portal_reply.status}"
-            if raw_portal.strip().startswith("{"):
-                pdata = json.loads(raw_portal)
-                if isinstance(pdata, dict):
-                    ext_id = str(pdata.get("external_invoice_id") or pdata.get("id") or ext_id)
-                    inv_num = str(pdata.get("invoice_number") or pdata.get("number") or inv_num)
-                    if pdata.get("total_amount"):
-                        total_amt = Decimal(str(pdata["total_amount"])).quantize(Decimal("0.01"))
-                    if pdata.get("tax_amount") is not None:
-                        tax_amt = Decimal(str(pdata["tax_amount"])).quantize(Decimal("0.01"))
-        except Exception:
-            stripe_source_note = "web_portal_totp_authenticated"
+            fields = json.loads(reply.body.decode("utf-8")) if 200 <= reply.status < 300 else None
+        except (DomainError, OSError, ValueError):
+            raise unreadable from None
+        try:
+            inv_num = str(fields["invoice_number"]).strip()[:80]  # type: ignore[index]
+            ext_id = str(fields.get("external_invoice_id") or inv_num).strip()[:120]  # type: ignore[union-attr]
+            total_amt = Decimal(str(fields["total_amount"])).quantize(Decimal("0.01"))  # type: ignore[index]
+            tax_amt = Decimal(str(fields["tax_amount"])).quantize(Decimal("0.01"))  # type: ignore[index]
+        except (KeyError, TypeError, ArithmeticError, AttributeError):
+            raise unreadable from None
+        if not inv_num or total_amt <= 0 or not Decimal("0") <= tax_amt < total_amt:
+            raise unreadable
+        portal_answered = True
+        source_note = f"portal_http_{reply.status}"
 
-    # Compute dynamic field-level OCR confidence score based on extracted invoice fields
-    ocr_score = Decimal("0.9450")
-    if totp_code and len(totp_code) == 6:
-        ocr_score += Decimal("0.0250")
-    if inv_num and len(inv_num) >= 4:
-        ocr_score += Decimal("0.0120")
-    if total_amt > Decimal("0") and Decimal("0") <= tax_amt < total_amt:
-        ocr_score += Decimal("0.0100")
-    ocr_conf_val = min(Decimal("0.9960"), ocr_score)
-    ing_status = (
-        "ingested_to_draft" if ocr_conf_val >= Decimal("0.8500") else "manual_review_required"
-    )
+    # Values were typed or read as structured fields, not recognised from an image.
+    ocr_conf_val = Decimal("1.0000")
+    ing_status = "ingested_to_draft"
 
     canonical_pdf_text = f"SUPPLIER_INVOICE|{conn['vendor_name']}|{ext_id}|{inv_num}|{today.isoformat()}|{total_amt:.2f}|{payload.currency}"
     content_sha = hashlib.sha256(canonical_pdf_text.encode("utf-8")).hexdigest()
@@ -2149,10 +2112,9 @@ def sync_supplier_portal_invoices(
         "connector_kind": conn["portal_kind"],
         "portal_url": conn["portal_url"],
         "login_username": conn["login_username"],
-        "totp_authenticated": bool(totp_code),
+        "portal_answered": portal_answered,
         "totp_code_hash": totp_hash,
-        "adapter_source": stripe_source_note,
-        "ocr_engine": "paddleocr_v3_portal_pipeline",
+        "adapter_source": source_note,
         "extracted_fields": {
             "vendor_name": conn["vendor_name"],
             "invoice_number": inv_num,
@@ -2235,7 +2197,6 @@ def sync_supplier_portal_invoices(
         "trade_draft_id": str(draft_id),
         "totp_6_digit_code_used": totp_code,
         "totp_code_used_hash": totp_hash,
-        "ocr_confidence": 0.992,
         "provenance": provenance,
     }
 

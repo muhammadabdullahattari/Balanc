@@ -18122,14 +18122,14 @@
         "additionalProperties": false,
         "properties": {
           "login_username": {
-            "default": "billing-viewer@balanc.local",
             "maxLength": 160,
+            "minLength": 1,
             "title": "Login Username",
             "type": "string"
           },
           "password": {
-            "default": "ViewerSubUser#2026",
             "maxLength": 200,
+            "minLength": 1,
             "title": "Password",
             "type": "string"
           },
@@ -18137,7 +18137,6 @@
             "default": "web_totp",
             "enum": [
               "web_totp",
-              "api_stripe",
               "utility_portal",
               "telecom_portal",
               "cloud_portal"
@@ -18146,8 +18145,8 @@
             "type": "string"
           },
           "portal_url": {
-            "default": "https://portal.vendor-billing.example/invoices",
             "maxLength": 300,
+            "minLength": 8,
             "title": "Portal Url",
             "type": "string"
           },
@@ -18181,13 +18180,17 @@
           }
         },
         "required": [
-          "vendor_name"
+          "vendor_name",
+          "portal_url",
+          "login_username",
+          "password"
         ],
         "title": "SupplierPortalCreateInput",
         "type": "object"
       },
       "SupplierPortalSyncInput": {
         "additionalProperties": false,
+        "description": "Enter an invoice read from the portal by a person, or leave the amount empty to\nfetch it from the portal. Nothing is ever filled in by guesswork.",
         "properties": {
           "currency": {
             "default": "USD",
@@ -18208,11 +18211,6 @@
             "title": "Invoice Number",
             "type": "string"
           },
-          "simulate_portal_changed": {
-            "default": false,
-            "title": "Simulate Portal Changed",
-            "type": "boolean"
-          },
           "tax_amount": {
             "anyOf": [
               {
@@ -18221,9 +18219,11 @@
               },
               {
                 "type": "string"
+              },
+              {
+                "type": "null"
               }
             ],
-            "default": "25.00",
             "title": "Tax Amount"
           },
           "total_amount": {
@@ -18234,9 +18234,11 @@
               },
               {
                 "type": "string"
+              },
+              {
+                "type": "null"
               }
             ],
-            "default": "425.00",
             "title": "Total Amount"
           }
         },

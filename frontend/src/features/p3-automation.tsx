@@ -1035,11 +1035,7 @@ export function SupplierPortalConnectors() {
   const path = { business_id: b.id };
   const [vendorName, setVendorName] = useState("");
   const [portalKind, setPortalKind] = useState<
-    | "web_totp"
-    | "api_stripe"
-    | "utility_portal"
-    | "telecom_portal"
-    | "cloud_portal"
+    "web_totp" | "utility_portal" | "telecom_portal" | "cloud_portal"
   >("web_totp");
   const [portalUrl, setPortalUrl] = useState("");
   const [loginUsername, setLoginUsername] = useState("");
@@ -1137,10 +1133,10 @@ export function SupplierPortalConnectors() {
             body: {
               external_invoice_id: syncInvoiceNumber.trim(),
               invoice_number: syncInvoiceNumber.trim(),
-              total_amount: syncTotalAmount || "425.00",
-              tax_amount: syncTaxAmount || "25.00",
+              // Empty amount: fetch the invoice from the portal instead.
+              total_amount: syncTotalAmount.trim() || null,
+              tax_amount: syncTaxAmount.trim() || null,
               currency: b.currency || "USD",
-              simulate_portal_changed: false,
             },
           },
         ),
@@ -1155,7 +1151,7 @@ export function SupplierPortalConnectors() {
       },
     onSuccess: (res) => {
       setSyncMessage(
-        `Signed in to the supplier portal and imported invoice ${res.invoice_number} (${res.currency} ${res.total_amount}) as a draft bill for your review. Status: ${humanize(res.status)}.`,
+        `Saved invoice ${res.invoice_number} (${res.currency} ${res.total_amount}) as a draft bill for your review. Status: ${humanize(res.status)}.`,
       );
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "p3-supplier-portals"],
@@ -1258,17 +1254,6 @@ export function SupplierPortalConnectors() {
           >
             Quick fill: Utility provider
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              setVendorName("Stripe Vendor Billing API");
-              setPortalKind("api_stripe");
-              setPortalUrl("https://api.stripe.com/v1/invoices");
-            }}
-          >
-            Quick fill: Stripe invoices
-          </Button>
         </div>
         <ErrorNotice
           error={createPortalMutation.error || generateSeedMutation.error}
@@ -1289,7 +1274,6 @@ export function SupplierPortalConnectors() {
                 setPortalKind(
                   e.target.value as
                     | "web_totp"
-                    | "api_stripe"
                     | "utility_portal"
                     | "telecom_portal"
                     | "cloud_portal",
@@ -1306,9 +1290,6 @@ export function SupplierPortalConnectors() {
                 Telecom provider (phone, internet)
               </option>
               <option value="cloud_portal">Cloud or software provider</option>
-              <option value="api_stripe">
-                Stripe invoices (direct connection)
-              </option>
             </select>
           </Field>
           <Field label="Portal login web address">
