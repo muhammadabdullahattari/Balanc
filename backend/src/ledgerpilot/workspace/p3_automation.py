@@ -43,8 +43,7 @@ from ledgerpilot.identity.mail import (
     format_mail_error_for_user,
 )
 from ledgerpilot.identity.models import MFAFactor
-from ledgerpilot.identity.security import digest, totp_counter
-from ledgerpilot.identity.security import encryption as identity_encryption
+from ledgerpilot.identity.security import digest, mfa_secret, totp_counter
 from ledgerpilot.shared import outbound
 from ledgerpilot.shared.containment import guarded, is_hosted, operation_allowed
 from ledgerpilot.shared.errors import DomainError
@@ -3067,7 +3066,7 @@ def _verify_payment_step_up(db: Session, settings: Settings, user: Principal, co
         raise DomainError(
             "ERR_STEP_UP", "Set up an authenticator app before approving payments.", 403
         )
-    secret = identity_encryption(settings).decrypt(factor.encrypted_secret.encode()).decode()
+    secret = mfa_secret(settings, factor)
     try:
         factor.last_counter = totp_counter(secret, code, factor.last_counter)
     except DomainError:

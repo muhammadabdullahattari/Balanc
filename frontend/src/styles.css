@@ -1708,6 +1708,11 @@ details > form {
   top: 50%;
   transform: translateY(-50%);
 }
+/* Keep the centring when pressed; the shared pressed effect would otherwise replace
+   it, drop the button out of the field and lose the click. */
+.password-control .icon-button:active:not(:disabled) {
+  transform: translateY(calc(-50% + 1px));
+}
 .field > label {
   font-size: 0.85rem;
   font-weight: 600;

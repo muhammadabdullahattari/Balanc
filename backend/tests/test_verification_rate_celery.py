@@ -113,7 +113,7 @@ def test_redis_caching_and_sync():
 
 
 def test_celery_task_and_fallback():
-    settings = dummy_settings()
+    settings = dummy_settings(celery_broker_url="redis://broker.internal:6379/0")
     recipient = "celery_user@example.com"
     purpose = "verify"
     token = "654321"

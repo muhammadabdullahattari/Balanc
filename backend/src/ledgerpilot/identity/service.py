@@ -29,6 +29,7 @@ from ledgerpilot.identity.security import (
     encode_access,
     encryption,
     hash_password,
+    mfa_secret,
     normalized_password,
     now,
     opaque,
@@ -112,9 +113,14 @@ def verification_delivery(db: Session, settings: Settings, user_id: UUID, email:
 
 
 def dispatch_identity_email(settings: Settings, recipient: str, purpose: str, token: str) -> None:
-    """Dispatch email asynchronously via Celery if available, with synchronous fallback."""
+    """Queue the email through Celery when a broker is configured, otherwise send it now.
+
+    Without CELERY_BROKER_URL the Celery client falls back to other Redis URLs or
+    localhost and retries for about 20 seconds before failing, and no worker would
+    send a queued message anyway.
+    """
     app_env = getattr(settings, "app_env", "test")
-    if isinstance(app_env, str) and app_env != "test":
+    if isinstance(app_env, str) and app_env != "test" and settings.celery_broker_url:
         try:
             from ledgerpilot.identity.tasks import send_verification_email_task
 
@@ -259,7 +265,7 @@ def consume_mfa(
         revoke_all(db, user_id)
         record(db, user_id, "identity.recovery_code_used")
     elif code:
-        secret = encryption(settings).decrypt(factor.encrypted_secret.encode()).decode()
+        secret = mfa_secret(settings, factor)
         factor.last_counter = totp_counter(secret, code, factor.last_counter)
     else:
         raise DomainError("ERR_MFA_REQUIRED", "A valid MFA or recovery code is required.", 401)
@@ -405,7 +411,7 @@ def confirm_mfa(db: Session, settings: Settings, family: AuthSession, code: str)
     )
     if not factor or factor.verified:
         raise DomainError("ERR_MFA_ENROLLED", "MFA enrollment is unavailable.", 409)
-    secret = encryption(settings).decrypt(factor.encrypted_secret.encode()).decode()
+    secret = mfa_secret(settings, factor)
     factor.last_counter = totp_counter(secret, code, factor.last_counter)
     factor.verified = True
     family.mfa = True
