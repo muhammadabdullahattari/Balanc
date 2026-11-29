@@ -288,6 +288,43 @@ test("expired session returns to sign-in without a refresh loop", async ({
   ).toBeVisible();
   expect(refreshes).toBe(1);
 });
+test("the eye button shows and hides the password and stays inside the field", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/**", (route) => {
+    if (route.request().url().endsWith("/google/config"))
+      return route.fulfill({
+        json: { enabled: false, client_id: null, local_mailbox: null },
+      });
+    if (route.request().url().endsWith("/csrf"))
+      return route.fulfill({ json: { csrf_token: "test" } });
+    return route.fulfill({ status: 401, json: { error: { message: "No" } } });
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem("ledgerpilot-returning", "1"),
+  );
+  await page.goto("/sign-in");
+  const password = page.getByLabel("Password", { exact: true });
+  await password.fill("Visible phrase 7!");
+  const eye = page.getByRole("button", { name: "Show password" });
+  const field = (await password.boundingBox())!;
+  const pressed = async () => {
+    const box = (await eye.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    const during = (await eye.boundingBox())!;
+    await page.mouse.up();
+    return during;
+  };
+  const during = await pressed();
+  expect(during.y).toBeGreaterThanOrEqual(field.y - 1);
+  expect(during.y + during.height).toBeLessThanOrEqual(
+    field.y + field.height + 1,
+  );
+  await expect(password).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "Hide password" }).click();
+  await expect(password).toHaveAttribute("type", "password");
+});
 test("permission rejection remains actionable without presenting success", async ({
   page,
 }) => {
