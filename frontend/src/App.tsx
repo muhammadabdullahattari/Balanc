@@ -52,6 +52,7 @@ import {
 } from "./api/runtime";
 import { Button, ErrorNotice, Loading, Modal } from "./components/ui";
 import { Auth } from "./features/auth";
+import { Landing } from "./features/landing";
 import { AUTOMATION_PAGE_CONFIG } from "./features/automation-routes";
 import { BusinessContext, AccessContext } from "./features/context";
 const BusinessChooser = lazy(() =>
@@ -208,6 +209,22 @@ const navigation = [
   { to: "/accounts", label: "Accounts", icon: BookOpen },
   { to: "/close", label: "Month-end close", icon: CheckSquare },
 ];
+// Only whether someone has signed in on this device: no account data is kept.
+const RETURNING_KEY = "ledgerpilot-returning";
+function returningDevice(): boolean {
+  try {
+    return localStorage.getItem(RETURNING_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function rememberReturningDevice() {
+  try {
+    localStorage.setItem(RETURNING_KEY, "1");
+  } catch {
+    // Storage unavailable: returning visitors simply see the landing page.
+  }
+}
 class ErrorBoundary extends Component<
   { children: ReactNode },
   { failed: boolean }
@@ -455,6 +472,9 @@ function Workspace() {
       queryClient.setQueryData(keys.session, null);
     },
   });
+  useEffect(() => {
+    if (session.data) rememberReturningDevice();
+  }, [session.data]);
   const pageTitle = !session.data
     ? "Account access"
     : location.pathname === "/audit-access"
@@ -486,7 +506,16 @@ function Workspace() {
         />
       </main>
     );
-  if (!session.data) return <Auth />;
+  if (!session.data) {
+    if (location.pathname === "/" && !returningDevice()) return <Landing />;
+    return (
+      <Auth
+        initialMode={location.pathname === "/sign-up" ? "register" : "login"}
+      />
+    );
+  }
+  if (["/sign-in", "/sign-up"].includes(location.pathname))
+    return <Navigate to="/" replace />;
   if (location.pathname === "/audit-access")
     return <AuditRecipient accountId={session.data.id} />;
   const clearOnboardingReturn = () => {

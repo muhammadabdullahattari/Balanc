@@ -512,6 +512,23 @@ def save(db: DB, business_id: UUID, name: str, data: dict[str, Any]) -> None:
     )
 
 
+PUBLIC_PLAN_FIELDS = (
+    "id",
+    "name",
+    "tagline",
+    "price_display",
+    "monthly_equivalent",
+    "badge",
+    "features",
+)
+
+
+@router.get("/public/plans")
+def public_plans() -> dict[str, list[dict[str, Any]]]:
+    """Plan names, prices and features for the public website; no account needed."""
+    return {"plans": [{k: plan[k] for k in PUBLIC_PLAN_FIELDS} for plan in YEARLY_PLANS]}
+
+
 @router.get("/billing/plans", response_model=BillingPlansRead)
 def list_billing_plans(request: Request, identity: Identity) -> BillingPlansRead:
     settings: Settings = request.app.state.settings
