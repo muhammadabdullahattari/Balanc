@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -68,66 +67,61 @@ def test_chaos_02_online_migration_linter_enforces_zero_table_locks() -> None:
     assert violations == []
 
 
-def test_chaos_03_payment_execution_lease_blocks_double_payout(
+def test_chaos_03_a_payment_cannot_be_released_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Drill 03 / A5: Rows in 'executing' or 'settled_unposted' reject duplicate payouts."""
+    """Drill 03: a payment left mid-flight or already paid is never exported again."""
     from ledgerpilot.workspace.p3_automation import (
         SupplierPaymentApproveInput,
-        approve_and_execute_supplier_payment,
+        approve_supplier_payment,
     )
 
     monkeypatch.setattr("ledgerpilot.workspace.p3_automation.require_role", lambda *a, **k: None)
+    request = MagicMock()
+    request.app.state.settings = _test_settings(tmp_path)
+    user = MagicMock()
+    user.user.id = uuid4()
 
-    controls_none = MagicMock()
-    controls_none.mappings.return_value.first.return_value = None
+    def database(state: str) -> MagicMock:
+        controls_none = MagicMock()
+        controls_none.mappings.return_value.first.return_value = None
+        payment = MagicMock()
+        payment.mappings.return_value.first.return_value = {
+            "id": uuid4(),
+            "state": state,
+            "rail": "ach_nacha",
+            "amount": Decimal("425.00"),
+            "currency": "USD",
+            "provider_reference": "ACH-NACHA-20261101-ABCD1234",
+            "provider_payload": {"bank_confirmation": {"bank_reference": "B1"}},
+            "remittance_advice": "instruction",
+            "settlement_journal_id": uuid4() if state == "settled_posted" else None,
+        }
+        db = MagicMock()
+        db.execute.side_effect = [controls_none, payment]
+        return db
 
-    executing_row = MagicMock()
-    executing_row.mappings.return_value.first.return_value = {
-        "id": uuid4(),
-        "state": "executing",
-        "lease_expires_at": datetime.now(UTC) + timedelta(minutes=4),
-        "provider_reference": "",
-        "remittance_advice": "",
-    }
-    mock_db = MagicMock()
-    mock_db.execute.side_effect = [controls_none, executing_row]
-    mock_user = MagicMock()
-    mock_user.user.id = uuid4()
-
-    with pytest.raises(DomainError) as exc_info:
-        approve_and_execute_supplier_payment(
+    def approve(db: MagicMock) -> dict[str, object]:
+        return approve_supplier_payment(
             business_id=uuid4(),
             payment_id=uuid4(),
-            payload=SupplierPaymentApproveInput(step_up_code="APPROVE"),
-            user=mock_user,
-            db=mock_db,
-            settings=_test_settings(tmp_path),
+            payload=SupplierPaymentApproveInput(step_up_code="123456"),
+            request=request,
+            user=user,
+            db=db,
         )
-    assert exc_info.value.code == "ERR_CONFLICT"
-    assert exc_info.value.status == 409
 
-    # Also verify 'settled_unposted' replays idempotently without re-sending money
-    settled_unposted_row = MagicMock()
-    settled_unposted_row.mappings.return_value.first.return_value = {
-        "id": uuid4(),
-        "state": "settled_unposted",
-        "lease_expires_at": None,
-        "provider_reference": "tr_123",
-        "remittance_advice": "Paid via Stripe",
-    }
-    mock_db_2 = MagicMock()
-    mock_db_2.execute.side_effect = [controls_none, settled_unposted_row]
-    replay = approve_and_execute_supplier_payment(
-        business_id=uuid4(),
-        payment_id=uuid4(),
-        payload=SupplierPaymentApproveInput(step_up_code="APPROVE"),
-        user=mock_user,
-        db=mock_db_2,
-        settings=_test_settings(tmp_path),
-    )
+    # A row left in the old "executing" state by an interrupted run is refused.
+    with pytest.raises(DomainError) as refused:
+        approve(database("executing"))
+    assert (refused.value.code, refused.value.status) == ("ERR_CONFLICT", 409)
+
+    # A paid payment returns what was recorded, without a second export or code check.
+    paid = database("settled_posted")
+    replay = approve(paid)
     assert replay["idempotent_replay"] is True
-    assert replay["state"] == "settled_unposted"
+    assert replay["export_reference"] == "ACH-NACHA-20261101-ABCD1234"
+    assert paid.execute.call_count == 2
 
 
 def test_chaos_04_model_provider_outage_graceful_fallback(
