@@ -39,6 +39,7 @@ import {
   X,
   LogOut,
   ChevronDown,
+  FileSearch,
   Search as SearchIcon,
 } from "lucide-react";
 import {
@@ -735,9 +736,10 @@ function Workspace() {
                 <NavLink
                   to="/search"
                   className="icon-button"
-                  aria-label="Search workspace"
+                  aria-label="Search records"
+                  title="Search records"
                 >
-                  <SearchIcon size={18} />
+                  <FileSearch size={18} />
                 </NavLink>
                 <button
                   className="icon-button"

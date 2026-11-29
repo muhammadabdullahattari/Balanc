@@ -1210,7 +1210,6 @@ export function SupplierPortalConnectors() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Supplier portals</h2>
         <p className="muted">
           Connect your suppliers' billing portals (utilities, telecom, software
           and cloud providers) so their invoices are fetched automatically and
@@ -1795,7 +1794,6 @@ export function HumanApprovedSupplierPayments() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Supplier payments</h2>
         <p className="muted">
           Add the supplier's bank details and have a second person verify them.
           Prepare a payment, and someone other than the preparer approves it
@@ -2486,7 +2484,6 @@ export function ReconciliationSlaDashboard() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Daily reconciliation</h2>
         <p className="muted">
           Track how close you are to finishing your daily reconciliation:
           unchecked bank transactions, bills missing receipts, drafts waiting
@@ -3094,7 +3091,6 @@ export function VoiceNoteInstructionReview() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Voice notes</h2>
         <p className="muted">
           Upload a voice memo or type a quick spoken note to turn bills,
           expenses, and invoices into drafts for your accountant to review.
@@ -3353,7 +3349,6 @@ export function TenantEncryptionKeyVault() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Data encryption</h2>
         <p className="muted">
           Saved supplier logins, tokens, and sensitive workspace secrets are
           protected with a dedicated encryption key for this business. You can
@@ -4997,7 +4992,6 @@ export function P4BulkIngestionHub() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Bulk document import</h2>
         <p className="muted">
           Import large historical archives of PDFs, invoices, and receipts in
           the background without slowing down everyday work for your team.
@@ -5999,7 +5993,6 @@ export function P4GroupConsolidationHub() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Group reporting</h2>
         <p className="muted">
           Combine financial results across multiple companies or subsidiaries,
           convert foreign currencies into your reporting currency, and remove

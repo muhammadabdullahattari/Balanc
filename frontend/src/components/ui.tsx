@@ -76,6 +76,9 @@ export function Field({
         {label}
       </label>
       {Children.map(children, (child) => {
+        // Formatter-inserted spaces would otherwise render as an extra grid row
+        // and push this field's input below its neighbours.
+        if (typeof child === "string" && !child.trim()) return null;
         if (
           !isValidElement(child) ||
           (!["input", "select", "textarea"].includes(String(child.type)) &&

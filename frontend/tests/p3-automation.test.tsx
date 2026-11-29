@@ -416,7 +416,7 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
     expect(
       await screen.findByRole("heading", {
         name: "Daily reconciliation",
-        level: 2,
+        level: 1,
       }),
     ).toBeInTheDocument();
 
@@ -431,7 +431,7 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
 
     fireEvent.click(screen.getByRole("tab", { name: "Voice notes" }));
     expect(
-      await screen.findByRole("heading", { name: "Voice notes", level: 2 }),
+      await screen.findByRole("heading", { name: "Voice notes", level: 1 }),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Document scanning" }));
@@ -455,14 +455,14 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
 
     fireEvent.click(screen.getByRole("tab", { name: "Group reporting" }));
     expect(
-      await screen.findByRole("heading", { name: "Group reporting", level: 2 }),
+      await screen.findByRole("heading", { name: "Group reporting", level: 1 }),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Bulk import" }));
     expect(
       await screen.findByRole("heading", {
         name: "Bulk document import",
-        level: 2,
+        level: 1,
       }),
     ).toBeInTheDocument();
 
@@ -489,7 +489,7 @@ it("renders P3 automation tabs, workspace channel connector, and empty step-up 2
 
     fireEvent.click(screen.getByRole("tab", { name: "Data encryption" }));
     expect(
-      await screen.findByRole("heading", { name: "Data encryption", level: 2 }),
+      await screen.findByRole("heading", { name: "Data encryption", level: 1 }),
     ).toBeInTheDocument();
 
     fireEvent.click(

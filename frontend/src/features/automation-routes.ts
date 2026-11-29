@@ -44,7 +44,7 @@ export const AUTOMATION_PAGE_CONFIG: Record<
     title: "Supplier portals",
     shortLabel: "Supplier portals",
     description:
-      "Connect utility, software, and vendor portals so new invoices are imported automatically as draft bills for your review.",
+      "Connect supplier portals and turn their invoices into draft bills for your review.",
     route: "/supplier-portals",
     group: "workflows",
   },
@@ -53,7 +53,7 @@ export const AUTOMATION_PAGE_CONFIG: Record<
     title: "Supplier payments",
     shortLabel: "Supplier payments",
     description:
-      "Prepare supplier payouts and require owner or accountant approval with a verification code before any money leaves your account.",
+      "Verify suppliers' bank details, approve payments with two people, export bank instructions, and record the bank's confirmation.",
     route: "/supplier-payments",
     group: "workflows",
   },
