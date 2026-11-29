@@ -107,8 +107,18 @@ else:
             url = f"postgresql+psycopg://{auth}{host}:{port}/{database}"
         if url:
             db_user = make_url(url).username or "postgres"
-            runtime = db_user
-            migrator = db_user
+            # Distinct roles set explicitly, connecting as the owner, are a restricted
+            # setup (scripts/move_to_restricted_roles.py); keep them. Otherwise one
+            # identity does everything, as the service did before that move.
+            separated = (
+                os.environ.get("APP_DB_USER")
+                and os.environ.get("MIGRATION_DB_USER")
+                and db_user == migrator
+                and runtime != migrator
+            )
+            if not separated:
+                runtime = db_user
+                migrator = db_user
             if url.startswith("postgres://"):
                 url = "postgresql+psycopg://" + url[len("postgres://") :]
             elif url.startswith("postgresql://"):
