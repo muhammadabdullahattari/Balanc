@@ -113,9 +113,14 @@ def verification_delivery(db: Session, settings: Settings, user_id: UUID, email:
 
 
 def dispatch_identity_email(settings: Settings, recipient: str, purpose: str, token: str) -> None:
-    """Dispatch email asynchronously via Celery if available, with synchronous fallback."""
+    """Queue the email through Celery when a broker is configured, otherwise send it now.
+
+    Without CELERY_BROKER_URL the Celery client falls back to other Redis URLs or
+    localhost and retries for about 20 seconds before failing, and no worker would
+    send a queued message anyway.
+    """
     app_env = getattr(settings, "app_env", "test")
-    if isinstance(app_env, str) and app_env != "test":
+    if isinstance(app_env, str) and app_env != "test" and settings.celery_broker_url:
         try:
             from ledgerpilot.identity.tasks import send_verification_email_task
 
