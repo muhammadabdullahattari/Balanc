@@ -90,6 +90,7 @@ export function QuickBooksImport() {
         imported_bill_payments?: number;
         imported_vendor_credits?: number;
         skipped_duplicates?: number;
+        conflicts?: Array<{ entity: string; quickbooks_id: string }>;
         unmapped_accounts?: Array<{
           code?: string;
           name?: string;
@@ -114,6 +115,7 @@ export function QuickBooksImport() {
         imported_bill_payments?: number;
         imported_vendor_credits?: number;
         skipped_duplicates?: number;
+        conflicts?: Array<{ entity: string; quickbooks_id: string }>;
         reconciled?: boolean;
       }
     | undefined;
@@ -510,6 +512,7 @@ export function QuickBooksImport() {
             {dryRunData.imported_vendor_credits || 0} vendor credits. (
             {dryRunData.skipped_duplicates || 0} existing duplicates skipped).
           </p>
+          <ConflictList conflicts={dryRunData.conflicts} />
 
           {unmapped.length > 0 && (
             <div style={{ marginTop: "1rem" }}>
@@ -552,8 +555,35 @@ export function QuickBooksImport() {
             {liveData.imported_payments || 0} payments,{" "}
             {liveData.imported_credits || 0} credits.
           </p>
+          <ConflictList conflicts={liveData.conflicts} />
         </div>
       )}
+    </div>
+  );
+}
+
+/** Entries edited in QuickBooks after they were imported: left for a person to review. */
+function ConflictList({
+  conflicts,
+}: {
+  conflicts?: Array<{ entity: string; quickbooks_id: string }>;
+}) {
+  if (!conflicts?.length) return null;
+  return (
+    <div role="alert" style={{ marginTop: "1rem" }}>
+      <h5>Changed in QuickBooks since import ({conflicts.length})</h5>
+      <p className="muted">
+        These entries were edited in QuickBooks after LedgerPilot imported them,
+        so they were not imported again. Compare them with the posted journals
+        and record any correction as a new entry.
+      </p>
+      <ul>
+        {conflicts.map((c) => (
+          <li key={`${c.entity}-${c.quickbooks_id}`}>
+            {c.entity} {c.quickbooks_id}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

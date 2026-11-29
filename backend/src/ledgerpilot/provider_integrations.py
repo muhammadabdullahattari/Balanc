@@ -2003,6 +2003,7 @@ def _execute_builtin_sandbox_quickbooks_import(
             "imported_bill_payments": imported_bill_payments,
             "imported_vendor_credits": imported_vendor_credits,
             "skipped_duplicates": skipped_duplicates,
+            "conflicts": [],
         }
         can_post = (
             True
@@ -2056,6 +2057,7 @@ def _execute_builtin_sandbox_quickbooks_import(
         "imported_bill_payments": imported_bill_payments,
         "imported_vendor_credits": imported_vendor_credits,
         "skipped_duplicates": skipped_duplicates,
+        "conflicts": [],
         "unmapped_accounts": [],
         "total_debit": f"{total_amount:.2f}",
         "total_credit": f"{total_amount:.2f}",
@@ -2691,6 +2693,29 @@ def import_quickbooks(
     )
 
 
+# QuickBooks' own bookkeeping fields change without the entry itself changing.
+_QB_VOLATILE = frozenset({"MetaData", "SyncToken", "domain", "sparse"})
+
+
+def _qb_source_hash(record: dict[str, Any]) -> str:
+    """Fingerprint of a QuickBooks entry, stored on the journal it was imported as."""
+    content = {k: v for k, v in record.items() if k not in _QB_VOLATILE}
+    return hashlib.sha256(
+        json.dumps(content, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+
+
+def _qb_seen(db: Session, business_id: UUID, key: str, source_hash: str) -> str:
+    """'new', 'same' (imported unchanged) or 'changed' since it was imported."""
+    stored = db.execute(
+        text("SELECT request_hash FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
+        {"b": business_id, "k": key},
+    ).scalar_one_or_none()
+    if stored is None:
+        return "new"
+    return "same" if stored == source_hash else "changed"
+
+
 def execute_quickbooks_import(
     db: Session,
     settings: Settings,
@@ -2733,6 +2758,7 @@ def execute_quickbooks_import(
     unmapped_accounts: list[dict[str, str]] = []
     total_debit = Decimal("0")
     total_credit = Decimal("0")
+    conflicts: list[dict[str, str]] = []
 
     # Fetch every selected entity before taking financial write locks.
     if norm_entities & {"account", "accounts"}:
@@ -2863,12 +2889,12 @@ def execute_quickbooks_import(
         for entry in qb_journals:
             qb_id = entry.get("Id")
             idempotency_key = f"qb:{realm_id}:journal:{qb_id}"
-
-            already_posted = db.execute(
-                text("SELECT id FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
-                {"b": business_id, "k": idempotency_key},
-            ).scalar_one_or_none()
-            if already_posted:
+            source_hash = _qb_source_hash(entry)
+            seen = _qb_seen(db, business_id, idempotency_key, source_hash)
+            if seen == "changed":
+                conflicts.append({"entity": "journal", "quickbooks_id": str(qb_id)})
+                continue
+            if seen == "same":
                 skipped_duplicates += 1
                 continue
 
@@ -2930,9 +2956,7 @@ def execute_quickbooks_import(
                 )
                 b_version = business_row["version"]
                 currency = business_row["currency"]
-                fingerprint = hashlib.sha256(
-                    f"{idempotency_key}:{txn_date}:{total_debit}".encode()
-                ).hexdigest()
+                fingerprint = source_hash
 
                 db.execute(
                     text("""
@@ -2959,11 +2983,12 @@ def execute_quickbooks_import(
         for inv in qb_invoices:
             qb_id = inv.get("Id")
             idempotency_key = f"qb:{realm_id}:invoice:{qb_id}"
-            already_posted = db.execute(
-                text("SELECT id FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
-                {"b": business_id, "k": idempotency_key},
-            ).scalar_one_or_none()
-            if already_posted:
+            source_hash = _qb_source_hash(inv)
+            seen = _qb_seen(db, business_id, idempotency_key, source_hash)
+            if seen == "changed":
+                conflicts.append({"entity": "invoice", "quickbooks_id": str(qb_id)})
+                continue
+            if seen == "same":
                 skipped_duplicates += 1
                 continue
 
@@ -3051,9 +3076,7 @@ def execute_quickbooks_import(
                     .mappings()
                     .one()
                 )
-                fingerprint = hashlib.sha256(
-                    f"{idempotency_key}:{txn_date}:{total_amt}".encode()
-                ).hexdigest()
+                fingerprint = source_hash
                 journal_id = db.execute(
                     text("""
                         SELECT app.post_journal(
@@ -3104,11 +3127,12 @@ def execute_quickbooks_import(
         for b_entry in qb_bills:
             qb_id = b_entry.get("Id")
             idempotency_key = f"qb:{realm_id}:bill:{qb_id}"
-            already_posted = db.execute(
-                text("SELECT id FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
-                {"b": business_id, "k": idempotency_key},
-            ).scalar_one_or_none()
-            if already_posted:
+            source_hash = _qb_source_hash(b_entry)
+            seen = _qb_seen(db, business_id, idempotency_key, source_hash)
+            if seen == "changed":
+                conflicts.append({"entity": "bill", "quickbooks_id": str(qb_id)})
+                continue
+            if seen == "same":
                 skipped_duplicates += 1
                 continue
 
@@ -3196,9 +3220,7 @@ def execute_quickbooks_import(
                     .mappings()
                     .one()
                 )
-                fingerprint = hashlib.sha256(
-                    f"{idempotency_key}:{txn_date}:{total_amt}".encode()
-                ).hexdigest()
+                fingerprint = source_hash
                 journal_id = db.execute(
                     text("""
                         SELECT app.post_journal(
@@ -3249,11 +3271,12 @@ def execute_quickbooks_import(
         for p_entry in qb_payments:
             qb_id = p_entry.get("Id")
             idempotency_key = f"qb:{realm_id}:payment:{qb_id}"
-            already_posted = db.execute(
-                text("SELECT id FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
-                {"b": business_id, "k": idempotency_key},
-            ).scalar_one_or_none()
-            if already_posted:
+            source_hash = _qb_source_hash(p_entry)
+            seen = _qb_seen(db, business_id, idempotency_key, source_hash)
+            if seen == "changed":
+                conflicts.append({"entity": "payment", "quickbooks_id": str(qb_id)})
+                continue
+            if seen == "same":
                 skipped_duplicates += 1
                 continue
 
@@ -3332,9 +3355,7 @@ def execute_quickbooks_import(
                     .mappings()
                     .one()
                 )
-                fingerprint = hashlib.sha256(
-                    f"{idempotency_key}:{txn_date}:{total_amt}".encode()
-                ).hexdigest()
+                fingerprint = source_hash
                 journal_id = db.execute(
                     text("""
                         SELECT app.post_journal(
@@ -3385,11 +3406,12 @@ def execute_quickbooks_import(
         for c_entry in qb_credits:
             qb_id = c_entry.get("Id")
             idempotency_key = f"qb:{realm_id}:credit:{qb_id}"
-            already_posted = db.execute(
-                text("SELECT id FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
-                {"b": business_id, "k": idempotency_key},
-            ).scalar_one_or_none()
-            if already_posted:
+            source_hash = _qb_source_hash(c_entry)
+            seen = _qb_seen(db, business_id, idempotency_key, source_hash)
+            if seen == "changed":
+                conflicts.append({"entity": "credit", "quickbooks_id": str(qb_id)})
+                continue
+            if seen == "same":
                 skipped_duplicates += 1
                 continue
 
@@ -3475,9 +3497,7 @@ def execute_quickbooks_import(
                     .mappings()
                     .one()
                 )
-                fingerprint = hashlib.sha256(
-                    f"{idempotency_key}:{txn_date}:{total_amt}".encode()
-                ).hexdigest()
+                fingerprint = source_hash
                 journal_id = db.execute(
                     text("""
                         SELECT app.post_journal(
@@ -3538,11 +3558,12 @@ def execute_quickbooks_import(
         for bp in qb_bill_pmts:
             qb_id = bp.get("Id")
             idempotency_key = f"qb:{realm_id}:billpayment:{qb_id}"
-            already_posted = db.execute(
-                text("SELECT id FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
-                {"b": business_id, "k": idempotency_key},
-            ).scalar_one_or_none()
-            if already_posted:
+            source_hash = _qb_source_hash(bp)
+            seen = _qb_seen(db, business_id, idempotency_key, source_hash)
+            if seen == "changed":
+                conflicts.append({"entity": "billpayment", "quickbooks_id": str(qb_id)})
+                continue
+            if seen == "same":
                 skipped_duplicates += 1
                 continue
 
@@ -3620,9 +3641,7 @@ def execute_quickbooks_import(
                     .mappings()
                     .one()
                 )
-                fingerprint = hashlib.sha256(
-                    f"{idempotency_key}:{txn_date}:{total_amt}".encode()
-                ).hexdigest()
+                fingerprint = source_hash
                 journal_id = db.execute(
                     text("""
                         SELECT app.post_journal(
@@ -3673,11 +3692,12 @@ def execute_quickbooks_import(
         for vc in qb_vendor_credits:
             qb_id = vc.get("Id")
             idempotency_key = f"qb:{realm_id}:vendorcredit:{qb_id}"
-            already_posted = db.execute(
-                text("SELECT id FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
-                {"b": business_id, "k": idempotency_key},
-            ).scalar_one_or_none()
-            if already_posted:
+            source_hash = _qb_source_hash(vc)
+            seen = _qb_seen(db, business_id, idempotency_key, source_hash)
+            if seen == "changed":
+                conflicts.append({"entity": "vendorcredit", "quickbooks_id": str(qb_id)})
+                continue
+            if seen == "same":
                 skipped_duplicates += 1
                 continue
 
@@ -3764,9 +3784,7 @@ def execute_quickbooks_import(
                     .mappings()
                     .one()
                 )
-                fingerprint = hashlib.sha256(
-                    f"{idempotency_key}:{txn_date}:{total_amt}".encode()
-                ).hexdigest()
+                fingerprint = source_hash
                 journal_id = db.execute(
                     text("""
                         SELECT app.post_journal(
@@ -3887,6 +3905,7 @@ def execute_quickbooks_import(
                             "imported_bill_payments": imported_bill_payments,
                             "imported_vendor_credits": imported_vendor_credits,
                             "skipped_duplicates": skipped_duplicates,
+                            "conflicts": conflicts,
                         }
                     ),
                     "expected_trial": json.dumps(
@@ -3915,6 +3934,7 @@ def execute_quickbooks_import(
         "imported_bill_payments": imported_bill_payments,
         "imported_vendor_credits": imported_vendor_credits,
         "skipped_duplicates": skipped_duplicates,
+        "conflicts": conflicts,
         "unmapped_accounts": unmapped_accounts,
         "total_debit": str(total_debit),
         "total_credit": str(total_credit),
