@@ -71,27 +71,29 @@ The backend CI job also generates isolated credentials, starts real PostgreSQL, 
 
 ## CI and deployments
 
-GitHub Actions validates pull requests and pushes with locked backend dependencies, Ruff, mypy, pytest/coverage, Python compilation, a frontend production build, and an API container build. The AWS demo deploy job runs from the configured deployment branch only after all required CI jobs pass and the repository variable `ENABLE_DEMO_DEPLOY=true` enables deployment. Required AWS values are validated inside the protected `demo` environment. It uses GitHub OIDC, Amazon ECR, and AWS Systems Manager rather than stored long-lived AWS access keys.
+The "CI and Deployment Gate" workflow runs on every pull request and push: locked
+dependencies, Ruff, mypy, the backend suite against real PostgreSQL, migration
+cycle checks, the OpenAPI contract and frontend call-site inventory, frontend tests
+and build, dependency and secret scans, the API container build with a Trivy scan,
+and a k6 smoke test. On `main` it then deploys the web app to Vercel.
 
-Connect the repository to Vercel for web previews and production deploys. Set project root to `frontend`, build command to `npm run build`, output directory to `dist`, and production branch to the selected GitHub default branch. Protect that branch and require the `Backend checks and tests`, `Frontend checks and production build`, and `Build API container` checks before merge. The local repository uses `main`; align Vercel, AWS role trust, deployment settings and branch protection with the selected remote default branch.
+Railway builds and runs the API from `main` through its GitHub integration. The
+**Release API** workflow then migrates with the migration role, waits until the
+new build is serving and requires readiness, first for staging and then, after
+approval, for production. A `v*` tag publishes the tested API image to GitHub
+Container Registry.
 
-### AWS demo setup (one time)
+## Operations
 
-The AWS workflow deploys to an EC2 demo host; it does not provision AWS resources. Create an ECR repository and an EC2 instance registered as a Systems Manager managed node. Attach an instance role that permits ECR image pulls and SSM management. Install Docker and AWS CLI, create `/etc/ledgerpilot/api.env` with the API configuration, set root ownership and mode `600`, and install `deploy/aws/deploy-api.sh` as `/opt/ledgerpilot/deploy-api.sh` with executable permissions. Follow [deployment storage and nginx setup](docs/deployment-audit-fixes.md) for the persistent evidence directory and named upstream. Configure a TLS reverse proxy and DNS for the API hostname, keep ports 8000 and 8001 private, and allow HTTPS from the public internet. Set `FRONTEND_ORIGINS` to the Vercel production origin.
+- [Deploy and roll back](docs/runbooks/deploy-and-rollback.md)
+- [Environments](docs/runbooks/environments.md)
+- [Monitoring and alerting](docs/runbooks/monitoring-and-alerting.md)
+- [Background job worker](docs/runbooks/jobs-worker.md) (`docker-compose.worker.yml`)
+- [Backup and restore](docs/runbooks/backup-and-restore.md)
+- [Move to restricted database roles](docs/runbooks/move-to-restricted-database-roles.md)
+- [Architecture overview](docs/architecture/overview.md) and [API guide](docs/api/README.md)
 
-Configure GitHub Actions OIDC and an IAM role whose trust policy is limited to this repository and the protected `demo` GitHub environment. Restrict its permissions to pushing to the target ECR repository and sending `AWS-RunShellScript` to the one EC2 instance. Add these environment variables to the GitHub `demo` environment:
-
-- `AWS_ROLE_ARN`: deployment role ARN.
-- `AWS_REGION`: region containing ECR and EC2.
-- `AWS_ACCOUNT_ID`: AWS account number.
-- `ECR_REPOSITORY`: ECR repository name.
-- `EC2_INSTANCE_ID`: demo instance ID.
-
-After setup, set the repository-level variable `ENABLE_DEMO_DEPLOY=true`. Deployment is restricted to the repository default branch and active runs are not automatically cancelled. CI saves the built API image with one-day artifact retention; deployment and release load this exact image rather than rebuild it. Re-run the full workflow if approval outlasts artifact retention. Monitor Actions storage/minute quotas.
-
-After setup, each successful push to the configured deployment branch publishes an immutable commit-SHA image to ECR and asks SSM to deploy it. The instance checks API health and restores the previous image if the new deployment fails. A version tag such as `v0.1.0` also publishes an API image to GitHub Container Registry.
-
-The EC2 path is a quota-limited demo, not the production AWS topology in the SRS. Production still requires the planned load balancing, managed database, private networking, backups, monitoring, and operations budget. Verify AWS eligibility and quotas before provisioning; free-tier terms can change. Do not use the demo for real customer books, money movement, or tax filing.
+The older AWS EC2 demo assets remain in `deploy/aws/` but no workflow deploys them.
 
 ## Accounting and security invariants
 
@@ -112,7 +114,7 @@ All financial reports (**Profit & Loss**, **Monthly / Yearly summaries**, **Bala
 ## AI accounting assistant, enterprise automation & email configuration
 
 - **AI Accounting Assistant (`/ai-assistant`, `backend/src/ledgerpilot/ai/`):** Implements W0 Foundation and AI-01 through AI-10 with strictly read-only RLS-scoped tools, content-hash-bound human approvals, redacted evidence exports, monthly AI budget/pause controls, entry impact previews, bank matching, client document requests, saved accounting rules, multilingual English/Urdu voice entry (`Permissions-Policy: microphone=(self)` + deterministic SHA-256 `recording_id` reply caching), contract verification, 13-week cash-flow scenarios, and month-end readiness checks. See [AI Features Plan & Tracker](docs/AI_Features_Implementation_Plan.md) and [ADR-022](docs/architecture/ADR-022-trustworthy-ai-langgraph-audit-and-ux-hardening.md).
-- **Manage & Advanced Operations (`frontend/src/features/p3-automation.tsx`, `backend/src/ledgerpilot/workspace/p3_automation.py`):** Separated WhatsApp Cloud API and Slack connectors, 32-char TOTP supplier portal connectors, step-up approved supplier payments, usage limits, zero-downtime data migrations, background bulk imports, regional disaster-recovery drills, FIFO/weighted-average warehouse inventory, and multi-entity group consolidation, scoped cleanly via `frontend/src/features/automation-routes.ts`. Full summary: [P3, P4, AI & Audit Implementation Record](docs/P3_P4_AI_and_Audit_Implementation_Record.md).
+- **Manage & Advanced Operations (`frontend/src/features/p3-automation.tsx`, `backend/src/ledgerpilot/workspace/p3_automation.py`):** WhatsApp and Slack connectors, supplier portal sync (entered by a person or fetched from the portal), and supplier payments that are exported for the bank after a verified beneficiary, an authenticator code and a second approver; LedgerPilot does not send money itself. Operations not yet verified for hosted use, including supplier payment approval, portal sync, online data migrations, disaster-recovery drills and bulk ingestion, are blocked on hosted deployments unless named in `UNVERIFIED_OPERATIONS` (see `UnverifiedOperation` in `backend/src/ledgerpilot/config.py`). Full summary: [P3, P4, AI & Audit Implementation Record](docs/P3_P4_AI_and_Audit_Implementation_Record.md).
 - **Hosted outbound email delivery (`backend/src/ledgerpilot/identity/mail.py`):** Client document requests and email reminders only mark sends as `sent` after provider confirmation (`502` on failure). On cloud hosts that block outbound TCP port `587` (such as Railway), configure an HTTPS email API key (`BREVO_API_KEY` + `BREVO_FROM`, `RESEND_API_KEY` + verified `RESEND_FROM`, or `SENDGRID_API_KEY` + `SENDGRID_FROM`).
 
 ## Local identity mailbox
