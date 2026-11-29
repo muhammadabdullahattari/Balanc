@@ -1,10 +1,12 @@
 """Checklist regression gates: transport, routes, tenant isolation, rates and audit."""
 
 import os
+import secrets
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from test_phase2_integration import (
@@ -36,6 +38,9 @@ def hosted() -> Settings:
         database_url="postgresql+psycopg://ledgerpilot_app:synthetic@localhost/ledgerpilot?sslmode=verify-full",
         session_signing_key="synthetic-checklist-key-at-least-32-bytes",
         frontend_origins="https://web.ledgerpilot.test",
+        mfa_encryption_key=Fernet.generate_key().decode(),
+        evidence_encryption_key=Fernet.generate_key().decode(),
+        export_signing_private_key=secrets.token_hex(32),
     )
 
 

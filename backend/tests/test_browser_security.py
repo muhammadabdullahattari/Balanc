@@ -3,10 +3,12 @@
 import io
 import logging
 import os
+import secrets
 from datetime import timedelta
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_phase2_integration import client, database_settings, new_identity  # noqa: F401
@@ -33,6 +35,9 @@ async def test_hosted_http_rejected_before_body_even_with_forged_forwarding() ->
         database_url="postgresql+psycopg://ledgerpilot_app:synthetic@localhost/ledgerpilot?sslmode=verify-full",
         session_signing_key="synthetic-security-test-key-at-least-32-bytes",
         frontend_origins="https://web.ledgerpilot.test",
+        mfa_encryption_key=Fernet.generate_key().decode(),
+        evidence_encryption_key=Fernet.generate_key().decode(),
+        export_signing_private_key=secrets.token_hex(32),
     )
     app = create_app(settings)
     consumed = False
