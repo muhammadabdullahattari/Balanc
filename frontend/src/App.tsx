@@ -751,7 +751,7 @@ function Workspace() {
                 <button
                   type="button"
                   className="command-palette-trigger"
-                  aria-label="Open command palette (Ctrl+K)"
+                  aria-label="Jump to… Ctrl+K"
                   onClick={() => {
                     setPaletteOpen(true);
                     setPaletteQuery("");

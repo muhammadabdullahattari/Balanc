@@ -71,7 +71,7 @@ export function Landing() {
   return (
     <div className="landing">
       <header className="landing-bar">
-        <Link to="/" className="landing-brand" aria-label="LedgerPilot home">
+        <Link to="/" className="landing-brand">
           <span className="landing-mark" aria-hidden="true">
             L
           </span>
