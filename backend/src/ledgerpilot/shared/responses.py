@@ -125,3 +125,9 @@ class ErrorEnvelope(Schema):
 
 class ReadinessResponse(Schema):
     status: str
+
+
+class LivenessResponse(Schema):
+    status: str
+    # Short commit of the running build, so a release can confirm what is live.
+    version: str

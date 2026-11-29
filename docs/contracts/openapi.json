@@ -10496,6 +10496,25 @@
         "title": "LinkCreate",
         "type": "object"
       },
+      "LivenessResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "version"
+        ],
+        "title": "LivenessResponse",
+        "type": "object"
+      },
       "LoanCreate": {
         "additionalProperties": false,
         "properties": {
@@ -94345,7 +94364,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReadinessResponse"
+                  "$ref": "#/components/schemas/LivenessResponse"
                 }
               }
             },

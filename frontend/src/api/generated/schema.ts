@@ -10641,6 +10641,13 @@ export interface components {
              */
             resource_kind: "trade_document" | "bank_transaction" | "journal";
         };
+        /** LivenessResponse */
+        LivenessResponse: {
+            /** Status */
+            status: string;
+            /** Version */
+            version: string;
+        };
         /** LoanCreate */
         LoanCreate: {
             /**
@@ -73268,7 +73275,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReadinessResponse"];
+                    "application/json": components["schemas"]["LivenessResponse"];
                 };
             };
             /** @description Bad Request */

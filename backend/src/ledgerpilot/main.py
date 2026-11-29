@@ -30,7 +30,7 @@ from ledgerpilot.provider_integrations import router as provider_router
 from ledgerpilot.reports.router import router as reports_router
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.middleware import FoundationMiddleware
-from ledgerpilot.shared.responses import ErrorEnvelope, ReadinessResponse
+from ledgerpilot.shared.responses import ErrorEnvelope, LivenessResponse, ReadinessResponse
 from ledgerpilot.shared.security_headers import SecurityHeadersMiddleware, security_headers
 from ledgerpilot.shared.telemetry import emit
 from ledgerpilot.swagger import local_swagger
@@ -393,9 +393,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers=security_headers(configured, request.url.scheme, request.url.path),
         )
 
-    @application.get("/health/live", tags=["health"], response_model=ReadinessResponse)
+    running_version = (
+        os.environ.get("RAILWAY_GIT_COMMIT_SHA") or os.environ.get("GIT_COMMIT_SHA") or "unknown"
+    )[:12]
+
+    @application.get("/health/live", tags=["health"], response_model=LivenessResponse)
     def live() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "version": running_version}
 
     @application.get("/settings/billing", response_class=HTMLResponse, include_in_schema=False)
     @application.get("/billing/return", response_class=HTMLResponse, include_in_schema=False)
