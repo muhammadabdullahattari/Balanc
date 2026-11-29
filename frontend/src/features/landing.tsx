@@ -55,9 +55,9 @@ const FEATURES = [
 ];
 
 async function loadPlans(signal: AbortSignal): Promise<PublicPlan[]> {
-  const reply = (await result(api.GET("/api/v1/public/plans", { signal }))) as {
-    plans: PublicPlan[];
-  };
+  const reply = (await result(
+    api.GET("/api/v1/public/plans", { signal }),
+  )) as unknown as { plans: PublicPlan[] };
   return reply.plans;
 }
 
