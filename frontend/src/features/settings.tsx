@@ -16,6 +16,7 @@ import { formatTimezoneWithOffset } from "../components/timezone-select";
 import {
   Badge,
   Button,
+  ConfirmDialog,
   ErrorNotice,
   Field,
   PageHeading,
@@ -121,6 +122,7 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
   });
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const logoutAll = useMutation({
     mutationFn: () => result(api.POST("/api/v1/auth/logout-all")),
     onSuccess: () => {
@@ -325,17 +327,20 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
             <Button
               variant="danger"
               busy={logoutAll.isPending}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    "Sign out of all sessions, including this one?",
-                  )
-                )
-                  logoutAll.mutate();
-              }}
+              onClick={() => setConfirmSignOut(true)}
             >
               Sign out everywhere
             </Button>
+            <ConfirmDialog
+              open={confirmSignOut}
+              title="Sign out everywhere?"
+              description="Every session ends, including this one, and you will need to sign in again."
+              confirmLabel="Sign out everywhere"
+              variant="danger"
+              busy={logoutAll.isPending}
+              onConfirm={() => logoutAll.mutate()}
+              onCancel={() => setConfirmSignOut(false)}
+            />
           </>
         )}
         {section === "privacy" && (

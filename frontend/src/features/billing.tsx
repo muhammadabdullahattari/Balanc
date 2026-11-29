@@ -15,7 +15,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, keys, queryClient, result } from "../api/runtime";
-import { Badge, Button, ErrorNotice, Modal } from "../components/ui";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  ErrorNotice,
+  Modal,
+} from "../components/ui";
 import { useAccess, useBusiness } from "./context";
 
 type PlanKey = "starter" | "growth" | "enterprise";
@@ -192,6 +198,12 @@ export function BillingSettings() {
     },
   });
 
+  const [pendingPlan, setPendingPlan] = useState<{
+    id: PlanKey;
+    name: string;
+    price: string;
+    upgrade: boolean;
+  } | null>(null);
   const changePlan = useMutation({
     mutationFn: (plan: PlanKey) =>
       result(
@@ -200,6 +212,7 @@ export function BillingSettings() {
         }),
       ),
     onSuccess: (_data, plan) => {
+      setPendingPlan(null);
       refreshAllBilling();
       setReturnNotice({
         kind: "success",
@@ -265,6 +278,23 @@ export function BillingSettings() {
 
   return (
     <div className="billing-hub">
+      <ConfirmDialog
+        open={pendingPlan !== null}
+        title={
+          pendingPlan
+            ? `${pendingPlan.upgrade ? "Upgrade" : "Switch"} to ${pendingPlan.name}?`
+            : ""
+        }
+        description={
+          pendingPlan
+            ? `${pendingPlan.price} per year. Stripe charges or credits the difference for the rest of this year and emails the updated invoice.`
+            : ""
+        }
+        confirmLabel={pendingPlan?.upgrade ? "Upgrade" : "Switch plan"}
+        busy={changePlan.isPending}
+        onConfirm={() => pendingPlan && changePlan.mutate(pendingPlan.id)}
+        onCancel={() => setPendingPlan(null)}
+      />
       <header className="billing-header">
         <div>
           <h2>Billing &amp; Yearly Subscription</h2>
@@ -513,15 +543,14 @@ export function BillingSettings() {
                           variant={isUpgrade ? "primary" : "secondary"}
                           busy={isSwitchingThis}
                           disabled={changePlan.isPending}
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                `${isUpgrade ? "Upgrade" : "Switch"} to ${plan.name} (${plan.price_display}/year)? Stripe will prorate the difference and email your updated invoice.`,
-                              )
-                            ) {
-                              changePlan.mutate(plan.id);
-                            }
-                          }}
+                          onClick={() =>
+                            setPendingPlan({
+                              id: plan.id,
+                              name: plan.name,
+                              price: plan.price_display,
+                              upgrade: isUpgrade,
+                            })
+                          }
                         >
                           {isUpgrade
                             ? `Upgrade to ${plan.name}`
