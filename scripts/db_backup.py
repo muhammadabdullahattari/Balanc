@@ -63,9 +63,25 @@ def parts(url: str) -> dict[str, str]:
 
 
 def run(
-    tool: list[str], env: dict[str, str], docker: str | None, **kw: object
+    tool: list[str],
+    env: dict[str, str],
+    docker: str | None,
+    image: str | None = None,
+    **kw: object,
 ) -> bytes:
-    if docker:
+    if image:
+        # A client image for a remote server; credentials again travel as environment.
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "-i",
+            *[f"-e{k}" for k in env],
+            image,
+            *tool,
+        ]
+        environ = {**os.environ, **env}
+    elif docker:
         # Inside the container the server is local; pass credentials as environment.
         # "-e NAME" makes docker read the value from this process's environment,
         # so the password never appears in a command line.
@@ -120,7 +136,9 @@ def backup(args: argparse.Namespace) -> None:
     env = parts(url)
     dump = target / "database.dump"
     before = facts(url)
-    dump.write_bytes(run(["pg_dump", "-Fc", env["PGDATABASE"]], env, args.docker))
+    dump.write_bytes(
+        run(["pg_dump", "-Fc", env["PGDATABASE"]], env, args.docker, args.image)
+    )
     evidence = Path(args.evidence) if args.evidence else None
     if evidence and evidence.exists():
         shutil.make_archive(str(target / "evidence"), "gztar", evidence)
@@ -164,6 +182,7 @@ def verify(args: argparse.Namespace) -> None:
             ["pg_restore", "--exit-on-error", "-d", scratch],
             env,
             args.docker,
+            args.image,
             input=(source / "database.dump").read_bytes(),
         )
         restored_url = admin_url.rsplit("/", 1)[0] + "/" + scratch
@@ -207,10 +226,16 @@ def main() -> None:
     make.add_argument("--out", required=True)
     make.add_argument("--evidence", help="EVIDENCE_STORAGE_ROOT to include")
     make.add_argument("--docker", help="run pg_dump inside this container")
+    make.add_argument(
+        "--image", help="run pg_dump from this client image (remote server)"
+    )
     make.set_defaults(handler=backup)
     check = commands.add_parser("verify")
     check.add_argument("--backup", required=True)
     check.add_argument("--docker", help="run pg_restore inside this container")
+    check.add_argument(
+        "--image", help="run pg_restore from this client image (remote server)"
+    )
     check.add_argument("--keep", action="store_true", help="keep the scratch database")
     check.set_defaults(handler=verify)
     args = parser.parse_args()
