@@ -310,6 +310,7 @@ def polish_with_groq(
                 ),
                 user_prompt=json.dumps({"batch_index": idx, "findings": chunk}, sort_keys=True),
                 fallback_payload=chunk_fallback,
+                text_fields=frozenset({"chunk_summary"}),
             )
             total_prompt_tokens += chunk_res.prompt_tokens
             total_completion_tokens += chunk_res.completion_tokens
@@ -352,6 +353,15 @@ def polish_with_groq(
             "next_steps": baseline["next_steps"],
             "markdown": baseline["markdown"],
         },
+        text_fields=frozenset(
+            {
+                "executive_summary",
+                "severity_breakdown",
+                "findings_narrative",
+                "next_steps",
+                "markdown",
+            }
+        ),
     )
     total_prompt_tokens += gen_res.prompt_tokens
     total_completion_tokens += gen_res.completion_tokens

@@ -53,6 +53,49 @@ def sanitize_untrusted_text(raw: str | None, *, max_length: int = 1000) -> tuple
     return cleaned.strip(), sanitized
 
 
+_REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[EMAIL]"),
+    # IBANs and other long account identifiers (letters and digits, no decimal point).
+    (re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\b"), "[IBAN]"),
+    # Card-like numbers: 13 to 19 digits, optionally grouped.
+    (re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), "[CARD_OR_ACCOUNT]"),
+    # Phone numbers: a + or ( prefix, or 10+ digits in groups.
+    (re.compile(r"(?<![\w.])\+?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,5}(?![\w.])"), "[PHONE]"),
+)
+
+
+def redact_personal_data(text: str) -> str:
+    """Replace emails, phone, card and bank account numbers before text leaves for a model.
+
+    Amounts with decimals, dates and short codes are kept, so the numbers a narrative
+    needs survive.
+    """
+    for pattern, label in _REDACTIONS:
+
+        def replace(match: re.Match[str], label: str = label) -> str:
+            found = match.group(0)
+            # Short digit groups (amounts, years) are not phone numbers.
+            if label == "[PHONE]" and sum(ch.isdigit() for ch in found) < 10:
+                return found
+            return label
+
+        text = pattern.sub(replace, text)
+    return text
+
+
+def _text_only(parsed: dict[str, Any], text_fields: frozenset[str]) -> dict[str, Any]:
+    """Keep only the requested wording fields, as text or a short list of text."""
+    kept: dict[str, Any] = {}
+    for key, value in parsed.items():
+        if key not in text_fields:
+            continue
+        if isinstance(value, str):
+            kept[key] = value[:4000]
+        elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+            kept[key] = [item[:1000] for item in value[:50]]
+    return kept
+
+
 class AIModelError(Exception):
     """Typed model adapter error that never leaks secrets or provider internals."""
 
@@ -226,7 +269,12 @@ class GroqModelAdapter:
         system_prompt: str,
         user_prompt: str,
         fallback_payload: dict[str, Any],
+        text_fields: frozenset[str] = frozenset(),
     ) -> ModelGenerationResult:
+        """Ask the model for JSON. Only ``text_fields`` it returns as strings are kept;
+        every other field keeps its computed value, so the model can never change one."""
+        system_prompt = redact_personal_data(system_prompt)
+        user_prompt = redact_personal_data(user_prompt)
         api_key = self._resolve_api_key()
         if not api_key or (self.settings.app_env == "test" and not self._force_live_in_test):
             return self._fallback.generate_structured(
@@ -281,8 +329,8 @@ class GroqModelAdapter:
                 raw_content = str(message.get("content") or "{}")
                 parsed = json.loads(raw_content)
                 if not isinstance(parsed, dict):
-                    parsed = dict(fallback_payload)
-                merged = {**fallback_payload, **parsed}
+                    parsed = {}
+                merged = {**fallback_payload, **_text_only(parsed, text_fields)}
                 usage = payload.get("usage") or {}
                 p_tok = int(usage.get("prompt_tokens") or max(10, len(user_prompt.split())))
                 c_tok = int(usage.get("completion_tokens") or max(10, len(raw_content.split())))
