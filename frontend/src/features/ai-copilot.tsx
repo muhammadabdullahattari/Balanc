@@ -263,15 +263,15 @@ export function AICopilotHub({
   // Entry preview state
   const [impactDate, setImpactDate] = useState(todayIso);
   const [impactMemo, setImpactMemo] = useState("");
-  const [debitAccountCode, setDebitAccountCode] = useState("6100");
-  const [debitAccountName, setDebitAccountName] = useState("Operating Expense");
+  const [debitAccountCode, setDebitAccountCode] = useState("");
+  const [debitAccountName, setDebitAccountName] = useState("");
   const [debitKind, setDebitKind] = useState<"expense" | "asset">("expense");
-  const [creditAccountCode, setCreditAccountCode] = useState("2100");
-  const [creditAccountName, setCreditAccountName] = useState("Accrued Payable");
+  const [creditAccountCode, setCreditAccountCode] = useState("");
+  const [creditAccountName, setCreditAccountName] = useState("");
   const [creditKind, setCreditKind] = useState<"liability" | "asset">(
     "liability",
   );
-  const [impactAmount, setImpactAmount] = useState("1250.00");
+  const [impactAmount, setImpactAmount] = useState("");
   const [impactResult, setImpactResult] = useState<Record<
     string,
     unknown
@@ -407,16 +407,16 @@ export function AICopilotHub({
   const defaultFeatureCode = ("AI" + "-01") as BackendFeatureCode;
   const [datasetFeatureId, setDatasetFeatureId] =
     useState<BackendFeatureCode>(defaultFeatureCode);
-  const [datasetPrecision, setDatasetPrecision] = useState("0.96");
-  const [datasetRecall, setDatasetRecall] = useState("0.94");
-  const [datasetCitationRate, setDatasetCitationRate] = useState("0.99");
+  const [datasetPrecision, setDatasetPrecision] = useState("");
+  const [datasetRecall, setDatasetRecall] = useState("");
+  const [datasetCitationRate, setDatasetCitationRate] = useState("");
 
   // Contracts & cash scenarios state
   const [contractRef, setContractRef] = useState("");
   const [contractVendor, setContractVendor] = useState("");
   const [contractClause, setContractClause] = useState("");
-  const [contractedAmt, setContractedAmt] = useState("2000.00");
-  const [invoicedAmt, setInvoicedAmt] = useState("2450.00");
+  const [contractedAmt, setContractedAmt] = useState("");
+  const [invoicedAmt, setInvoicedAmt] = useState("");
   const [paidAmt, setPaidAmt] = useState("0.00");
 
   const [scenarioName, setScenarioName] = useState("");

@@ -2665,10 +2665,10 @@ export function PayoutReconciliationHub() {
     | "square_payouts"
   >("stripe_financial_connections");
   const [payoutRef, setPayoutRef] = useState("");
-  const [grossSales, setGrossSales] = useState("2000.00");
-  const [processingFee, setProcessingFee] = useState("62.50");
-  const [refundAmount, setRefundAmount] = useState("75.00");
-  const [taxWithheld, setTaxWithheld] = useState("20.00");
+  const [grossSales, setGrossSales] = useState("");
+  const [processingFee, setProcessingFee] = useState("");
+  const [refundAmount, setRefundAmount] = useState("");
+  const [taxWithheld, setTaxWithheld] = useState("");
   const [payoutNotice, setPayoutNotice] = useState("");
   const [feedAccount, setFeedAccount] = useState("");
 
@@ -2767,9 +2767,9 @@ export function PayoutReconciliationHub() {
               provider,
               currency: b.currency || "USD",
               gross_sales_amount: grossSales,
-              processing_fee_amount: processingFee,
-              refund_dispute_amount: refundAmount,
-              tax_withheld_amount: taxWithheld,
+              processing_fee_amount: processingFee || "0.00",
+              refund_dispute_amount: refundAmount || "0.00",
+              tax_withheld_amount: taxWithheld || "0.00",
               idempotency_key: "",
             },
           },
@@ -3710,13 +3710,13 @@ export function AccountingExpansionHub() {
   >("contract_revenue_schedule");
   const [reference, setReference] = useState("");
   const [counterparty, setCounterparty] = useState("");
-  const [totalAmount, setTotalAmount] = useState("12000.00");
+  const [totalAmount, setTotalAmount] = useState("");
   const [months, setMonths] = useState(12);
   const [installmentNum, setInstallmentNum] = useState(1);
-  const [employerTax, setEmployerTax] = useState("850.00");
-  const [employeeWithholding, setEmployeeWithholding] = useState("1400.00");
-  const [benefitsDeduction, setBenefitsDeduction] = useState("400.00");
-  const [settledAmount, setSettledAmount] = useState("11700.00");
+  const [employerTax, setEmployerTax] = useState("");
+  const [employeeWithholding, setEmployeeWithholding] = useState("");
+  const [benefitsDeduction, setBenefitsDeduction] = useState("");
+  const [settledAmount, setSettledAmount] = useState("");
   const [resolutionPolicy, setResolutionPolicy] = useState<
     "early_payment_discount" | "bank_fee_writeoff" | "disputed_credit_memo"
   >("early_payment_discount");
@@ -3762,15 +3762,15 @@ export function AccountingExpansionHub() {
             params: { path },
             body: {
               workflow_kind: workflowKind,
-              reference: reference || "SCHED-01",
-              counterparty_name: counterparty || "Customer / Payroll",
+              reference: reference.trim(),
+              counterparty_name: counterparty.trim(),
               currency: b.currency || "USD",
               total_amount: totalAmount,
               months,
               installment_number: installmentNum,
-              employer_tax_amount: employerTax,
-              employee_withholding_amount: employeeWithholding,
-              benefits_deduction_amount: benefitsDeduction,
+              employer_tax_amount: employerTax || "0.00",
+              employee_withholding_amount: employeeWithholding || "0.00",
+              benefits_deduction_amount: benefitsDeduction || "0.00",
               settled_amount:
                 workflowKind === "short_pay_resolution" ? settledAmount : null,
               resolution_policy: resolutionPolicy,
@@ -4189,9 +4189,9 @@ export function P4EnterpriseOperationsHub() {
   const [hardQuotaEnforcement, setHardQuotaEnforcement] = useState(true);
   const [alertThresholdPercent, setAlertThresholdPercent] = useState("80");
   const [runbookOwner, setRunbookOwner] = useState("");
-  const [pagesCount, setPagesCount] = useState("1200");
-  const [aiCostUsd, setAiCostUsd] = useState("14.40");
-  const [storageMb, setStorageMb] = useState("240.00");
+  const [pagesCount, setPagesCount] = useState("");
+  const [aiCostUsd, setAiCostUsd] = useState("");
+  const [storageMb, setStorageMb] = useState("");
   const [simulateNoisyNeighbor, setSimulateNoisyNeighbor] = useState(false);
   const [opsNotice, setOpsNotice] = useState("");
 
@@ -4276,7 +4276,7 @@ export function P4EnterpriseOperationsHub() {
           {
             params: { path },
             body: {
-              pages_count: Math.max(1, Number(pagesCount) || 1200),
+              pages_count: Number(pagesCount) || 0,
               ai_cost_usd: aiCostUsd || "0.00",
               storage_mb: storageMb || "0.00",
               simulate_noisy_neighbor: simulateNoisyNeighbor,
@@ -4893,7 +4893,7 @@ export function P4BulkIngestionHub() {
     | "supplier_portal_bulk"
     | "multi_entity_box_import"
   >("archive_backfill_zip");
-  const [totalPages, setTotalPages] = useState("2500");
+  const [totalPages, setTotalPages] = useState("");
   const [tenantConcurrencySlots, setTenantConcurrencySlots] = useState("8");
   const [bulkNotice, setBulkNotice] = useState("");
 
@@ -4944,7 +4944,7 @@ export function P4BulkIngestionHub() {
             batch_reference: batchReference || "ARCHIVE-IMPORT",
             worker_lane: workerLane,
             source_channel: sourceChannel,
-            total_pages: Math.max(1, Number(totalPages) || 2500),
+            total_pages: Number(totalPages) || 0,
             tenant_concurrency_slots: Math.min(
               64,
               Math.max(1, Number(tenantConcurrencySlots) || 8),
