@@ -15,6 +15,7 @@ from pydantic import Field
 from sqlalchemy import text
 
 from ledgerpilot.ai.adapter import (
+    DeterministicModelAdapter,
     GroqModelAdapter,
     ModelGenerationResult,
     generate_livekit_room_token,
@@ -82,10 +83,28 @@ def _get_or_default_ai_controls(db: DB, business_id: UUID) -> dict[str, Any]:
         db.execute(
             text(
                 """
-                SELECT COALESCE(SUM(total_tokens), 0) AS used_tokens,
-                       COALESCE(SUM(estimated_cost_usd), 0) AS used_cost_usd
-                FROM app.ai_runs
-                WHERE business_id = :bid
+                WITH month AS (SELECT date_trunc('month', now()) AS start),
+                runs AS (
+                  SELECT COALESCE(SUM(total_tokens), 0) AS tokens,
+                         COALESCE(SUM(estimated_cost_usd), 0) AS cost
+                  FROM app.ai_runs, month
+                  WHERE business_id = :bid AND created_at >= month.start
+                ),
+                audits AS (
+                  SELECT COALESCE(SUM(CASE WHEN jsonb_typeof(metadata_json->'total_tokens')
+                                           = 'number'
+                                      THEN (metadata_json->>'total_tokens')::bigint END), 0)
+                           AS tokens,
+                         COALESCE(SUM(CASE WHEN metadata_json->>'estimated_cost_usd'
+                                           ~ '^[0-9]+(\\.[0-9]+)?$'
+                                      THEN (metadata_json->>'estimated_cost_usd')::numeric END), 0)
+                           AS cost
+                  FROM app.financial_audit_runs, month
+                  WHERE business_id = :bid AND created_at >= month.start
+                )
+                SELECT runs.tokens + audits.tokens AS used_tokens,
+                       runs.cost + audits.cost AS used_cost_usd
+                FROM runs, audits
                 """
             ),
             {"bid": business_id},
@@ -132,6 +151,19 @@ def _enforce_ai_tenant_controls(db: DB, business_id: UUID) -> None:
             "Workspace monthly AI token or cost budget reached; manual workflows remain active.",
             429,
         )
+
+
+def _checked_text(candidate: object, source: dict[str, Any], fallback: object) -> str:
+    """Use the model's wording only if every number in it comes from the computed data."""
+    from ledgerpilot.audit.polisher import collect_allowed_numbers, verify_no_invented_numbers
+
+    text_value = str(candidate or "").strip()
+    if not text_value:
+        return str(fallback)
+    allowed = collect_allowed_numbers(
+        findings=[source], severity_summary={}, loaded_data_summary={}, period={}
+    )
+    return str(fallback) if verify_no_invented_numbers(text_value, allowed) else text_value
 
 
 def _guarded_adapter(db: DB, business_id: UUID, settings: Settings) -> GroqModelAdapter:
@@ -844,11 +876,14 @@ def run_ai_financial_impact_preview(
         ),
         user_prompt=f"Memo: {clean_memo}\nDeterministic impact: {json.dumps(fallback_payload)}",
         fallback_payload=fallback_payload,
+        text_fields=frozenset({"narrative"}),
     )
     # Deterministic arithmetic always takes precedence over any LLM fields
     final_output = {
         **fallback_payload,
-        "narrative": str(model_res.structured.get("narrative") or fallback_payload["narrative"]),
+        "narrative": _checked_text(
+            model_res.structured.get("narrative"), fallback_payload, fallback_payload["narrative"]
+        ),
     }
     citations = [
         {
@@ -991,8 +1026,9 @@ def create_ai_accounting_memory(
         "version": next_version,
         "status": "pending_review",
     }
-    adapter = _guarded_adapter(db, business_id, settings)
-    model_res = adapter.generate_structured(
+    _enforce_ai_tenant_controls(db, business_id)
+    # The reply was never used, so no tenant data is sent for it.
+    model_res = DeterministicModelAdapter().generate_structured(
         feature_id="AI-04",
         system_prompt="Validate accounting memory candidate without auto-approving policy.",
         user_prompt=json.dumps(out_payload),
@@ -1226,8 +1262,11 @@ def run_ai_reconciliation_detective(
         ),
         user_prompt=json.dumps(fallback_payload),
         fallback_payload=fallback_payload,
+        text_fields=frozenset({"explanation"}),
     )
-    explanation = str(model_res.structured.get("explanation") or fallback_explanation)
+    explanation = _checked_text(
+        model_res.structured.get("explanation"), fallback_payload, fallback_explanation
+    )
     final_output = {**fallback_payload, "explanation": explanation}
 
     run_meta = _persist_ai_run(
@@ -1433,8 +1472,9 @@ def create_ai_client_clarification(
     open_docs = tool_get_open_trade_documents(
         db, OpenDocumentsToolInput(business_id=business_id, limit=10)
     )
-    adapter = _guarded_adapter(db, business_id, settings)
-    model_res = adapter.generate_structured(
+    _enforce_ai_tenant_controls(db, business_id)
+    # The reply was never used, so no tenant data is sent for it.
+    model_res = DeterministicModelAdapter().generate_structured(
         feature_id="AI-03",
         system_prompt="Generate concise client accounting clarification questions in JSON.",
         user_prompt=json.dumps(fallback_payload),
@@ -1697,13 +1737,15 @@ def run_ai_continuous_close_assistant(
         system_prompt=("Draft a cited close readiness summary in JSON. Never claim AI sign-off."),
         user_prompt=json.dumps(fallback_payload),
         fallback_payload=fallback_payload,
+        text_fields=frozenset({"workpaper_narrative"}),
     )
     final_output = {
         **fallback_payload,
         "ai_can_sign_off": False,
-        "workpaper_narrative": str(
-            model_res.structured.get("workpaper_narrative")
-            or fallback_payload["workpaper_narrative"]
+        "workpaper_narrative": _checked_text(
+            model_res.structured.get("workpaper_narrative"),
+            fallback_payload,
+            fallback_payload["workpaper_narrative"],
         ),
     }
     citations = [
@@ -1919,7 +1961,8 @@ def create_ai_voice_accounting_session(
         "status": status,
         "livekit": lk_info,
     }
-    model_res = adapter.generate_structured(
+    # The reply was never used, so no tenant data is sent for it.
+    model_res = DeterministicModelAdapter().generate_structured(
         feature_id="AI-06",
         system_prompt="Extract voice accounting intent and highlight uncertain entities in JSON.",
         user_prompt=stt_res.transcript,
@@ -2208,8 +2251,9 @@ def run_ai_contract_verification(
         "proposed_action": proposed_action,
         "status": status,
     }
-    adapter = _guarded_adapter(db, business_id, settings)
-    model_res = adapter.generate_structured(
+    _enforce_ai_tenant_controls(db, business_id)
+    # The reply was never used, so no tenant data is sent for it.
+    model_res = DeterministicModelAdapter().generate_structured(
         feature_id="AI-07",
         system_prompt="Verify contract clauses against deterministic invoice figures in JSON.",
         user_prompt=json.dumps(fallback_payload),
@@ -2375,8 +2419,9 @@ def run_ai_cash_flow_scenario(
         "plain_language_suggestions": plain_suggestions,
         "weekly_series": weekly_series,
     }
-    adapter = _guarded_adapter(db, business_id, settings)
-    model_res = adapter.generate_structured(
+    _enforce_ai_tenant_controls(db, business_id)
+    # The reply was never used, so no tenant data is sent for it.
+    model_res = DeterministicModelAdapter().generate_structured(
         feature_id="AI-08",
         system_prompt=("Explain deterministic cash-flow scenario in JSON without altering totals."),
         user_prompt=json.dumps(fallback_payload),
@@ -2544,8 +2589,9 @@ def run_ai_portfolio_work_planner(
         ),
     }
 
-    adapter = _guarded_adapter(db, business_id, settings)
-    model_res = adapter.generate_structured(
+    _enforce_ai_tenant_controls(db, business_id)
+    # The reply was never used, so no tenant data is sent for it.
+    model_res = DeterministicModelAdapter().generate_structured(
         feature_id="AI-09",
         system_prompt=(
             "Summarize deterministic portfolio work queue in JSON. Never sum currencies."
