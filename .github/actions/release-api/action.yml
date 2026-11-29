@@ -1,0 +1,90 @@
+name: Release API
+description: Migrate with the migration role, wait for this commit to serve, require readiness.
+
+inputs:
+  api-url:
+    description: Public base URL of the API for this environment
+    required: true
+  migration-database-url:
+    description: Database URL that connects as the migration (owner) role
+    required: true
+  app-db-user:
+    description: Runtime database role name
+    required: true
+  migration-db-user:
+    description: Migration database role name
+    required: true
+  wait-seconds:
+    description: How long to wait for the new build to serve traffic
+    required: false
+    default: "900"
+
+runs:
+  using: composite
+  steps:
+    - name: Require release settings
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        MIGRATION_DATABASE_URL: ${{ inputs.migration-database-url }}
+        APP_DB_USER: ${{ inputs.app-db-user }}
+        MIGRATION_DB_USER: ${{ inputs.migration-db-user }}
+      run: |
+        missing=0
+        for name in API_URL MIGRATION_DATABASE_URL APP_DB_USER MIGRATION_DB_USER; do
+          if [ -z "${!name}" ]; then
+            echo "::error::$name is not configured for this environment"
+            missing=1
+          fi
+        done
+        exit "$missing"
+
+    - name: Apply migrations with the migration role
+      shell: bash
+      working-directory: backend
+      env:
+        MIGRATION_DATABASE_URL: ${{ inputs.migration-database-url }}
+        APP_DB_USER: ${{ inputs.app-db-user }}
+        MIGRATION_DB_USER: ${{ inputs.migration-db-user }}
+      run: |
+        uv sync --locked --no-dev
+        uv run alembic upgrade head
+        uv run alembic current
+
+    - name: Wait for this commit to serve traffic
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        WAIT_SECONDS: ${{ inputs.wait-seconds }}
+      run: |
+        expected="${GITHUB_SHA:0:12}"
+        deadline=$(( $(date +%s) + WAIT_SECONDS ))
+        while :; do
+          live=$(curl --silent --max-time 10 "${API_URL%/}/health/live" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' \
+            2>/dev/null || true)
+          if [ "$live" = "$expected" ]; then
+            echo "Build $expected is serving."
+            break
+          fi
+          if [ "$(date +%s)" -ge "$deadline" ]; then
+            echo "::error::Build $expected was not serving after ${WAIT_SECONDS}s (serving: ${live:-nothing})."
+            exit 1
+          fi
+          sleep 15
+        done
+
+    - name: Require readiness
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+      run: |
+        curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors \
+          "${API_URL%/}/health/ready"
+        echo
+
+    - name: Point to rollback on failure
+      if: failure()
+      shell: bash
+      run: |
+        echo "::error::Release did not complete. Follow docs/runbooks/deploy-and-rollback.md to roll back."

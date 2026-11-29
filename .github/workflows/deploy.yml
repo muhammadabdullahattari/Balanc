@@ -1,114 +1,67 @@
-name: Deployment and Environment Promotion
+name: Release API
+
+# Railway builds and starts the API from each push to main through its GitHub
+# integration. This workflow is the release gate around that build: it applies
+# migrations with the migration role, waits until the build for this commit is the
+# one serving traffic, and requires readiness. It fails loudly, with the rollback
+# runbook, if any step does not complete. See docs/runbooks/deploy-and-rollback.md.
 
 on:
   workflow_dispatch:
     inputs:
       target_env:
-        description: 'Target Deployment Environment'
+        description: Environment to release
         required: true
-        default: 'staging'
+        default: staging
         type: choice
         options:
           - staging
           - production
-      image_digest:
-        description: 'Image digest to deploy (e.g. ghcr.io/muhammadabdullahattari/balanc/api@sha256:... or commit SHA). Leave blank for latest tested SHA.'
-        required: false
-        default: ''
 
 permissions:
   contents: read
-  packages: read
 
 concurrency:
-  group: deploy-${{ inputs.target_env || 'staging' }}
+  group: release-api-${{ inputs.target_env }}
   cancel-in-progress: false
 
 jobs:
   staging:
-    name: Deploy and Verify Staging Environment
-    if: inputs.target_env == 'staging' || github.ref == 'refs/heads/main'
+    name: Release to staging
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment: staging
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Determine image to deploy
-        id: image
-        run: |
-          TARGET_IMAGE="${{ inputs.image_digest }}"
-          if [ -z "$TARGET_IMAGE" ]; then
-            TARGET_IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/api:${GITHUB_SHA}"
-          fi
-          echo "Selected deployment image: $TARGET_IMAGE"
-          echo "deploy_image=$TARGET_IMAGE" >> "$GITHUB_OUTPUT"
-
-      - name: Run Staging Preflight Checks
-        run: |
-          echo "Executing staging preflight validation..."
-          python scripts/staging_preflight.py --target staging --skip-destructive
-
-      - name: Run Database Migrations (Migration Role)
-        env:
-          MIGRATION_DATABASE_URL: ${{ secrets.STAGING_MIGRATION_DATABASE_URL }}
-        run: |
-          if [ -n "$MIGRATION_DATABASE_URL" ]; then
-            echo "Running alembic upgrade head using migration role credentials..."
-            cd backend && uv run alembic upgrade head
-          else
-            echo "STAGING_MIGRATION_DATABASE_URL not configured in environment; skipping remote migration."
-          fi
-
-      - name: Post-Deploy Health and Readiness Probes
-        env:
-          STAGING_API_URL: ${{ secrets.STAGING_API_URL }}
-        run: |
-          if [ -n "$STAGING_API_URL" ]; then
-            echo "Verifying /health/live and /health/ready on staging..."
-            curl --fail --silent --show-error --retry 5 --retry-delay 3 "${STAGING_API_URL%/}/health/live"
-            curl --fail --silent --show-error --retry 5 --retry-delay 3 "${STAGING_API_URL%/}/health/ready"
-          fi
-          echo "Readiness confirmed."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: 0.12.7
+      - name: Release
+        uses: ./.github/actions/release-api
+        with:
+          api-url: ${{ secrets.API_URL }}
+          migration-database-url: ${{ secrets.MIGRATION_DATABASE_URL }}
+          app-db-user: ${{ vars.APP_DB_USER }}
+          migration-db-user: ${{ vars.MIGRATION_DB_USER }}
 
   production:
-    name: Deploy to Production (Manual Approval Gate)
+    name: Release to production
     if: inputs.target_env == 'production'
     needs: [staging]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    # Configure required reviewers on the "production" environment in GitHub so this
+    # job waits for a person's approval after staging passes for the same commit.
     environment: production
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Verify Proven Staging Digest
-        run: |
-          echo "Promoting proven staging image digest: ${{ inputs.image_digest }}"
-          echo "Production deployment requires manual gate approval."
-
-      - name: Run Database Migration with Migration Role
-        env:
-          MIGRATION_DATABASE_URL: ${{ secrets.PRODUCTION_MIGRATION_DATABASE_URL }}
-        run: |
-          if [ -n "$MIGRATION_DATABASE_URL" ]; then
-            echo "Executing production migration step with isolated role..."
-            cd backend && uv run alembic upgrade head
-          else
-            echo "PRODUCTION_MIGRATION_DATABASE_URL not set; Railway startup advisory-locked migration handles upgrade."
-          fi
-
-      - name: Zero-Downtime Blue/Green Promotion
-        run: |
-          echo "Promoting upstream route to candidate image..."
-
-      - name: Post-Deploy Readiness Verification and Auto-Rollback Trap
-        env:
-          PRODUCTION_API_URL: ${{ secrets.PRODUCTION_API_URL }}
-        run: |
-          if [ -n "$PRODUCTION_API_URL" ]; then
-            echo "Checking production /health/ready..."
-            curl --fail --silent --show-error --retry 5 --retry-delay 3 "${PRODUCTION_API_URL%/}/health/ready"
-          fi
-          echo "Readiness confirmed. Production release successful."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: 0.12.7
+      - name: Release
+        uses: ./.github/actions/release-api
+        with:
+          api-url: ${{ secrets.API_URL }}
+          migration-database-url: ${{ secrets.MIGRATION_DATABASE_URL }}
+          app-db-user: ${{ vars.APP_DB_USER }}
+          migration-db-user: ${{ vars.MIGRATION_DB_USER }}
