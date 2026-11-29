@@ -1357,9 +1357,24 @@ export function AICopilotHub({
             <p className="muted">
               Set a monthly spending limit or pause AI suggestions at any time
               (for example during an audit). Regular bookkeeping continues
-              working either way. Used this month:{" "}
-              {formatUsdShort(data?.controls?.used_cost_usd)}.
+              working either way.
             </p>
+            {data?.controls && (
+              <div className="form-grid" aria-label="Usage this month">
+                <UsageMeter
+                  label="Spent this month"
+                  used={Number(data.controls.used_cost_usd)}
+                  limit={Number(data.controls.monthly_budget_usd)}
+                  format={(n) => formatUsdShort(String(n))}
+                />
+                <UsageMeter
+                  label="Tokens this month"
+                  used={data.controls.used_tokens}
+                  limit={data.controls.monthly_token_budget}
+                  format={(n) => n.toLocaleString()}
+                />
+              </div>
+            )}
             <form
               className="form-grid"
               onSubmit={(e) => {
@@ -2715,6 +2730,38 @@ export function AICopilotHub({
           </section>
         </div>
       )}
+    </div>
+  );
+}
+
+/** One budget line: how much of the monthly limit is used, as a labelled meter. */
+function UsageMeter({
+  label,
+  used,
+  limit,
+  format,
+}: {
+  label: string;
+  used: number;
+  limit: number;
+  format: (n: number) => string;
+}) {
+  const share = limit > 0 ? Math.min(1, used / limit) : 1;
+  return (
+    <div>
+      <div>
+        <strong>{label}:</strong> {format(used)} of {format(limit)}
+      </div>
+      <meter
+        min={0}
+        max={1}
+        low={0.75}
+        high={0.9}
+        optimum={0}
+        value={share}
+        aria-label={`${label}: ${Math.round(share * 100)}% of the monthly limit`}
+        style={{ width: "100%" }}
+      />
     </div>
   );
 }
