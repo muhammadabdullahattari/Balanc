@@ -599,10 +599,8 @@ def executive_dashboard_summary(
     )
 
     def _safe_count(sql_str: str) -> int:
-        try:
-            return int(db.scalar(text(sql_str), {"b": business_id}) or 0)
-        except Exception:
-            return 0
+        # No try/except: a failed count must not be shown as zero work waiting.
+        return int(db.scalar(text(sql_str), {"b": business_id}) or 0)
 
     pending_po_variances = _safe_count(
         "SELECT count(*) FROM app.purchase_order_matches "
@@ -613,7 +611,7 @@ def executive_dashboard_summary(
     )
     pending_ai = _safe_count(
         "SELECT count(*) FROM app.ai_runs "
-        "WHERE business_id = :b AND approval_status = 'pending_review'"
+        "WHERE business_id = :b AND approval_state = 'pending_review'"
     )
     open_drafts = _safe_count(
         "SELECT count(*) FROM app.source_drafts WHERE business_id = :b AND status = 'draft'"

@@ -3,9 +3,10 @@
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -29,7 +30,7 @@ from ledgerpilot.provider_integrations import router as provider_router
 from ledgerpilot.reports.router import router as reports_router
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.middleware import FoundationMiddleware
-from ledgerpilot.shared.responses import ErrorEnvelope, ReadinessResponse
+from ledgerpilot.shared.responses import ErrorEnvelope, LivenessResponse, ReadinessResponse
 from ledgerpilot.shared.security_headers import SecurityHeadersMiddleware, security_headers
 from ledgerpilot.shared.telemetry import emit
 from ledgerpilot.swagger import local_swagger
@@ -92,6 +93,30 @@ def validate_connection_budget(settings: Settings, engine: Engine) -> None:
         pass
 
 
+def startup_migrations_enabled(environ: Mapping[str, str]) -> bool:
+    """Migrate at start-up when AUTO_MIGRATE says so, or on Railway unless it says not to."""
+    setting = environ.get("AUTO_MIGRATE", "").strip().lower()
+    if setting in {"0", "false", "off", "no"}:
+        return False
+    on_railway = any(
+        environ.get(name)
+        for name in ("RAILWAY_PROJECT_ID", "RAILWAY_ENVIRONMENT", "RAILWAY_SERVICE_ID")
+    )
+    return on_railway or setting in {"1", "true", "on", "yes"}
+
+
+def migration_head() -> int:
+    """The newest migration this code ships with (revisions are zero-padded numbers)."""
+    from alembic.script import ScriptDirectory
+
+    for folder in (Path(__file__).resolve().parents[2] / "migrations", Path.cwd() / "migrations"):
+        if folder.is_dir():
+            head = ScriptDirectory(str(folder)).get_current_head()
+            if head and head.isdigit():
+                return int(head)
+    raise RuntimeError("Migration scripts are missing; readiness cannot be checked.")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
 
     configured = settings or get_settings()
@@ -146,12 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.warning("Startup disposal reconciliation skipped.")
 
-        is_railway_env = bool(
-            os.environ.get("RAILWAY_PROJECT_ID")
-            or os.environ.get("RAILWAY_ENVIRONMENT")
-            or os.environ.get("RAILWAY_SERVICE_ID")
-        )
-        if is_railway_env or os.environ.get("AUTO_MIGRATE") == "1":
+        if startup_migrations_enabled(os.environ):
             import threading
 
             def run_migrations() -> None:
@@ -179,9 +199,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 db_url = configured.database_url.get_secret_value()
                                 cfg.set_main_option("sqlalchemy.url", db_url)
                                 command.upgrade(cfg, "head")
-                                from ledgerpilot.ai.schema_sync import ensure_extended_schema
-
-                                ensure_extended_schema(lock_conn)
                                 lock_conn.commit()
                                 logger.info("Automatic database migrations completed successfully.")
                                 break
@@ -383,9 +400,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers=security_headers(configured, request.url.scheme, request.url.path),
         )
 
-    @application.get("/health/live", tags=["health"], response_model=ReadinessResponse)
+    running_version = (
+        os.environ.get("RAILWAY_GIT_COMMIT_SHA") or os.environ.get("GIT_COMMIT_SHA") or "unknown"
+    )[:12]
+
+    @application.get("/health/live", tags=["health"], response_model=LivenessResponse)
     def live() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "version": running_version}
 
     @application.get("/settings/billing", response_class=HTMLResponse, include_in_schema=False)
     @application.get("/billing/return", response_class=HTMLResponse, include_in_schema=False)
@@ -397,6 +418,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "</body></html>"
         )
         return HTMLResponse(content)
+
+    expected_revision = migration_head()
 
     @application.get(
         "/health/ready",
@@ -410,7 +433,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 version = connection.execute(
                     text("SELECT version_num FROM app.alembic_version")
                 ).scalar_one_or_none()
-                if not version or not version.isdigit() or int(version) < 39:
+                # Ready only when the schema is at least what this code expects. A newer
+                # schema is fine: older instances keep serving during a rolling deploy.
+                if not version or not version.isdigit() or int(version) < expected_revision:
                     raise ValueError
             return JSONResponse({"status": "ready"})
         except (SQLAlchemyError, ValueError):

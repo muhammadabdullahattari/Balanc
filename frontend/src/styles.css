@@ -30,6 +30,7 @@
   --rail-line: #3d4c67;
   --rail-hover: #263a56;
   --rail-active: #dae6f8;
+  --rail-accent: #efc377;
   --ochre: #946224;
   --chart-expense: #a86e39;
   --duration: 160ms;
@@ -2552,7 +2553,7 @@ details > form {
 .stack > .panel .form-grid + .button,
 .stack > .panel .form-grid + div,
 .stack > .panel .field + .button,
-.stack > .panel .field + div,
+.stack > .panel .field + div:not(.field),
 .quickbooks-import > .panel .form-grid + div {
   margin-top: 16px;
 }
@@ -3183,5 +3184,236 @@ details.panel > p {
   .settings-section .grafana-status-strip,
   .settings-section .visual-export-bar {
     margin-inline: 0;
+  }
+}
+
+/* Interaction states. Every control shows hover, focus (global rule above), pressed,
+   selected, disabled, busy and invalid the same way across the app. Motion here is
+   short and is switched off by the prefers-reduced-motion rule. */
+.danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--surface);
+}
+.button[aria-busy="true"],
+.icon-button[aria-busy="true"] {
+  cursor: progress;
+}
+.icon-button:active:not(:disabled),
+.sidebar nav a:active {
+  transform: translateY(1px);
+}
+.icon-button[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover:not(
+    :disabled
+  ):not(:focus),
+select:hover:not(:disabled):not(:focus),
+textarea:hover:not(:disabled):not(:focus) {
+  border-color: var(--ink);
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  background: var(--surface-alt);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+input[readonly],
+textarea[readonly] {
+  background: var(--surface-alt);
+}
+select[aria-invalid="true"],
+textarea[aria-invalid="true"],
+input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 1px var(--danger);
+}
+a[aria-disabled="true"] {
+  pointer-events: none;
+  opacity: 0.55;
+}
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+}
+.success-text[role="status"],
+[role="alert"] {
+  animation: fade-in var(--duration) var(--ease);
+}
+
+/* Public landing page */
+.landing {
+  min-height: 100dvh;
+  background: var(--canvas);
+  color: var(--ink);
+}
+.landing-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px clamp(16px, 5vw, 64px);
+  background: var(--rail);
+  color: var(--rail-ink);
+}
+.landing-bar nav {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 3vw, 28px);
+}
+.landing-bar nav a:not(.button) {
+  color: var(--rail-ink);
+}
+.landing-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--rail-ink);
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.landing-brand:hover {
+  text-decoration: none;
+}
+.landing-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--rail-active);
+  color: var(--rail);
+}
+.landing-hero {
+  padding: clamp(48px, 10vw, 120px) clamp(16px, 5vw, 64px)
+    clamp(40px, 8vw, 96px);
+  background: var(--rail);
+  color: var(--rail-ink);
+}
+.landing-hero .eyebrow {
+  color: var(--rail-accent);
+}
+.landing-hero h1 {
+  max-width: 14ch;
+  margin: 12px 0 20px;
+  font-family: var(--font-display);
+  font-size: clamp(2.4rem, 6vw, 4.5rem);
+  line-height: 1.02;
+  letter-spacing: -0.02em;
+}
+.landing-lede {
+  max-width: 58ch;
+  color: var(--rail-muted);
+  font-size: 1.1rem;
+  line-height: 1.6;
+}
+.landing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+.landing-section {
+  padding: clamp(40px, 7vw, 88px) clamp(16px, 5vw, 64px);
+}
+.landing-section > h2 {
+  margin: 0 0 28px;
+  font-family: var(--font-display);
+  font-size: clamp(1.7rem, 3.5vw, 2.4rem);
+}
+.landing-features,
+.landing-plans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.landing-features > li,
+.landing-plans > li {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.landing-features svg {
+  color: var(--accent);
+}
+.landing-features h3,
+.landing-plans h3 {
+  margin: 4px 0 0;
+  font-size: 1.1rem;
+}
+.landing-features p,
+.landing-trust p,
+.landing-final p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.landing-trust {
+  background: var(--surface-alt);
+}
+.landing-trust p {
+  max-width: 70ch;
+  font-size: 1.05rem;
+}
+.landing-plans > li.is-featured {
+  border-color: var(--accent);
+  border-width: 2px;
+}
+.landing-plans .badge {
+  align-self: flex-start;
+}
+.landing-plans ul {
+  flex: 1;
+  margin: 8px 0 16px;
+  padding-left: 18px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.landing-price {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 2.2rem;
+  font-weight: 700;
+}
+.landing-price span {
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+.landing-final {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+}
+.landing-footer {
+  display: flex;
+  justify-content: space-between;
+  padding: 24px clamp(16px, 5vw, 64px);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+@media (max-width: 560px) {
+  .landing-bar nav a[href^="#"] {
+    display: none;
   }
 }

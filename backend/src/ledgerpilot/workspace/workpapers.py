@@ -105,12 +105,26 @@ def build_workpapers_xlsx(
         ]
         gl_total = Decimal("0.00")
         sub_total = Decimal("0.00")
+        # A tie-out means two independently sourced balances agreed. A missing
+        # subledger figure is never filled in from the ledger.
+        compared = bool(items)
         for item in items:
             gl_val = Decimal(str(item.get("gl_balance") or "0.00")).quantize(Decimal("0.01"))
-            sub_val = Decimal(str(item.get("subledger_balance") or gl_val)).quantize(
-                Decimal("0.01")
-            )
-            var = (gl_val - sub_val).quantize(Decimal("0.01"))
+            raw_sub = item.get("subledger_balance")
+            if raw_sub is None or str(raw_sub).strip() == "":
+                compared = False
+                rows.append(
+                    [
+                        str(item.get("ref") or ""),
+                        str(item.get("description") or ""),
+                        gl_val,
+                        "Not supplied",
+                        "Not compared",
+                    ]
+                )
+                gl_total += gl_val
+                continue
+            sub_val = Decimal(str(raw_sub)).quantize(Decimal("0.01"))
             gl_total += gl_val
             sub_total += sub_val
             rows.append(
@@ -119,7 +133,7 @@ def build_workpapers_xlsx(
                     str(item.get("description") or ""),
                     gl_val,
                     sub_val,
-                    var,
+                    (gl_val - sub_val).quantize(Decimal("0.01")),
                 ]
             )
         rows.append(
@@ -127,8 +141,8 @@ def build_workpapers_xlsx(
                 "TOTAL",
                 f"{len(items)} schedule item(s)",
                 gl_total.quantize(Decimal("0.01")),
-                sub_total.quantize(Decimal("0.01")),
-                (gl_total - sub_total).quantize(Decimal("0.01")),
+                sub_total.quantize(Decimal("0.01")) if compared else "Not supplied",
+                (gl_total - sub_total).quantize(Decimal("0.01")) if compared else "Not compared",
             ]
         )
         rows.append(["", "", "", "", ""])
@@ -138,7 +152,12 @@ def build_workpapers_xlsx(
                 "Pending Review",
                 "Date:",
                 "",
-                "Tie-Out Status: " + ("TIED" if gl_total == sub_total else "VARIANCE"),
+                "Tie-Out Status: "
+                + (
+                    ("TIED" if gl_total == sub_total else "VARIANCE")
+                    if compared
+                    else "NOT COMPARED — no subledger balances were supplied"
+                ),
             ]
         )
         sheets_xml.append((title, _sheet_xml(rows)))

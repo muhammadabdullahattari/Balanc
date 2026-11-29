@@ -1,3 +1,5 @@
+import { onSessionCleared } from "../api/runtime";
+
 export interface PersistedVoiceReply {
   recordingId: string;
   sessionId: string;
@@ -150,55 +152,52 @@ export async function computeRecordingId(
   return `rec_${deterministicFallbackHash(payload)}`;
 }
 
-function storageKeyForBusiness(businessId: string): string {
-  return `ledgerpilot.voiceReplies.v1.${businessId}`;
+// Replies hold transcripts, names and amounts, so they stay in memory only: never
+// in browser storage, gone on reload and cleared when the session ends.
+const MAX_REMEMBERED_REPLIES = 50;
+const rememberedReplies = new Map<string, PersistedVoiceReply>();
+const LEGACY_STORAGE_PREFIX = "ledgerpilot.voiceReplies.";
+
+function memoryKey(businessId: string, recordingId: string): string {
+  return `${businessId}:${recordingId}`;
 }
+
+/** Forget every remembered reply and remove copies older versions kept on disk. */
+export function forgetVoiceReplies(): void {
+  rememberedReplies.clear();
+  if (typeof window === "undefined") return;
+  try {
+    for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+      const key = window.localStorage.key(i);
+      if (key?.startsWith(LEGACY_STORAGE_PREFIX)) {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Storage may be unavailable (private mode); nothing was kept there then.
+  }
+}
+
+forgetVoiceReplies();
+onSessionCleared(forgetVoiceReplies);
 
 export function loadPersistedVoiceReply(
   businessId: string,
   recordingId: string,
 ): PersistedVoiceReply | null {
-  if (!businessId || !recordingId || typeof window === "undefined") {
-    return null;
-  }
-  try {
-    const raw = window.localStorage.getItem(storageKeyForBusiness(businessId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, PersistedVoiceReply>;
-    return parsed && typeof parsed === "object"
-      ? (parsed[recordingId] ?? null)
-      : null;
-  } catch {
-    return null;
-  }
+  if (!businessId || !recordingId) return null;
+  return rememberedReplies.get(memoryKey(businessId, recordingId)) ?? null;
 }
 
 export function savePersistedVoiceReply(
   businessId: string,
   reply: PersistedVoiceReply,
 ): void {
-  if (!businessId || !reply.recordingId || typeof window === "undefined") {
-    return;
-  }
-  try {
-    const key = storageKeyForBusiness(businessId);
-    const raw = window.localStorage.getItem(key);
-    const existing = raw
-      ? (JSON.parse(raw) as Record<string, PersistedVoiceReply>)
-      : {};
-    const next: Record<string, PersistedVoiceReply> = {
-      ...(existing && typeof existing === "object" ? existing : {}),
-      [reply.recordingId]: reply,
-    };
-    const entries = Object.entries(next);
-    if (entries.length > 50) {
-      entries.sort((a, b) => a[1].savedAt.localeCompare(b[1].savedAt));
-      for (let i = 0; i < entries.length - 50; i += 1) {
-        delete next[entries[i][0]];
-      }
-    }
-    window.localStorage.setItem(key, JSON.stringify(next));
-  } catch {
-    // ignore storage quota errors
+  if (!businessId || !reply.recordingId) return;
+  rememberedReplies.set(memoryKey(businessId, reply.recordingId), reply);
+  while (rememberedReplies.size > MAX_REMEMBERED_REPLIES) {
+    const oldest = rememberedReplies.keys().next().value;
+    if (oldest === undefined) break;
+    rememberedReplies.delete(oldest);
   }
 }

@@ -7,7 +7,6 @@ import hmac
 import json
 import secrets
 import time
-import urllib.request
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -23,6 +22,7 @@ from ledgerpilot.config import Settings
 from ledgerpilot.database import set_context
 from ledgerpilot.identity.dependencies import DB, Identity
 from ledgerpilot.reports import service as report_service
+from ledgerpilot.shared import outbound
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize
@@ -327,8 +327,11 @@ def register_webhook_endpoint(
 ) -> dict[str, Any]:
     """Register an outbound HMAC-signed webhook endpoint for workspace events."""
     authorize(db, identity, business_id, {"owner", "accountant"})
-    if not body.target_url.startswith("https://"):
-        raise DomainError("ERR_VALIDATION", "Webhook target URL must use HTTPS.", 422)
+    # Delivery checks the address again; this gives early feedback on a bad one.
+    if request.app.state.settings.app_env in {"local", "test"}:
+        outbound.check_url(body.target_url)
+    else:
+        outbound.resolve(body.target_url)
     signing_secret = f"whsec_{secrets.token_urlsafe(24)}"
     enc_secret = (
         _cipher(request.app.state.settings).encrypt(signing_secret.encode("utf-8")).decode("ascii")
@@ -387,43 +390,12 @@ def dispatch_webhook_event(
     if ep is None:
         raise DomainError("ERR_NOT_FOUND", "Webhook endpoint not found.", 404)
 
-    secret_plain = (
-        _cipher(request.app.state.settings)
-        .decrypt(str(ep["signing_secret_encrypted"]).encode("ascii"))
-        .decode("utf-8")
-    )
     event_payload = {
         "id": f"evt_{uuid4().hex[:16]}",
         "event": event_type,
         "business_id": str(business_id),
         "occurred_at": datetime.now(UTC).isoformat(),
     }
-    raw_bytes = json.dumps(event_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    sig = "sha256=" + hmac.new(secret_plain.encode("utf-8"), raw_bytes, hashlib.sha256).hexdigest()
-
-    deliv_status = "simulated_local"
-    http_code: int | None = 200
-    next_retry = None
-    if request.app.state.settings.app_env not in {"local", "test"}:
-        req = urllib.request.Request(
-            str(ep["target_url"]),
-            data=raw_bytes,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "X-LedgerPilot-Signature": sig,
-                "User-Agent": "LedgerPilot-Webhooks/1.0",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=5.0) as resp:
-                http_code = resp.status
-                deliv_status = "delivered" if 200 <= resp.status < 300 else "queued_retry"
-        except Exception:
-            http_code = None
-            deliv_status = "queued_retry"
-            next_retry = datetime.now(UTC) + timedelta(minutes=5)
-
     did = uuid4()
     db.execute(
         text(
@@ -432,8 +404,7 @@ def dispatch_webhook_event(
               id, business_id, endpoint_id, event_type, payload_json,
               signature_header, status, http_status, attempts, next_retry_at
             ) VALUES (
-              :id, :bid, :eid, :ev, CAST(:pl AS jsonb),
-              :sig, :st, :code, 1, :nret
+              :id, :bid, :eid, :ev, CAST(:pl AS jsonb), '', 'queued_retry', NULL, 0, now()
             )
             """
         ),
@@ -443,18 +414,116 @@ def dispatch_webhook_event(
             "eid": endpoint_id,
             "ev": event_type,
             "pl": json.dumps(event_payload),
-            "sig": sig,
-            "st": deliv_status,
-            "code": http_code,
-            "nret": next_retry,
+        },
+    )
+    settings = request.app.state.settings
+    outcome = attempt_webhook_delivery(db, settings, did)
+    if outcome["status"] == "queued_retry":
+        from ledgerpilot.jobs import service as job_service
+
+        job_service.enqueue(
+            db,
+            business_id=business_id,
+            created_by=identity.user.id,
+            queue="webhook",
+            kind="webhook_delivery",
+            payload={"delivery_id": str(did)},
+            idempotency_key=f"webhook_delivery:{did}",
+            max_attempts=WEBHOOK_MAX_ATTEMPTS,
+            timeout_seconds=30,
+            backoff_base_seconds=30.0,
+        )
+    return {"delivery_id": str(did), "event_type": event_type, **outcome}
+
+
+WEBHOOK_MAX_ATTEMPTS = 6
+
+
+def webhook_signature(secret: str, timestamp: int, body: bytes) -> str:
+    """Stripe-style header: receivers recompute v1 over "<t>.<body>" and reject old t."""
+    mac = hmac.new(secret.encode("utf-8"), f"{timestamp}.".encode() + body, hashlib.sha256)
+    return f"t={timestamp},v1={mac.hexdigest()}"
+
+
+def attempt_webhook_delivery(db: Any, settings: Any, delivery_id: UUID) -> dict[str, Any]:
+    """Send one delivery, signed with the current time, and record the outcome."""
+    row = (
+        db.execute(
+            text(
+                """
+                SELECT d.payload_json, d.attempts, d.status, d.http_status,
+                       d.signature_header, e.target_url, e.signing_secret_encrypted, e.active
+                FROM app.webhook_deliveries d
+                JOIN app.webhook_endpoints e
+                  ON e.id = d.endpoint_id AND e.business_id = d.business_id
+                WHERE d.id = :id
+                FOR UPDATE OF d
+                """
+            ),
+            {"id": delivery_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise DomainError("ERR_NOT_FOUND", "Webhook delivery not found.", 404)
+    if row["status"] in {"delivered", "failed"}:  # final: never sent again
+        return {
+            "status": row["status"],
+            "http_status": row["http_status"],
+            "attempts": int(row["attempts"]),
+            "signature_header": row["signature_header"],
+        }
+    body = json.dumps(row["payload_json"], sort_keys=True, separators=(",", ":")).encode()
+    secret = _cipher(settings).decrypt(str(row["signing_secret_encrypted"]).encode()).decode()
+    signature = webhook_signature(secret, int(time.time()), body)
+    attempts = int(row["attempts"]) + 1
+    status, code = "simulated_local", None
+    if not row["active"]:
+        status = "failed"
+    elif settings.app_env not in {"local", "test"}:
+        try:
+            reply = outbound.send(
+                "POST",
+                str(row["target_url"]),
+                body=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-LedgerPilot-Signature": signature,
+                    "User-Agent": "LedgerPilot-Webhooks/1.1",
+                },
+                timeout=5.0,
+            )
+            code = reply.status
+            status = "delivered" if 200 <= reply.status < 300 else "queued_retry"
+        except (DomainError, OSError):
+            status = "queued_retry"
+        if status == "queued_retry" and attempts >= WEBHOOK_MAX_ATTEMPTS:
+            status = "failed"
+    db.execute(
+        text(
+            """
+            UPDATE app.webhook_deliveries
+            SET status = :st, http_status = :code, attempts = :n, signature_header = :sig,
+                next_retry_at = CASE WHEN :st = 'queued_retry'
+                  THEN now() + make_interval(secs => :wait) END
+            WHERE id = :id
+            """
+        ),
+        {
+            "st": status,
+            "code": code,
+            "n": attempts,
+            "sig": signature,
+            "wait": 30 * 2 ** (attempts - 1),
+            "id": delivery_id,
         },
     )
     return {
-        "delivery_id": str(did),
-        "event_type": event_type,
-        "signature_header": sig,
-        "status": deliv_status,
-        "http_status": http_code,
+        "status": status,
+        "http_status": code,
+        "attempts": attempts,
+        "signature_header": signature,
     }
 
 

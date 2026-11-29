@@ -278,6 +278,10 @@ test("expired session returns to sign-in without a refresh loop", async ({
       json: { error: { message: "Session expired" } },
     });
   });
+  // Someone who has signed in on this device before goes straight to sign-in.
+  await page.addInitScript(() =>
+    localStorage.setItem("ledgerpilot-returning", "1"),
+  );
   await page.goto("/");
   await expect(
     page.getByRole("button", { name: "Sign in", exact: true }),

@@ -17,6 +17,7 @@ from ledgerpilot.identity.dependencies import DB, Identity
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize, get_business
+from ledgerpilot.trade import repository as trade_repo
 
 router = APIRouter(prefix="/businesses/{business_id}", tags=["purchasing-and-collections"])
 
@@ -601,50 +602,48 @@ def run_collections_escalation_ladder(
     sig = str(prof["signature_name"] or biz.name) if prof else biz.name
     esc_days = int(prof["phone_escalation_days"]) if prof else 60
 
+    # Overdue items always come from the ledger: amounts and names in the request
+    # would create chasing tasks that no document supports.
     overdue_items: list[dict[str, Any]] = []
-    if isinstance(payload.get("invoices"), list):
-        for item in payload["invoices"]:
-            if isinstance(item, dict):
-                overdue_items.append(item)
-    else:
-        rows = (
-            db.execute(
-                text(
-                    """
-                    SELECT td.id, td.number, p.name AS customer_name, td.due_date, td.currency,
-                           td.total - coalesce((
-                             SELECT sum(al.amount) FROM app.allocations al
-                             WHERE al.business_id = td.business_id AND al.document_id = td.id
-                           ), 0) AS outstanding
-                    FROM app.trade_documents td
-                    LEFT JOIN app.parties p
-                      ON p.business_id = td.business_id AND p.id = td.party_id
-                    WHERE td.business_id = :bid
-                      AND td.kind = 'invoice'
-                      AND td.due_date IS NOT NULL
-                      AND td.due_date < :as_of
-                    ORDER BY td.due_date ASC
-                    LIMIT 100
-                    """
-                ),
-                {"bid": business_id, "as_of": as_of_dt},
-            )
-            .mappings()
-            .all()
+    rows = (
+        db.execute(
+            text(
+                """
+                SELECT td.id, td.number, p.name AS customer_name, td.due_date
+                FROM app.trade_documents td
+                LEFT JOIN app.parties p
+                  ON p.business_id = td.business_id AND p.id = td.party_id
+                WHERE td.business_id = :bid
+                  AND td.kind = 'invoice'
+                  AND td.due_date IS NOT NULL
+                  AND td.due_date < :as_of
+                  AND NOT td.disputed
+                ORDER BY td.due_date ASC
+                LIMIT 2000
+                """
+            ),
+            {"bid": business_id, "as_of": as_of_dt},
         )
-        for r in rows:
-            out_amt = _q2(r["outstanding"])
-            if out_amt > Decimal("0.00"):
-                overdue_items.append(
-                    {
-                        "invoice_id": str(r["id"]),
-                        "invoice_number": str(r["number"]),
-                        "customer_name": str(r["customer_name"] or "Customer"),
-                        "amount_due": f"{out_amt:.2f}",
-                        "currency": str(r["currency"] or biz.currency),
-                        "days_overdue": (as_of_dt - r["due_date"]).days,
-                    }
-                )
+        .mappings()
+        .all()
+    )
+    # Credit notes, advances and refunds also reduce what the customer still owes.
+    balances = trade_repo.due(db, business_id, as_of_dt)
+    for r in rows:
+        out_amt = _q2(balances.get(r["id"], Decimal("0.00")))
+        if out_amt > Decimal("0.00"):
+            overdue_items.append(
+                {
+                    "invoice_id": str(r["id"]),
+                    "invoice_number": str(r["number"]),
+                    "customer_name": str(r["customer_name"] or "Customer"),
+                    "amount_due": f"{out_amt:.2f}",
+                    "currency": biz.currency,
+                    "days_overdue": (as_of_dt - r["due_date"]).days,
+                }
+            )
+        if len(overdue_items) >= 100:
+            break
 
     reminders_prepared: list[dict[str, Any]] = []
     phone_tasks_created: list[dict[str, Any]] = []
@@ -690,6 +689,7 @@ def run_collections_escalation_ladder(
             )
             phone_tasks_created.append(
                 {
+                    "invoice_id": str(inv_uuid) if inv_uuid else None,
                     "invoice_number": inv_num,
                     "customer_name": cust,
                     "amount_due": f"{amt:.2f}",
@@ -716,6 +716,7 @@ def run_collections_escalation_ladder(
             )
             reminders_prepared.append(
                 {
+                    "invoice_id": str(inv_uuid) if inv_uuid else None,
                     "invoice_number": inv_num,
                     "customer_name": cust,
                     "amount_due": f"{amt:.2f}",

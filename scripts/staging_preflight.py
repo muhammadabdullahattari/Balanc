@@ -371,7 +371,6 @@ def check_smtp_service(smtp_host: str | None, smtp_port: int, mail_query_url: st
 
 def check_smtp_sandbox(smtp_host: str | None, smtp_port: int, mailpit_url: str | None = None) -> CheckResult:
     return check_smtp_service(smtp_host, smtp_port, mailpit_url)
-    )
 
 
 def check_stripe_key_test_mode(stripe_key: str | None) -> CheckResult:

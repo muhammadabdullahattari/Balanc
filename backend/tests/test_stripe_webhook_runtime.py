@@ -11,10 +11,11 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from test_phase2_integration import client, database_settings, new_business, new_identity
 
 from ledgerpilot.database import set_context
-from ledgerpilot.local_setup import FileSettings
+from ledgerpilot.local_setup import ROOT, FileSettings, connect, credential_url, read_values
 from ledgerpilot.main import create_app
 
 # Fixtures imported for pytest discovery.
@@ -76,6 +77,17 @@ async def test_stripe_webhook_scoped_role_and_duplicate(
                 {"b": bid},
             ).scalar_one()
             assert len(refunds) == 1
+        # Processed in the request, so nothing is left for the worker to apply again.
+        dbname = make_url(database_settings.database_url.get_secret_value()).database
+        assert dbname and dbname.startswith("ledgerpilot_test_")
+        admin = make_url(
+            credential_url(read_values(ROOT / ".env"), "POSTGRES_USER", "POSTGRES_PASSWORD")
+        ).set(database=dbname)
+        with connect(admin) as conn:
+            queued = conn.execute(
+                "SELECT count(*) FROM app.background_jobs WHERE kind = 'stripe_webhook'"
+            ).fetchone()
+        assert queued == (0,)
 
 
 async def test_onboarding_checkout_and_business_creation_under_real_postgres_rls(

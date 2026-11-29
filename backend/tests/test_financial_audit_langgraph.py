@@ -98,6 +98,21 @@ class _StubSession:
     def get(self, _model: Any, _pk: Any) -> Any:
         return None
 
+    def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+        """AI controls lookups: no saved controls and no usage yet."""
+
+        class _Rows:
+            def mappings(self) -> Any:
+                return self
+
+            def first(self) -> None:
+                return None
+
+            def one(self) -> dict[str, int]:
+                return {"used_tokens": 0, "used_cost_usd": 0}
+
+        return _Rows()
+
     def add(self, obj: Any) -> None:
         self.added.append(obj)
 

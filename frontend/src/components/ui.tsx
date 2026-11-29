@@ -76,6 +76,9 @@ export function Field({
         {label}
       </label>
       {Children.map(children, (child) => {
+        // Formatter-inserted spaces would otherwise render as an extra grid row
+        // and push this field's input below its neighbours.
+        if (typeof child === "string" && !child.trim()) return null;
         if (
           !isValidElement(child) ||
           (!["input", "select", "textarea"].includes(String(child.type)) &&
@@ -459,4 +462,39 @@ function validationMessage(type: string) {
     int_parsing: "Enter a whole number.",
   };
   return messages[type] || "Check this field and try again.";
+}
+
+/** An in-app confirmation step for actions that are hard to undo. */
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel,
+  variant = "primary",
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  variant?: "primary" | "danger";
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <Modal open title={title} description={description} onClose={onCancel}>
+      <div className="p3-modal-actions">
+        <Button type="button" variant="secondary" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="button" variant={variant} busy={busy} onClick={onConfirm}>
+          {confirmLabel}
+        </Button>
+      </div>
+    </Modal>
+  );
 }

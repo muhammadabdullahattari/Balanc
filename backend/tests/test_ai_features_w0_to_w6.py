@@ -108,6 +108,7 @@ def test_groq_adapter_mock_http_retry_on_429_and_503_and_safe_fallback() -> None
         system_prompt="System instruction",
         user_prompt="User prompt",
         fallback_payload={"narrative": "Fallback", "total_debit": "100.00"},
+        text_fields=frozenset({"narrative"}),
     )
     assert attempts == 2
     assert len(slept) == 1

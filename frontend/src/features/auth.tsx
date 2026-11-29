@@ -78,10 +78,12 @@ function LedgerIllustration() {
   );
 }
 
-export function Auth() {
+export function Auth({
+  initialMode = "login",
+}: { initialMode?: "login" | "register" } = {}) {
   const [mode, setMode] = useState<
     "login" | "register" | "verify" | "reset-request" | "reset"
-  >("login");
+  >(initialMode);
   const [knownEmail, setKnownEmail] = useState(false);
   const [googleVerification, setGoogleVerification] = useState(false);
   const [verificationEmail, setVerificationEmail] = useState("");

@@ -1,10 +1,12 @@
 """Checklist regression gates: transport, routes, tenant isolation, rates and audit."""
 
 import os
+import secrets
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from test_phase2_integration import (
@@ -36,6 +38,9 @@ def hosted() -> Settings:
         database_url="postgresql+psycopg://ledgerpilot_app:synthetic@localhost/ledgerpilot?sslmode=verify-full",
         session_signing_key="synthetic-checklist-key-at-least-32-bytes",
         frontend_origins="https://web.ledgerpilot.test",
+        mfa_encryption_key=Fernet.generate_key().decode(),
+        evidence_encryption_key=Fernet.generate_key().decode(),
+        export_signing_private_key=secrets.token_hex(32),
     )
 
 
@@ -43,6 +48,7 @@ def protected_headers(response: httpx.Response) -> None:
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["X-Robots-Tag"].startswith("noindex")
     assert response.headers["Cache-Control"] == "no-store"
     assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
     assert "camera=(self)" in response.headers["Permissions-Policy"]
@@ -117,6 +123,7 @@ def test_every_private_api_operation_declares_owned_authentication() -> None:
         ("/api/v1/webhooks/inbound-email", "post"),
         ("/api/v1/public-uploads/{token}", "post"),
         ("/api/v1/auth/csrf", "get"),
+        ("/api/v1/public/plans", "get"),
         ("/api/v1/auth/google/config", "get"),
         *(
             ("/api/v1/auth/" + name, "post")

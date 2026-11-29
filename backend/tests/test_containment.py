@@ -20,7 +20,7 @@ from ledgerpilot.workspace.p3_automation import router as p3_router
 BASE = "/businesses/{business_id}/"
 GUARDED: dict[str, UnverifiedOperation] = {
     BASE + "p3/payout-reconciliation/sync-bank-feed": "bank_feed_sync",
-    BASE + "p3/supplier-payments/{payment_id}/approve-and-execute": "supplier_payment_execution",
+    BASE + "p3/supplier-payments/{payment_id}/approve": "supplier_payment_execution",
     BASE + "p3/supplier-portals/{connection_id}/sync": "supplier_portal_sync",
     BASE + "p4/disaster-recovery/drill": "disaster_recovery_drill",
     BASE + "p4/online-migrations/run": "online_migration",
@@ -32,7 +32,7 @@ GUARDED: dict[str, UnverifiedOperation] = {
     "/public-uploads/{token}": "public_receipt_upload",
 }
 # Gates behavior inside a handler rather than a whole route.
-NOT_A_ROUTE = {"shared_messaging_credentials"}
+NOT_A_ROUTE = {"shared_messaging_credentials", "quickbooks_sample_import"}
 ROUTERS = (p3_router, connectors_router, autonomous_router)
 HOSTED = ("demo", "staging", "production")
 

@@ -1,14 +1,21 @@
 """Configuration must fail safely before a misconfigured API starts."""
 
+import secrets
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from pydantic import SecretStr, ValidationError
 
 from ledgerpilot.config import Settings
 
 URL = "postgresql+psycopg://ledgerpilot_app:configuration-test-password@localhost:5432/ledgerpilot"
 KEY = "configuration-test-key-with-at-least-32-bytes"
+HOSTED_KEYS: dict[str, object] = {
+    "mfa_encryption_key": SecretStr(Fernet.generate_key().decode()),
+    "evidence_encryption_key": SecretStr(Fernet.generate_key().decode()),
+    "export_signing_private_key": SecretStr(secrets.token_hex(32)),
+}
 
 
 def settings(**overrides: object) -> Settings:
@@ -17,6 +24,7 @@ def settings(**overrides: object) -> Settings:
         "database_url": SecretStr(URL),
         "session_signing_key": SecretStr(KEY),
         "frontend_origins": "http://localhost:5173",
+        **HOSTED_KEYS,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[arg-type]
@@ -125,3 +133,16 @@ def test_p2_email_allowlist_accepts_file_json_and_rejects_wildcards() -> None:
         settings(p2_email_delivery_business_ids='["*"]')
     with pytest.raises(ValidationError):
         settings(p2_email_delivery_business_ids="not-json")
+
+
+@pytest.mark.parametrize("missing", sorted(HOSTED_KEYS))
+def test_hosted_deployments_need_their_own_encryption_keys(missing: str) -> None:
+    hosted = {
+        "app_env": "production",
+        "rate_redis_url": SecretStr("redis://localhost:6379"),
+        "frontend_origins": "https://app.example.com",
+        "database_url": SecretStr(URL + "?sslmode=verify-full"),
+    }
+    with pytest.raises(ValidationError, match=missing.upper()):
+        settings(**hosted, **{missing: None})
+    assert settings(**hosted).mfa_encryption_key is not None

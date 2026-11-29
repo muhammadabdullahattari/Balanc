@@ -39,6 +39,7 @@ import {
   X,
   LogOut,
   ChevronDown,
+  FileSearch,
   Search as SearchIcon,
 } from "lucide-react";
 import {
@@ -51,6 +52,8 @@ import {
 } from "./api/runtime";
 import { Button, ErrorNotice, Loading, Modal } from "./components/ui";
 import { Auth } from "./features/auth";
+import { Landing } from "./features/landing";
+import { rememberReturningDevice, returningDevice } from "./returning";
 import { AUTOMATION_PAGE_CONFIG } from "./features/automation-routes";
 import { BusinessContext, AccessContext } from "./features/context";
 const BusinessChooser = lazy(() =>
@@ -454,6 +457,9 @@ function Workspace() {
       queryClient.setQueryData(keys.session, null);
     },
   });
+  useEffect(() => {
+    if (session.data) rememberReturningDevice();
+  }, [session.data]);
   const pageTitle = !session.data
     ? "Account access"
     : location.pathname === "/audit-access"
@@ -485,7 +491,16 @@ function Workspace() {
         />
       </main>
     );
-  if (!session.data) return <Auth />;
+  if (!session.data) {
+    if (location.pathname === "/" && !returningDevice()) return <Landing />;
+    return (
+      <Auth
+        initialMode={location.pathname === "/sign-up" ? "register" : "login"}
+      />
+    );
+  }
+  if (["/sign-in", "/sign-up"].includes(location.pathname))
+    return <Navigate to="/" replace />;
   if (location.pathname === "/audit-access")
     return <AuditRecipient accountId={session.data.id} />;
   const clearOnboardingReturn = () => {
@@ -721,7 +736,7 @@ function Workspace() {
                 <button
                   type="button"
                   className="command-palette-trigger"
-                  aria-label="Open command palette (Ctrl+K)"
+                  aria-label="Jump to… Ctrl+K"
                   onClick={() => {
                     setPaletteOpen(true);
                     setPaletteQuery("");
@@ -735,9 +750,10 @@ function Workspace() {
                 <NavLink
                   to="/search"
                   className="icon-button"
-                  aria-label="Search workspace"
+                  aria-label="Search records"
+                  title="Search records"
                 >
-                  <SearchIcon size={18} />
+                  <FileSearch size={18} />
                 </NavLink>
                 <button
                   className="icon-button"

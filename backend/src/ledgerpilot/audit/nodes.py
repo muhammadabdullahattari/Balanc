@@ -469,6 +469,20 @@ def flag_critical_findings(state: AuditState) -> dict[str, Any]:
 
 def make_polish_report_node(deps: AuditRuntimeDeps) -> Any:
     def polish_report(state: AuditState) -> dict[str, Any]:
+        from ledgerpilot.ai.router import _enforce_ai_tenant_controls
+        from ledgerpilot.shared.errors import DomainError
+
+        try:
+            # A paused or over-budget workspace gets the templated report, not a model call.
+            _enforce_ai_tenant_controls(deps.db, UUID(str(state["business_id"])))
+        except DomainError as blocked:
+            meta = dict(state.get("metadata") or {})
+            meta["fallback_reason"] = blocked.code.lower()
+            return {
+                "polish_needs_fallback": True,
+                "metadata": meta,
+                "node_trace": ["polish_report"],
+            }
         polished, usage_meta, needs_fallback = polish_with_groq(
             settings=deps.settings,
             adapter=deps.adapter,

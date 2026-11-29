@@ -1,7 +1,7 @@
 {
   "scope": "Static frontend call-site/contract inventory; not runtime acceptance",
-  "call_sites": 340,
-  "distinct_operations": 294,
+  "call_sites": 347,
+  "distinct_operations": 298,
   "operations": [
     {
       "file": "App.tsx",
@@ -759,6 +759,11 @@
       "path": "/api/v1/businesses/{business_id}/retention/disposal/exports"
     },
     {
+      "file": "features/feed-account-select.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/accounts"
+    },
+    {
       "file": "features/financial-audit.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/audits"
@@ -822,6 +827,16 @@
       "file": "features/google-signin.tsx",
       "method": "POST",
       "path": "/api/v1/auth/google/login"
+    },
+    {
+      "file": "features/landing-shell.tsx",
+      "method": "GET",
+      "path": "/api/v1/auth/me"
+    },
+    {
+      "file": "features/landing.tsx",
+      "method": "GET",
+      "path": "/api/v1/public/plans"
     },
     {
       "file": "features/ledger.tsx",
@@ -1055,8 +1070,23 @@
     },
     {
       "file": "features/p3-automation.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/accounts"
+    },
+    {
+      "file": "features/p3-automation.tsx",
       "method": "POST",
-      "path": "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve-and-execute"
+      "path": "/api/v1/businesses/{business_id}/p3/supplier-payments/beneficiaries/{beneficiary_id}/verify"
+    },
+    {
+      "file": "features/p3-automation.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve"
+    },
+    {
+      "file": "features/p3-automation.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/confirm-sent"
     },
     {
       "file": "features/p3-automation.tsx",
@@ -1392,6 +1422,11 @@
       "file": "features/quickbooks-import.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/quickbooks/connect"
+    },
+    {
+      "file": "features/quickbooks-import.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/quickbooks/disconnect"
     },
     {
       "file": "features/receipt-capture.tsx",

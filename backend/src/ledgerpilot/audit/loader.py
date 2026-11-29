@@ -170,16 +170,37 @@ def load_audit_dataset(
     all_journal_ids = frozenset(str(jid) for jid, _ in all_j_rows)
     posted_journal_ids = frozenset(str(jid) for jid, st in all_j_rows if st == "posted")
 
+    # The cross-checks reuse what was read above instead of loading it again. Nothing
+    # is posted before 1900, so the balance the day before is empty.
+    since = date(1900, 1, 1)
+    whole_ledger = {since - timedelta(days=1): {}, period_end: snapshots[period_end]}
+    by_code = sorted(accounts_list, key=lambda a: a.code)
     computed_bs = report_service.financial(
         db,
         business_id,
-        date(1900, 1, 1),
+        since,
         period_end,
         "accrual",
         "balance-sheet",
+        inputs=report_service.FinancialInputs(business, by_code, whole_ledger, None),
     )
-    control_tieouts = report_service.controls(db, business_id, period_end)
-    tax_tieouts = report_service.tax_support(db, business_id, date(1900, 1, 1), period_end)
+    control_tieouts = report_service.controls(
+        db,
+        business_id,
+        period_end,
+        ledger=snapshots[period_end],
+        accounts=accounts_list,
+        business=business,
+    )
+    tax_tieouts = report_service.tax_support(
+        db,
+        business_id,
+        since,
+        period_end,
+        ledger=whole_ledger,
+        accounts=by_code,
+        business=business,
+    )
 
     saved_bs_rows = list(
         db.scalars(

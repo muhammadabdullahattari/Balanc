@@ -8,17 +8,18 @@ import hmac
 import io
 import json
 import re
+import time
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from cryptography.fernet import Fernet
 from fastapi import APIRouter, Header, Request
 from pydantic import Field
 from sqlalchemy import text
 
 from ledgerpilot.audit.service import record
+from ledgerpilot.banking import feed as bank_feed
 from ledgerpilot.config import Settings
 from ledgerpilot.database import set_context
 from ledgerpilot.documents.understanding import (
@@ -36,18 +37,6 @@ router = APIRouter(tags=["connectors"])
 
 def _q2(val: Decimal | str | int | float) -> Decimal:
     return Decimal(str(val)).quantize(Decimal("0.01"))
-
-
-def _cipher(settings: Settings) -> Fernet:
-    if settings.evidence_encryption_key:
-        raw = settings.evidence_encryption_key.get_secret_value().encode("utf-8")
-        return Fernet(raw)
-    import base64
-
-    derived = hashlib.sha256(
-        settings.session_signing_key.get_secret_value().encode("utf-8")
-    ).digest()
-    return Fernet(base64.urlsafe_b64encode(derived))
 
 
 def _inbound_address(business_name: str, business_id: UUID, domain: str) -> str:
@@ -75,6 +64,10 @@ class ConnectorAccountCreate(Schema):
     environment: Literal["sandbox", "production"] = "sandbox"
     access_token: str = Field(default="", max_length=2000)
     config: dict[str, Any] = Field(default_factory=dict)
+
+
+class BankFeedConnectorSync(Schema):
+    ledger_account_id: UUID | None = None
 
 
 class AccountingExportRequest(Schema):
@@ -224,7 +217,9 @@ def connect_integration_account(
     authorize(db, identity, business_id, {"owner", "accountant"})
     settings: Settings = request.app.state.settings
     enc_tok = (
-        _cipher(settings).encrypt(body.access_token.encode("utf-8")).decode("ascii")
+        bank_feed.credential_cipher(settings)
+        .encrypt(body.access_token.encode("utf-8"))
+        .decode("ascii")
         if body.access_token
         else ""
     )
@@ -269,17 +264,18 @@ def connect_integration_account(
 def sync_live_bank_feed_connector(
     business_id: UUID,
     connector_id: UUID,
-    body: dict[str, Any] | None,
+    body: BankFeedConnectorSync,
+    request: Request,
     identity: Identity,
     db: DB,
 ) -> dict[str, Any]:
-    """E1: Incremental cursor bank/card feed sync into app.bank_rows with deduplication."""
+    """Import new transactions from a business's own connected bank feed."""
     authorize(db, identity, business_id, {"owner", "accountant", "bookkeeper"})
     conn_row = (
         db.execute(
             text(
-                "SELECT * FROM app.connector_accounts "
-                "WHERE business_id = :bid AND id = :id FOR UPDATE"
+                "SELECT connector_kind, config_json, sync_cursor FROM app.connector_accounts "
+                "WHERE business_id = :bid AND id = :id"
             ),
             {"bid": business_id, "id": connector_id},
         )
@@ -288,120 +284,28 @@ def sync_live_bank_feed_connector(
     )
     if conn_row is None or conn_row["connector_kind"] not in {"plaid", "stripe_fc"}:
         raise DomainError("ERR_NOT_FOUND", "Bank feed connector not found.", 404)
-
-    cfg = dict(conn_row["config_json"] or {})
-    payload = body or {}
-    target_account_id = payload.get("ledger_account_id") or cfg.get("ledger_account_id")
-    if not target_account_id:
-        first_bank = db.scalar(
-            text(
-                "SELECT id FROM app.accounts "
-                "WHERE business_id = :bid AND kind IN ('asset', 'liability') AND active = true "
-                "ORDER BY code ASC LIMIT 1"
-            ),
-            {"bid": business_id},
+    if conn_row["connector_kind"] != "stripe_fc":
+        raise DomainError(
+            "ERR_FEED_UNSUPPORTED",
+            "Automatic Plaid import is not available. Import a CSV under Banking.",
+            409,
         )
-        if not first_bank:
-            raise DomainError(
-                "ERR_VALIDATION", "Create a bank or card account before syncing.", 422
-            )
-        target_account_id = str(first_bank)
+    target = body.ledger_account_id or dict(conn_row["config_json"] or {}).get("ledger_account_id")
+    if not target:
+        raise DomainError("ERR_VALIDATION", "Choose the bank or card account to import into.", 422)
+    try:
+        account_id = UUID(str(target))
+    except ValueError:
+        raise DomainError("ERR_VALIDATION", "The saved ledger account is invalid.", 422) from None
 
-    acc_uuid = UUID(str(target_account_id))
-    prev_cursor = str(conn_row["sync_cursor"] or "cursor-0")
-    next_cursor = (
-        f"cursor-{int(prev_cursor.split('-')[-1]) + 1}" if "-" in prev_cursor else "cursor-1"
+    _, token = bank_feed.stripe_credential(
+        db, request.app.state.settings, business_id, connector_id
     )
-
-    incoming_txns = payload.get("transactions")
-    if not isinstance(incoming_txns, list):
-        incoming_txns = [
-            {
-                "external_id": f"{conn_row['connector_kind']}-{connector_id}-txn-01",
-                "posted_date": date.today().isoformat(),
-                "description": "CLIENT SETTLEMENT WIRE",
-                "amount": "1240.00",
-            },
-            {
-                "external_id": f"{conn_row['connector_kind']}-{connector_id}-txn-02",
-                "posted_date": date.today().isoformat(),
-                "description": "CLOUD INFRASTRUCTURE CARD CHARGE",
-                "amount": "-285.00",
-            },
-        ]
-
-    imp_id = uuid4()
-    batch_hash = hashlib.sha256(
-        f"{connector_id}:{next_cursor}:{json.dumps(incoming_txns, sort_keys=True)}".encode()
-    ).hexdigest()
-    db.execute(
-        text(
-            """
-            INSERT INTO app.bank_imports (
-              id, business_id, account_id, filename, file_hash, imported_by
-            )
-            VALUES (:id, :bid, :aid, :fn, :fh, :uid)
-            ON CONFLICT (business_id, account_id, file_hash) DO NOTHING
-            """
-        ),
-        {
-            "id": imp_id,
-            "bid": business_id,
-            "aid": acc_uuid,
-            "fn": f"{conn_row['connector_kind']}-sync-{next_cursor}.json",
-            "fh": batch_hash,
-            "uid": identity.user.id,
-        },
+    feed = bank_feed.fetch_stripe(token, get_business(db, business_id))
+    _, rows, repeats = bank_feed.import_feed(
+        db, identity.user.id, business_id, account_id, "stripe_fc", feed
     )
-    resolved_imp_id = db.scalar(
-        text(
-            "SELECT id FROM app.bank_imports "
-            "WHERE business_id = :bid AND account_id = :aid AND file_hash = :fh"
-        ),
-        {"bid": business_id, "aid": acc_uuid, "fh": batch_hash},
-    )
-
-    created = 0
-    deduped = 0
-    for tx in incoming_txns:
-        ext_id = str(tx.get("external_id") or "").strip()
-        if not ext_id:
-            continue
-        exists = db.scalar(
-            text(
-                "SELECT id FROM app.bank_rows "
-                "WHERE business_id = :bid AND account_id = :aid AND external_id = :eid"
-            ),
-            {"bid": business_id, "aid": acc_uuid, "eid": ext_id},
-        )
-        if exists:
-            deduped += 1
-            continue
-        db.execute(
-            text(
-                """
-                INSERT INTO app.bank_rows (
-                  id, business_id, import_id, account_id, posted_date,
-                  description, amount, external_id, state
-                ) VALUES (
-                  :id, :bid, :iid, :aid, :pdt,
-                  :desc, :amt, :eid, 'for_review'
-                )
-                """
-            ),
-            {
-                "id": uuid4(),
-                "bid": business_id,
-                "iid": resolved_imp_id,
-                "aid": acc_uuid,
-                "pdt": date.fromisoformat(str(tx.get("posted_date") or date.today().isoformat())),
-                "desc": str(tx.get("description") or "Bank Feed Transaction")[:240],
-                "amt": _q2(tx.get("amount") or "0.00"),
-                "eid": ext_id,
-            },
-        )
-        created += 1
-
+    cursor = feed.items[0].external_id if feed.items else str(conn_row["sync_cursor"] or "")
     db.execute(
         text(
             """
@@ -410,7 +314,7 @@ def sync_live_bank_feed_connector(
             WHERE business_id = :bid AND id = :id
             """
         ),
-        {"cur": next_cursor, "bid": business_id, "id": connector_id},
+        {"cur": cursor, "bid": business_id, "id": connector_id},
     )
     db.execute(
         text(
@@ -419,7 +323,7 @@ def sync_live_bank_feed_connector(
               id, business_id, connector_account_id, connector_kind, direction,
               records_processed, records_created, records_deduplicated, status, summary_json
             ) VALUES (
-              :id, :bid, :cid, :kind, 'import',
+              :id, :bid, :cid, 'stripe_fc', 'import',
               :proc, :cre, :ded, 'completed', CAST(:sum AS jsonb)
             )
             """
@@ -428,19 +332,26 @@ def sync_live_bank_feed_connector(
             "id": uuid4(),
             "bid": business_id,
             "cid": connector_id,
-            "kind": conn_row["connector_kind"],
-            "proc": len(incoming_txns),
-            "cre": created,
-            "ded": deduped,
-            "sum": json.dumps({"cursor": next_cursor, "account_id": str(acc_uuid)}),
+            "proc": feed.received,
+            "cre": len(rows),
+            "ded": repeats,
+            "sum": json.dumps(
+                {
+                    "account_id": str(account_id),
+                    "ignored": feed.ignored,
+                    "more_available": feed.more_available,
+                }
+            ),
         },
     )
     return {
         "connector_id": str(connector_id),
-        "sync_cursor": next_cursor,
-        "records_processed": len(incoming_txns),
-        "records_created": created,
-        "records_deduplicated": deduped,
+        "sync_cursor": cursor,
+        "records_processed": feed.received,
+        "records_created": len(rows),
+        "records_deduplicated": repeats,
+        "records_ignored": feed.ignored,
+        "more_available": feed.more_available,
     }
 
 
@@ -964,6 +875,9 @@ def sync_cloud_drive_folder(
     }
 
 
+INBOUND_EMAIL_MAX_AGE_SECONDS = 300
+
+
 @router.post("/webhooks/inbound-email", status_code=201, dependencies=guarded("inbound_email"))
 async def inbound_invoice_email_webhook(
     request: Request,
@@ -976,11 +890,18 @@ async def inbound_invoice_email_webhook(
 
     secret = settings.inbound_email_webhook_secret
     secret_bytes = secret.get_secret_value().strip().encode("utf-8") if secret else b""
-    expected_sig = hmac.new(secret_bytes, raw_body, hashlib.sha256).hexdigest()
-    given_sig = (x_inbound_signature or "").strip().removeprefix("sha256=")
-    # A configured secret is required.
-    if not secret_bytes or not hmac.compare_digest(
-        given_sig.encode("utf-8"), expected_sig.encode("ascii")
+    # Header "t=<unix seconds>,v1=<HMAC-SHA256 of '<t>.<body>'>": a configured secret,
+    # a valid signature and a recent timestamp are all required.
+    fields = dict(
+        part.split("=", 1) for part in (x_inbound_signature or "").split(",") if "=" in part
+    )
+    stamp = fields.get("t", "")
+    expected_sig = hmac.new(secret_bytes, f"{stamp}.".encode() + raw_body, hashlib.sha256)
+    if (
+        not secret_bytes
+        or not stamp.isdigit()
+        or abs(time.time() - int(stamp)) > INBOUND_EMAIL_MAX_AGE_SECONDS
+        or not hmac.compare_digest(fields.get("v1", "").encode(), expected_sig.hexdigest().encode())
     ):
         raise DomainError("ERR_AUTH", "Invalid inbound email webhook signature.", 401)
 
@@ -988,7 +909,7 @@ async def inbound_invoice_email_webhook(
     recipient = str(payload.get("to") or payload.get("recipient") or "").strip().lower()
     sender = str(payload.get("from") or payload.get("sender") or "").strip().lower()
     subject = str(payload.get("subject") or "").strip()[:240]
-    msg_id = str(payload.get("message_id") or uuid4().hex).strip()[:160]
+    msg_id = str(payload.get("message_id") or "").strip()[:160]
     body_text = str(payload.get("text") or payload.get("raw_text") or subject)
     spf_dkim_ok = payload.get("spf_dkim_passed") is True
 
@@ -1009,6 +930,9 @@ async def inbound_invoice_email_webhook(
             bid = UUID(str(found))
     if bid is None:
         raise DomainError("ERR_NOT_FOUND", "Target workspace inbox not found.", 404)
+    if not msg_id:
+        # The message ID is what makes a repeated delivery recognisable as a duplicate.
+        raise DomainError("ERR_VALIDATION", "The email has no message ID.", 422)
 
     # Resolve workspace owner to set RLS context cleanly
     owner_id = db.scalar(

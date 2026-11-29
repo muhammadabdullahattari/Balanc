@@ -24,6 +24,7 @@ import {
   Table,
 } from "../components/ui";
 import { useAccess, useBusiness } from "./context";
+import { FeedAccountSelect } from "./feed-account-select";
 
 function humanize(value: string | null | undefined): string {
   if (!value) return "—";
@@ -42,7 +43,7 @@ function channelName(value: string | null | undefined): string {
 
 function railLabel(value: string | null | undefined): string {
   const key = (value || "").toLowerCase();
-  if (key === "stripe_live") return "Stripe payout";
+  if (key === "stripe_live") return "Stripe payout (no longer offered)";
   if (key === "ach_nacha") return "US bank transfer (ACH)";
   if (key === "swift_wire") return "International wire";
   return humanize(value);
@@ -173,14 +174,15 @@ interface PortalsData {
   }>;
 }
 
+type PaymentRail = "ach_nacha" | "swift_wire";
+
 interface PaymentsData {
   controls: {
     kill_switch_active: boolean;
     kill_switch_reason: string;
     single_payment_limit: string;
     dual_approval_threshold: string;
-    default_rail: "stripe_live" | "ach_nacha" | "swift_wire";
-    stripe_live_available: boolean;
+    default_rail: PaymentRail;
   };
   open_bills?: Array<{
     id: string;
@@ -521,7 +523,7 @@ export function MultichannelReminders({
                 <input
                   name="whatsapp_phone_number_id"
                   placeholder={
-                    cs?.whatsapp_phone_number_id || "e.g. 1391722684032246"
+                    cs?.whatsapp_phone_number_id || "e.g. 100000000000001"
                   }
                 />
               </Field>
@@ -1033,11 +1035,7 @@ export function SupplierPortalConnectors() {
   const path = { business_id: b.id };
   const [vendorName, setVendorName] = useState("");
   const [portalKind, setPortalKind] = useState<
-    | "web_totp"
-    | "api_stripe"
-    | "utility_portal"
-    | "telecom_portal"
-    | "cloud_portal"
+    "web_totp" | "utility_portal" | "telecom_portal" | "cloud_portal"
   >("web_totp");
   const [portalUrl, setPortalUrl] = useState("");
   const [loginUsername, setLoginUsername] = useState("");
@@ -1135,10 +1133,10 @@ export function SupplierPortalConnectors() {
             body: {
               external_invoice_id: syncInvoiceNumber.trim(),
               invoice_number: syncInvoiceNumber.trim(),
-              total_amount: syncTotalAmount || "425.00",
-              tax_amount: syncTaxAmount || "25.00",
+              // Empty amount: fetch the invoice from the portal instead.
+              total_amount: syncTotalAmount.trim() || null,
+              tax_amount: syncTaxAmount.trim() || null,
               currency: b.currency || "USD",
-              simulate_portal_changed: false,
             },
           },
         ),
@@ -1153,7 +1151,7 @@ export function SupplierPortalConnectors() {
       },
     onSuccess: (res) => {
       setSyncMessage(
-        `Signed in to the supplier portal and imported invoice ${res.invoice_number} (${res.currency} ${res.total_amount}) as a draft bill for your review. Status: ${humanize(res.status)}.`,
+        `Saved invoice ${res.invoice_number} (${res.currency} ${res.total_amount}) as a draft bill for your review. Status: ${humanize(res.status)}.`,
       );
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "p3-supplier-portals"],
@@ -1212,7 +1210,6 @@ export function SupplierPortalConnectors() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Supplier portals</h2>
         <p className="muted">
           Connect your suppliers' billing portals (utilities, telecom, software
           and cloud providers) so their invoices are fetched automatically and
@@ -1256,17 +1253,6 @@ export function SupplierPortalConnectors() {
           >
             Quick fill: Utility provider
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              setVendorName("Stripe Vendor Billing API");
-              setPortalKind("api_stripe");
-              setPortalUrl("https://api.stripe.com/v1/invoices");
-            }}
-          >
-            Quick fill: Stripe invoices
-          </Button>
         </div>
         <ErrorNotice
           error={createPortalMutation.error || generateSeedMutation.error}
@@ -1287,7 +1273,6 @@ export function SupplierPortalConnectors() {
                 setPortalKind(
                   e.target.value as
                     | "web_totp"
-                    | "api_stripe"
                     | "utility_portal"
                     | "telecom_portal"
                     | "cloud_portal",
@@ -1304,9 +1289,6 @@ export function SupplierPortalConnectors() {
                 Telecom provider (phone, internet)
               </option>
               <option value="cloud_portal">Cloud or software provider</option>
-              <option value="api_stripe">
-                Stripe invoices (direct connection)
-              </option>
             </select>
           </Field>
           <Field label="Portal login web address">
@@ -1589,9 +1571,18 @@ export function HumanApprovedSupplierPayments() {
   const [bankName, setBankName] = useState("");
   const [routing, setRouting] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
-  const [rail, setRail] = useState<"stripe_live" | "ach_nacha" | "swift_wire">(
-    "stripe_live",
-  );
+  const [rail, setRail] = useState<PaymentRail>("ach_nacha");
+  const [billId, setBillId] = useState<string | null>(null);
+  const [verifyBeneficiary, setVerifyBeneficiary] = useState<
+    PaymentsData["beneficiaries"][number] | null
+  >(null);
+  const [verificationNote, setVerificationNote] = useState("");
+  const [sentPayment, setSentPayment] = useState<
+    PaymentsData["payments"][number] | null
+  >(null);
+  const [bankReference, setBankReference] = useState("");
+  const [valueDate, setValueDate] = useState("");
+  const [paidFrom, setPaidFrom] = useState("");
 
   const [selectedBeneficiaryId, setSelectedBeneficiaryId] = useState("");
   const [billRef, setBillRef] = useState("");
@@ -1630,7 +1621,7 @@ export function HumanApprovedSupplierPayments() {
                 query.data?.controls.single_payment_limit || "50000.00",
               dual_approval_threshold:
                 query.data?.controls.dual_approval_threshold || "5000.00",
-              default_rail: query.data?.controls.default_rail || "stripe_live",
+              default_rail: query.data?.controls.default_rail || "ach_nacha",
             },
           },
         ),
@@ -1658,9 +1649,6 @@ export function HumanApprovedSupplierPayments() {
               account_number: accountNumber,
               currency: b.currency || "USD",
               rail,
-              out_of_band_verified: true,
-              verification_reference:
-                "Verified via vendor callback & signed W-9/IBAN letter",
             },
           },
         ),
@@ -1684,6 +1672,7 @@ export function HumanApprovedSupplierPayments() {
           {
             params: { path },
             body: {
+              bill_id: billId,
               bill_reference: billRef,
               supplier_name: benObj?.supplier_name || supplierName,
               beneficiary_id: benId,
@@ -1710,37 +1699,93 @@ export function HumanApprovedSupplierPayments() {
     },
   });
 
-  const approveAndExecute = useMutation({
-    mutationFn: async (paymentId: string) =>
-      (await result(
+  const refresh = () =>
+    void queryClient.invalidateQueries({
+      queryKey: [...keys.business(b.id), "p3-supplier-payments"],
+    });
+
+  const accounts = useQuery({
+    queryKey: [...keys.business(b.id), "accounts"],
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/accounts", {
+          signal,
+          params: { path, query: { limit: 200 } },
+        }),
+      ),
+  });
+  const bankAccounts = (accounts.data?.items ?? []).filter(
+    (a) => a.active && !a.control && a.kind === "asset",
+  );
+
+  const verify = useMutation({
+    mutationFn: async (ben: PaymentsData["beneficiaries"][number]) =>
+      result(
         api.POST(
-          "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve-and-execute",
+          "/api/v1/businesses/{business_id}/p3/supplier-payments/beneficiaries/{beneficiary_id}/verify",
           {
-            params: { path: { business_id: b.id, payment_id: paymentId } },
+            params: { path: { business_id: b.id, beneficiary_id: ben.id } },
             body: {
-              step_up_code: stepUpCode,
-              approval_note: "Human-approved with step-up 2FA verification",
+              verification_reference: verificationNote.trim(),
+              expected_version: ben.version,
             },
           },
         ),
+      ),
+    onSuccess: () => {
+      setVerifyBeneficiary(null);
+      setVerificationNote("");
+      refresh();
+    },
+  });
+
+  const approve = useMutation({
+    mutationFn: async (paymentId: string) =>
+      (await result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve",
+          {
+            params: { path: { business_id: b.id, payment_id: paymentId } },
+            body: { step_up_code: stepUpCode.trim(), approval_note: "" },
+          },
+        ),
       )) as unknown as {
-        id: string;
         state: string;
-        provider_reference: string;
+        export_reference: string;
         remittance_advice: string;
         message?: string;
       },
     onSuccess: (res) => {
-      if (res.remittance_advice) {
-        setActiveRemittance(res.remittance_advice);
-      }
+      setStepUpCode("");
+      if (res.remittance_advice) setActiveRemittance(res.remittance_advice);
       setStatusNotice(
         res.message ||
-          `Payment approved. Status: ${humanize(res.state)}.${res.provider_reference ? ` Reference: ${res.provider_reference}.` : ""}`,
+          `Approved. Send the instruction ${res.export_reference} through your bank, then record the bank's confirmation here. Nothing has been paid or posted yet.`,
       );
-      void queryClient.invalidateQueries({
-        queryKey: [...keys.business(b.id), "p3-supplier-payments"],
-      });
+      refresh();
+    },
+  });
+
+  const confirmSent = useMutation({
+    mutationFn: async (paymentId: string) =>
+      result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/confirm-sent",
+          {
+            params: { path: { business_id: b.id, payment_id: paymentId } },
+            body: {
+              bank_reference: bankReference.trim(),
+              value_date: valueDate,
+              bank_account_id: paidFrom,
+            },
+          },
+        ),
+      ),
+    onSuccess: () => {
+      setSentPayment(null);
+      setBankReference("");
+      setStatusNotice("Bank confirmation recorded. The bill is now paid.");
+      refresh();
     },
   });
 
@@ -1749,12 +1794,12 @@ export function HumanApprovedSupplierPayments() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Supplier payments</h2>
         <p className="muted">
-          Prepare supplier payments, then have an owner or accountant approve
-          them. Nothing is paid until a person approves it with a verification
-          code. Start by adding the supplier's bank details, then prepare a
-          payment.
+          Add the supplier's bank details and have a second person verify them.
+          Prepare a payment, and someone other than the preparer approves it
+          with an authenticator code. Approval gives you a bank instruction to
+          send through your own bank. The bill is marked paid only after you
+          record the bank's confirmation.
         </p>
         {ctrl && (
           <div
@@ -1772,10 +1817,6 @@ export function HumanApprovedSupplierPayments() {
             <Badge>Single payment limit: ${ctrl.single_payment_limit}</Badge>
             <Badge>
               Two approvals needed above: ${ctrl.dual_approval_threshold}
-            </Badge>
-            <Badge>
-              Stripe:{" "}
-              {ctrl.stripe_live_available ? "Connected" : "Not connected yet"}
             </Badge>
             {canApprove && (
               <Button
@@ -1840,8 +1881,9 @@ export function HumanApprovedSupplierPayments() {
         <h3>Add a supplier's bank details</h3>{" "}
         <p className="muted">
           {" "}
-          Save the bank account you will pay. Confirm the details with the
-          supplier directly (for example by phone) before saving.{" "}
+          Save the bank account you will pay. Someone else then confirms the
+          details with the supplier directly (for example by phone) and marks
+          them verified.{" "}
         </p>
         <ErrorNotice error={createBeneficiary.error} />
         <div className="form-grid">
@@ -1888,13 +1930,8 @@ export function HumanApprovedSupplierPayments() {
           <Field label="How you will pay">
             <select
               value={rail}
-              onChange={(e) =>
-                setRail(
-                  e.target.value as "stripe_live" | "ach_nacha" | "swift_wire",
-                )
-              }
+              onChange={(e) => setRail(e.target.value as PaymentRail)}
             >
-              <option value="stripe_live">Stripe payout</option>
               <option value="ach_nacha">US bank transfer (ACH)</option>
               <option value="swift_wire">International wire</option>
             </select>
@@ -1906,13 +1943,89 @@ export function HumanApprovedSupplierPayments() {
         >
           Save bank details
         </Button>
+        {query.data && query.data.beneficiaries.length > 0 && (
+          <Table
+            caption="Saved bank details"
+            rows={query.data.beneficiaries}
+            rowKey={(ben) => ben.id}
+            columns={[
+              { label: "Supplier", render: (ben) => ben.supplier_name },
+              {
+                label: "Account",
+                render: (ben) =>
+                  `${ben.bank_name} ${ben.account_number_masked}`,
+              },
+              {
+                label: "Status",
+                render: (ben) => (
+                  <Badge>
+                    {ben.out_of_band_verified ? "Verified" : "Needs verifying"}
+                  </Badge>
+                ),
+              },
+              {
+                label: "Action",
+                render: (ben) =>
+                  !ben.out_of_band_verified && canApprove ? (
+                    <Button
+                      variant="secondary"
+                      onClick={() => setVerifyBeneficiary(ben)}
+                    >
+                      Verify
+                    </Button>
+                  ) : null,
+              },
+            ]}
+          />
+        )}
+        {verifyBeneficiary && (
+          <Modal
+            open={true}
+            title="Verify bank details"
+            description="Confirm these details with the supplier using contact details you already hold, not ones sent with the request."
+            onClose={() => setVerifyBeneficiary(null)}
+          >
+            <div className="stack" style={{ gap: "12px" }}>
+              <p>
+                {verifyBeneficiary.supplier_name}: {verifyBeneficiary.bank_name}{" "}
+                · {verifyBeneficiary.routing_or_swift} ·{" "}
+                {verifyBeneficiary.account_number_masked}
+              </p>
+              <ErrorNotice error={verify.error} />
+              <Field label="How you checked">
+                <input
+                  value={verificationNote}
+                  onChange={(e) => setVerificationNote(e.target.value)}
+                  placeholder="e.g. Called the supplier on the number in our files"
+                />
+              </Field>
+              <div className="p3-modal-actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setVerifyBeneficiary(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  disabled={verificationNote.trim().length < 3}
+                  busy={verify.isPending}
+                  onClick={() => verify.mutate(verifyBeneficiary)}
+                >
+                  Mark verified
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        )}
       </div>
 
       <div className="panel">
         <h3>Prepare a payment</h3>
         <p className="muted">
           Choose an open supplier bill (or type a reference), pick the
-          supplier's saved bank details and enter the amount. The payment is
+          supplier's verified bank details and enter the amount. The payment is
           only a draft until someone approves it.
         </p>
         <ErrorNotice error={preparePayment.error} />
@@ -1924,6 +2037,7 @@ export function HumanApprovedSupplierPayments() {
                 const chosen = (query.data?.open_bills || []).find(
                   (ob) => `${ob.source}:${ob.id}` === e.target.value,
                 );
+                setBillId(chosen?.source === "ledger_bill" ? chosen.id : null);
                 if (chosen) {
                   setBillRef(chosen.bill_reference);
                   setPayAmount(chosen.amount);
@@ -1975,7 +2089,10 @@ export function HumanApprovedSupplierPayments() {
             {" "}
             <input
               value={billRef}
-              onChange={(e) => setBillRef(e.target.value)}
+              onChange={(e) => {
+                setBillRef(e.target.value);
+                setBillId(null);
+              }}
               placeholder="e.g. INV-2026-114"
             />
           </Field>
@@ -1992,13 +2109,8 @@ export function HumanApprovedSupplierPayments() {
           <Field label="Payment method">
             <select
               value={rail}
-              onChange={(e) =>
-                setRail(
-                  e.target.value as "stripe_live" | "ach_nacha" | "swift_wire",
-                )
-              }
+              onChange={(e) => setRail(e.target.value as PaymentRail)}
             >
-              <option value="stripe_live">Stripe payout</option>
               <option value="ach_nacha">US bank transfer (ACH)</option>
               <option value="swift_wire">International wire</option>
             </select>
@@ -2018,24 +2130,16 @@ export function HumanApprovedSupplierPayments() {
           <h3>Approve payments</h3>
           <p className="muted">
             {" "}
-            Payments wait here until an owner or accountant approves them. Enter
-            your approval code to release a payment.{" "}
+            An owner or accountant who did not prepare a payment approves it.
+            Then send the bank instruction and record the bank's
+            confirmation.{" "}
           </p>{" "}
-          <ErrorNotice error={approveAndExecute.error} />
+          <ErrorNotice error={approve.error} />
           {statusNotice && (
             <p role="status" className="success-text">
               {statusNotice}
             </p>
           )}
-          <div style={{ maxWidth: "360px", marginBottom: "14px" }}>
-            <Field label="Approval code (from your authenticator app)">
-              <input
-                value={stepUpCode}
-                onChange={(e) => setStepUpCode(e.target.value)}
-                placeholder="6-digit code"
-              />
-            </Field>
-          </div>
           <Table
             caption="Supplier payments"
             rows={query.data.payments}
@@ -2060,7 +2164,9 @@ export function HumanApprovedSupplierPayments() {
                 render: (p) =>
                   p.provider_reference ||
                   p.failure_reason ||
-                  "Awaiting approval",
+                  (p.state === "first_approved"
+                    ? "Waiting for a second approval"
+                    : "Waiting for approval"),
               },
               {
                 label: "Recorded in your books",
@@ -2073,14 +2179,19 @@ export function HumanApprovedSupplierPayments() {
                     {(p.state === "prepared" || p.state === "first_approved") &&
                       canApprove && (
                         <Button
-                          busy={approveAndExecute.isPending}
+                          busy={approve.isPending}
                           onClick={() => setConfirmPayment(p)}
                         >
                           {p.state === "first_approved"
-                            ? "Give final approval and pay"
-                            : "Approve and pay"}
+                            ? "Give final approval"
+                            : "Approve"}
                         </Button>
                       )}
+                    {p.state === "approved" && (
+                      <Button onClick={() => setSentPayment(p)}>
+                        Record bank confirmation
+                      </Button>
+                    )}
                     {p.remittance_advice && (
                       <Button
                         variant="secondary"
@@ -2098,14 +2209,10 @@ export function HumanApprovedSupplierPayments() {
             <Modal
               open={true}
               title="Approve supplier payment"
-              description="Check the bank details below and enter your approval code to release the payment."
+              description="Check the details below. Approving creates the bank instruction; it does not send money."
               onClose={() => setConfirmPayment(null)}
             >
               <div className="stack" style={{ gap: "12px" }}>
-                <p className="muted">
-                  Check the bank details and enter your approval code before
-                  releasing the payment.
-                </p>
                 <div
                   className="panel"
                   style={{
@@ -2142,6 +2249,8 @@ export function HumanApprovedSupplierPayments() {
                     value={stepUpCode}
                     onChange={(e) => setStepUpCode(e.target.value)}
                     placeholder="6-digit code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
                     autoFocus
                   />
                 </Field>
@@ -2161,15 +2270,75 @@ export function HumanApprovedSupplierPayments() {
                   </Button>
                   <Button
                     type="button"
-                    disabled={!stepUpCode.trim()}
-                    busy={approveAndExecute.isPending}
+                    disabled={!/^[0-9]{6}$/.test(stepUpCode.trim())}
+                    busy={approve.isPending}
                     onClick={() => {
-                      approveAndExecute.mutate(confirmPayment.id, {
+                      approve.mutate(confirmPayment.id, {
                         onSuccess: () => setConfirmPayment(null),
                       });
                     }}
                   >
-                    Approve payment
+                    Approve
+                  </Button>
+                </div>
+              </div>
+            </Modal>
+          )}
+          {sentPayment && (
+            <Modal
+              open={true}
+              title="Record bank confirmation"
+              description="Use the details on your bank's confirmation. This posts the payment and marks the bill paid."
+              onClose={() => setSentPayment(null)}
+            >
+              <div className="stack" style={{ gap: "12px" }}>
+                <p>
+                  {sentPayment.supplier_name} · {sentPayment.currency}{" "}
+                  {sentPayment.amount} · {sentPayment.provider_reference}
+                </p>
+                <ErrorNotice error={confirmSent.error ?? accounts.error} />
+                <Field label="Bank reference">
+                  <input
+                    value={bankReference}
+                    onChange={(e) => setBankReference(e.target.value)}
+                    placeholder="Reference on the bank confirmation"
+                  />
+                </Field>
+                <Field label="Date the bank sent it">
+                  <input
+                    type="date"
+                    value={valueDate}
+                    onChange={(e) => setValueDate(e.target.value)}
+                  />
+                </Field>
+                <Field label="Paid from">
+                  <select
+                    value={paidFrom}
+                    onChange={(e) => setPaidFrom(e.target.value)}
+                  >
+                    <option value="">Choose a bank account</option>
+                    {bankAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} · {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <div className="p3-modal-actions">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setSentPayment(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={!bankReference.trim() || !valueDate || !paidFrom}
+                    busy={confirmSent.isPending}
+                    onClick={() => confirmSent.mutate(sentPayment.id)}
+                  >
+                    Record and post
                   </Button>
                 </div>
               </div>
@@ -2315,7 +2484,6 @@ export function ReconciliationSlaDashboard() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Daily reconciliation</h2>
         <p className="muted">
           Track how close you are to finishing your daily reconciliation:
           unchecked bank transactions, bills missing receipts, drafts waiting
@@ -2497,11 +2665,12 @@ export function PayoutReconciliationHub() {
     | "square_payouts"
   >("stripe_financial_connections");
   const [payoutRef, setPayoutRef] = useState("");
-  const [grossSales, setGrossSales] = useState("2000.00");
-  const [processingFee, setProcessingFee] = useState("62.50");
-  const [refundAmount, setRefundAmount] = useState("75.00");
-  const [taxWithheld, setTaxWithheld] = useState("20.00");
+  const [grossSales, setGrossSales] = useState("");
+  const [processingFee, setProcessingFee] = useState("");
+  const [refundAmount, setRefundAmount] = useState("");
+  const [taxWithheld, setTaxWithheld] = useState("");
   const [payoutNotice, setPayoutNotice] = useState("");
+  const [feedAccount, setFeedAccount] = useState("");
 
   const query = useQuery({
     queryKey: [...keys.business(b.id), "p3-payout-reconciliation"],
@@ -2556,16 +2725,28 @@ export function PayoutReconciliationHub() {
           "/api/v1/businesses/{business_id}/p3/payout-reconciliation/sync-bank-feed",
           {
             params: { path },
-            body: { provider },
+            body: { provider, bank_account_id: feedAccount },
           },
         ),
       )) as unknown as {
         imported_count: number;
         skipped_duplicates: number;
+        ignored_count: number;
+        more_available: boolean;
       },
     onSuccess: (res) => {
       setPayoutNotice(
-        `Imported ${res.imported_count} bank transaction(s) (${res.skipped_duplicates} duplicate(s) skipped).`,
+        [
+          `Imported ${res.imported_count} bank transaction(s) (${res.skipped_duplicates} duplicate(s) skipped).`,
+          res.ignored_count
+            ? `${res.ignored_count} could not be imported, for example because of another currency.`
+            : "",
+          res.more_available
+            ? "Older transactions remain at the provider. Import a CSV to add them."
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "p3-payout-reconciliation"],
@@ -2586,9 +2767,9 @@ export function PayoutReconciliationHub() {
               provider,
               currency: b.currency || "USD",
               gross_sales_amount: grossSales,
-              processing_fee_amount: processingFee,
-              refund_dispute_amount: refundAmount,
-              tax_withheld_amount: taxWithheld,
+              processing_fee_amount: processingFee || "0.00",
+              refund_dispute_amount: refundAmount || "0.00",
+              tax_withheld_amount: taxWithheld || "0.00",
               idempotency_key: "",
             },
           },
@@ -2636,11 +2817,13 @@ export function PayoutReconciliationHub() {
           >
             Bank feed:{" "}
             {query.data?.feed_status.stripe_financial_connections_live
-              ? "Live connection"
-              : "Ready"}
+              ? "Stripe connected"
+              : "Not connected"}
           </Badge>
+          <FeedAccountSelect value={feedAccount} onChange={setFeedAccount} />
           <Button
             variant="secondary"
+            disabled={!feedAccount}
             busy={syncFeedMutation.isPending}
             onClick={() => syncFeedMutation.mutate()}
           >
@@ -2908,7 +3091,6 @@ export function VoiceNoteInstructionReview() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Voice notes</h2>
         <p className="muted">
           Upload a voice memo or type a quick spoken note to turn bills,
           expenses, and invoices into drafts for your accountant to review.
@@ -3167,7 +3349,6 @@ export function TenantEncryptionKeyVault() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Data encryption</h2>
         <p className="muted">
           Saved supplier logins, tokens, and sensitive workspace secrets are
           protected with a dedicated encryption key for this business. You can
@@ -3529,13 +3710,13 @@ export function AccountingExpansionHub() {
   >("contract_revenue_schedule");
   const [reference, setReference] = useState("");
   const [counterparty, setCounterparty] = useState("");
-  const [totalAmount, setTotalAmount] = useState("12000.00");
+  const [totalAmount, setTotalAmount] = useState("");
   const [months, setMonths] = useState(12);
   const [installmentNum, setInstallmentNum] = useState(1);
-  const [employerTax, setEmployerTax] = useState("850.00");
-  const [employeeWithholding, setEmployeeWithholding] = useState("1400.00");
-  const [benefitsDeduction, setBenefitsDeduction] = useState("400.00");
-  const [settledAmount, setSettledAmount] = useState("11700.00");
+  const [employerTax, setEmployerTax] = useState("");
+  const [employeeWithholding, setEmployeeWithholding] = useState("");
+  const [benefitsDeduction, setBenefitsDeduction] = useState("");
+  const [settledAmount, setSettledAmount] = useState("");
   const [resolutionPolicy, setResolutionPolicy] = useState<
     "early_payment_discount" | "bank_fee_writeoff" | "disputed_credit_memo"
   >("early_payment_discount");
@@ -3581,15 +3762,15 @@ export function AccountingExpansionHub() {
             params: { path },
             body: {
               workflow_kind: workflowKind,
-              reference: reference || "SCHED-01",
-              counterparty_name: counterparty || "Customer / Payroll",
+              reference: reference.trim(),
+              counterparty_name: counterparty.trim(),
               currency: b.currency || "USD",
               total_amount: totalAmount,
               months,
               installment_number: installmentNum,
-              employer_tax_amount: employerTax,
-              employee_withholding_amount: employeeWithholding,
-              benefits_deduction_amount: benefitsDeduction,
+              employer_tax_amount: employerTax || "0.00",
+              employee_withholding_amount: employeeWithholding || "0.00",
+              benefits_deduction_amount: benefitsDeduction || "0.00",
               settled_amount:
                 workflowKind === "short_pay_resolution" ? settledAmount : null,
               resolution_policy: resolutionPolicy,
@@ -4008,9 +4189,9 @@ export function P4EnterpriseOperationsHub() {
   const [hardQuotaEnforcement, setHardQuotaEnforcement] = useState(true);
   const [alertThresholdPercent, setAlertThresholdPercent] = useState("80");
   const [runbookOwner, setRunbookOwner] = useState("");
-  const [pagesCount, setPagesCount] = useState("1200");
-  const [aiCostUsd, setAiCostUsd] = useState("14.40");
-  const [storageMb, setStorageMb] = useState("240.00");
+  const [pagesCount, setPagesCount] = useState("");
+  const [aiCostUsd, setAiCostUsd] = useState("");
+  const [storageMb, setStorageMb] = useState("");
   const [simulateNoisyNeighbor, setSimulateNoisyNeighbor] = useState(false);
   const [opsNotice, setOpsNotice] = useState("");
 
@@ -4095,7 +4276,7 @@ export function P4EnterpriseOperationsHub() {
           {
             params: { path },
             body: {
-              pages_count: Math.max(1, Number(pagesCount) || 1200),
+              pages_count: Number(pagesCount) || 0,
               ai_cost_usd: aiCostUsd || "0.00",
               storage_mb: storageMb || "0.00",
               simulate_noisy_neighbor: simulateNoisyNeighbor,
@@ -4712,7 +4893,7 @@ export function P4BulkIngestionHub() {
     | "supplier_portal_bulk"
     | "multi_entity_box_import"
   >("archive_backfill_zip");
-  const [totalPages, setTotalPages] = useState("2500");
+  const [totalPages, setTotalPages] = useState("");
   const [tenantConcurrencySlots, setTenantConcurrencySlots] = useState("8");
   const [bulkNotice, setBulkNotice] = useState("");
 
@@ -4763,7 +4944,7 @@ export function P4BulkIngestionHub() {
             batch_reference: batchReference || "ARCHIVE-IMPORT",
             worker_lane: workerLane,
             source_channel: sourceChannel,
-            total_pages: Math.max(1, Number(totalPages) || 2500),
+            total_pages: Number(totalPages) || 0,
             tenant_concurrency_slots: Math.min(
               64,
               Math.max(1, Number(tenantConcurrencySlots) || 8),
@@ -4811,7 +4992,6 @@ export function P4BulkIngestionHub() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Bulk document import</h2>
         <p className="muted">
           Import large historical archives of PDFs, invoices, and receipts in
           the background without slowing down everyday work for your team.
@@ -5813,7 +5993,6 @@ export function P4GroupConsolidationHub() {
   return (
     <div className="stack">
       <div className="panel">
-        <h2>Group reporting</h2>
         <p className="muted">
           Combine financial results across multiple companies or subsidiaries,
           convert foreign currencies into your reporting currency, and remove

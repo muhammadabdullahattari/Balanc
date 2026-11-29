@@ -12,6 +12,7 @@ import httpx
 import pytest
 from alembic import command as migrations
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 from psycopg import errors, sql
 from pydantic import SecretStr
@@ -26,6 +27,8 @@ from test_phase3_integration import command, invoice, setup
 from ledgerpilot.documents import storage
 from ledgerpilot.local_setup import ROOT, FileSettings, connect, credential_url, read_values
 from ledgerpilot.main import create_app
+
+HEAD = ScriptDirectory(str(ROOT / "backend/migrations")).get_current_head()
 
 # ruff: noqa: F811 -- shared real-service fixtures
 pytestmark = pytest.mark.skipif(
@@ -206,7 +209,7 @@ def test_previous_supported_schema_upgrades_without_losing_identity(
                 db.execute(
                     "UPDATE app.users SET email=%s WHERE id=%s", ("other@example.com", user_id)
                 )
-            assert db.execute("SELECT version_num FROM app.alembic_version").fetchone() == ("0047",)
+            assert db.execute("SELECT version_num FROM app.alembic_version").fetchone() == (HEAD,)
     finally:
         assert name.startswith("ledgerpilot_upgrade_")
         with connect(admin_url) as db:
@@ -339,7 +342,7 @@ async def test_synthetic_backup_restores_rows_grants_rls_and_financial_reads(
                     "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user"
                 ).fetchone() == (False,)
                 assert db.execute("SELECT version_num FROM app.alembic_version").fetchone() == (
-                    "0047",
+                    HEAD,
                 )
             restored_root = tmp_path / "restored-evidence"
             shutil.copytree(evidence_backup, restored_root)

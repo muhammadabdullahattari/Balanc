@@ -93,10 +93,10 @@ def test_phase3_sla_status_and_voice_note_nlu_extraction() -> None:
 def test_whatsapp_and_slack_sandbox_dispatch_in_test_env() -> None:
     settings = Settings(app_env="test")
     wa_id, wa_meta = _send_whatsapp_cloud_message(
-        settings, "+923412685261", "Overdue bill reminder", "hello_world"
+        settings, "+15550100001", "Overdue bill reminder", "hello_world"
     )
     assert wa_id.startswith("wamid.sandbox.")
-    assert wa_meta["recipient"] == "923412685261"
+    assert wa_meta["recipient"] == "15550100001"
 
     slack_id, slack_meta = _send_slack_reminder_message(
         settings, "#all-balanc", "Overdue bill reminder"
@@ -105,21 +105,20 @@ def test_whatsapp_and_slack_sandbox_dispatch_in_test_env() -> None:
     assert slack_meta["channel"] == "#all-balanc"
 
 
-def test_remittance_advice_formats_for_stripe_ach_and_swift() -> None:
-    stripe_remit = _build_remittance_advice(
-        rail="stripe_live",
-        provider_ref="pi_3Test12345",
-        supplier_name="Amazon Web Services",
-        bill_reference="BILL-AWS-101",
-        amount=Decimal("425.00"),
-        currency="USD",
-        bank_name="Stripe Treasury",
-        routing_or_swift="021000021",
-        account_masked="••••4321",
-        approved_by="owner@balanc.local",
-    )
-    assert "STRIPE TREASURY & PAYOUT REMITTANCE ADVICE" in stripe_remit
-    assert "pi_3Test12345" in stripe_remit
+def test_remittance_advice_formats_for_bank_rails_only() -> None:
+    with pytest.raises(ValueError):
+        _build_remittance_advice(
+            rail="stripe_live",
+            provider_ref="x",
+            supplier_name="x",
+            bill_reference="x",
+            amount=Decimal("1.00"),
+            currency="USD",
+            bank_name="x",
+            routing_or_swift="x",
+            account_masked="x",
+            approved_by="x",
+        )
 
     ach_remit = _build_remittance_advice(
         rail="ach_nacha",
@@ -151,30 +150,13 @@ def test_remittance_advice_formats_for_stripe_ach_and_swift() -> None:
     assert ":23B:CRED" in swift_remit
 
 
-def test_p3_cde_live_stripe_slack_and_whatsapp_integration_with_totp() -> None:
-    """Verify the live provider helpers and 32-char TOTP portal authenticator."""
-    from ledgerpilot.workspace.p3_automation import _execute_live_stripe_supplier_settlement
-
+def test_p3_portal_totp_seed() -> None:
+    """Verify the 32-char TOTP portal authenticator."""
     # 1. 32-character TOTP seed calculation for Method B Supplier Portals
     portal_seed = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
     totp_code, rem = compute_totp_code(portal_seed)
     assert len(totp_code) == 6 and totp_code.isdigit()
     assert 1 <= rem <= 30
-
-    # 2. Test-mode deterministic Stripe settlement rail
-    test_settings = Settings(app_env="test")
-    pi_id, payload = _execute_live_stripe_supplier_settlement(
-        settings=test_settings,
-        amount=Decimal("425.00"),
-        currency="USD",
-        supplier_name="Amazon Web Services Inc.",
-        bill_reference="BILL-AWS-2026-114",
-        beneficiary_account_masked="••••4321",
-        idempotency_key="test-idem-key-114",
-    )
-    assert pi_id.startswith("pi_")
-    assert payload["status"] == "succeeded"
-    assert payload["amount_cents"] == 42500
 
 
 def test_p3_live_provider_http_and_multifernet_rotation(
@@ -188,8 +170,6 @@ def test_p3_live_provider_http_and_multifernet_rotation(
 
     from cryptography.fernet import Fernet
     from pydantic import SecretStr
-
-    from ledgerpilot.workspace.p3_automation import _execute_live_stripe_supplier_settlement
 
     # 1. SEC-06: MultiFernet rotation allows decrypting secrets encrypted with session_signing_key
     # even after dedicated evidence_encryption_key / mfa_encryption_key are configured
@@ -246,14 +226,24 @@ def test_p3_live_provider_http_and_multifernet_rotation(
         return _FakeResp({"ok": True})
 
     monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen_ok)
+    from ledgerpilot.shared import outbound
+
+    sent: list[str] = []
+
+    def _send_ok(method: str, url: str, **kwargs: object) -> outbound.Reply:
+        sent.append(url)
+        assert url.startswith("https://hooks.slack.com/"), url
+        return outbound.Reply(200, b"ok")
+
+    monkeypatch.setattr(outbound, "send", _send_ok)
     live_settings = Settings(app_env="local")
 
     wa_id, wa_meta = _send_whatsapp_cloud_message(
         live_settings,
-        "+923412685261",
+        "+15550100001",
         "Live WhatsApp check",
         override_token="EAA_mock_token",
-        override_phone_id="1391722684032246",
+        override_phone_id="100000000000001",
     )
     assert wa_id == "wamid.live.mocked123"
     assert wa_meta["mode"] == "meta_cloud_text_live"
@@ -267,30 +257,22 @@ def test_p3_live_provider_http_and_multifernet_rotation(
     assert sl_id.startswith("slack.webhook.")
     assert sl_meta["mode"] == "slack_webhook_live"
 
-    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock_live_rail")
-    pi_id, pi_meta = _execute_live_stripe_supplier_settlement(
-        settings=live_settings,
-        amount=Decimal("425.00"),
-        currency="USD",
-        supplier_name="AWS",
-        bill_reference="BILL-1",
-        beneficiary_account_masked="••••4321",
-        idempotency_key="idem-live-1",
-    )
-    assert pi_id == "pi_live_mocked999"
-    assert pi_meta["mode"] == "stripe_live_api"
-
     # 3. OPS-03: Verify graceful *_fallback when upstream HTTP raises URLError
     def _mock_urlopen_err(req: urllib.request.Request, timeout: int = 10) -> _FakeResp:
         raise urllib.error.URLError("upstream timeout")
 
     monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen_err)
+
+    def _send_err(method: str, url: str, **kwargs: object) -> outbound.Reply:
+        raise OSError("upstream timeout")
+
+    monkeypatch.setattr(outbound, "send", _send_err)
     _, wa_fb = _send_whatsapp_cloud_message(
         live_settings,
-        "+923412685261",
+        "+15550100001",
         "Fallback check",
         override_token="EAA_mock_token",
-        override_phone_id="1391722684032246",
+        override_phone_id="100000000000001",
     )
     assert wa_fb["mode"] == "whatsapp_sandbox_fallback"
 
@@ -321,10 +303,10 @@ async def test_p3_cde_end_to_end_under_real_postgres_rls(
             f"/api/v1/businesses/{bid}/p3/reminders/channels",
             headers=headers,
             json={
-                "whatsapp_phone_number_id": "1391722684032246",
+                "whatsapp_phone_number_id": "100000000000001",
                 "whatsapp_business_account_id": "1877048859962524",
                 "whatsapp_access_token": "EAAaCustomWorkspaceWhatsAppToken1234567890",
-                "default_whatsapp_recipient": "+923412685261",
+                "default_whatsapp_recipient": "+15550100001",
                 "slack_workspace_name": "Acme Finance Slack",
                 "slack_webhook_url": "https://hooks.slack.com/services/T000/B000/CustomSecret",
                 "default_slack_channel": "#all-balanc",
@@ -343,7 +325,7 @@ async def test_p3_cde_end_to_end_under_real_postgres_rls(
             json={
                 "recipient_key": "vendor-ap-contact",
                 "recipient_name": "Finance Approver",
-                "whatsapp_phone": "+923412685261",
+                "whatsapp_phone": "+15550100001",
                 "slack_channel": "#all-balanc",
                 "email_address": "finance@balanc.local",
                 "whatsapp_opt_in": True,
@@ -614,181 +596,69 @@ async def test_p3_cde_end_to_end_under_real_postgres_rls(
         # =====================================================================
         # 3. Feature E (P3-D): Human-Approved Supplier Payments
         # =====================================================================
+        # Approval, verification, export and confirmation: see test_supplier_payments.py.
+        pay_base = f"/api/v1/businesses/{bid}/p3/supplier-payments"
         ben_resp = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/beneficiaries",
+            f"{pay_base}/beneficiaries",
             headers=headers,
             json={
-                "supplier_name": "Amazon Web Services Inc.",
-                "account_holder_name": "AWS Treasury Operations",
-                "bank_name": "JPMorgan Chase / Stripe Treasury",
-                "routing_or_swift": "021000021",
-                "account_number": "882910444321",
-                "currency": "USD",
-                "rail": "stripe_live",
-                "out_of_band_verified": True,
-                "verification_reference": "Verified via vendor callback",
+                "supplier_name": "Synthetic supplier",
+                "account_holder_name": "Synthetic supplier",
+                "bank_name": "Synthetic bank",
+                "routing_or_swift": "000000000",
+                "account_number": "TEST00001234",
+                "rail": "ach_nacha",
             },
         )
         assert ben_resp.status_code == 200, ben_resp.text
         ben_id = ben_resp.json()["id"]
-
-        # Prepare a payment draft #1 ($425.00) and then test Account-Takeover Beneficiary-Change Invalidation
-        prep1 = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/prepare",
-            headers=headers,
-            json={
-                "bill_reference": "BILL-AWS-TAKEOVER-TEST",
-                "supplier_name": "Amazon Web Services Inc.",
-                "beneficiary_id": ben_id,
-                "amount": "425.00",
-                "currency": "USD",
-                "rail": "stripe_live",
-            },
-        )
-        assert prep1.status_code == 200
-        pay1_id = prep1.json()["id"]
-        assert prep1.json()["state"] == "prepared"
-
-        # Modify beneficiary bank account -> must invalidate pending pay1_id!
-        upd_bank = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/beneficiaries/{ben_id}/update-bank",
-            headers=headers,
-            json={
-                "routing_or_swift": "021000021",
-                "account_number": "999900007777",
-                "out_of_band_verified": True,
-            },
-        )
-        assert upd_bank.status_code == 200
-        assert upd_bank.json()["invalidated_pending_payments"] == 1
-
-        # Trying to approve invalidated payment fails with 409 ERR_CONFLICT
-        exec_invalid = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/{pay1_id}/approve-and-execute",
-            headers=headers,
-            json={"step_up_code": "123456"},
-        )
-        assert exec_invalid.status_code == 409
-
-        # Prepare a fresh payment draft #2 ($425.00) against the updated v2 beneficiary
-        prep2 = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/prepare",
-            headers=headers,
-            json={
-                "bill_reference": "BILL-AWS-SETTLE-101",
-                "supplier_name": "Amazon Web Services Inc.",
-                "beneficiary_id": ben_id,
-                "amount": "425.00",
-                "currency": "USD",
-                "rail": "stripe_live",
-            },
-        )
-        assert prep2.status_code == 200
-        pay2_id = prep2.json()["id"]
-
-        # Missing/bad step-up code is rejected with 403
-        bad_stepup = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/{pay2_id}/approve-and-execute",
-            headers=headers,
-            json={"step_up_code": "bad!"},
-        )
-        assert bad_stepup.status_code == 403
-
-        # Emergency Kill Switch blocks execution when active
-        await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/controls",
-            headers=headers,
-            json={
-                "kill_switch_active": True,
-                "kill_switch_reason": "Security drill pause",
-                "single_payment_limit": "50000.00",
-                "dual_approval_threshold": "5000.00",
-                "default_rail": "stripe_live",
-            },
-        )
-        blocked_by_ks = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/{pay2_id}/approve-and-execute",
-            headers=headers,
-            json={"step_up_code": "123456"},
-        )
-        assert blocked_by_ks.status_code == 409
-
-        # Deactivate Kill Switch and execute payment #2 with valid 6-digit Step-Up TOTP code!
-        await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/controls",
-            headers=headers,
-            json={
-                "kill_switch_active": False,
-                "kill_switch_reason": "",
-                "single_payment_limit": "50000.00",
-                "dual_approval_threshold": "5000.00",
-                "default_rail": "stripe_live",
-            },
-        )
-        exec_ok = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/{pay2_id}/approve-and-execute",
-            headers=headers,
-            json={"step_up_code": "123456"},
-        )
-        assert exec_ok.status_code == 200, exec_ok.text
-        exec_data = exec_ok.json()
-        assert exec_data["state"] == "settled_posted"
-        assert exec_data["provider_reference"].startswith("pi_")
-        assert "STRIPE TREASURY & PAYOUT REMITTANCE ADVICE" in exec_data["remittance_advice"]
-
-        # Dual approval test for payment >= $5,000.00 ($6,200.00 via NACHA ACH)
-        prep_dual = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/prepare",
-            headers=headers,
-            json={
-                "bill_reference": "BILL-AWS-HIGHVAL-202",
-                "supplier_name": "Amazon Web Services Inc.",
-                "beneficiary_id": ben_id,
-                "amount": "6200.00",
-                "currency": "USD",
-                "rail": "ach_nacha",
-            },
-        )
-        assert prep_dual.status_code == 200
-        assert prep_dual.json()["requires_dual_approval"] is True
-        dual_id = prep_dual.json()["id"]
-
-        # First human sign-off transitions to first_approved
-        sign1 = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/{dual_id}/approve-and-execute",
-            headers=headers,
-            json={"step_up_code": "123456"},
-        )
-        assert sign1.status_code == 200
-        assert sign1.json()["state"] == "first_approved"
-
-        # Same human attempting second sign-off in a multi-approver workspace is blocked (403)
-        same_user_sign2 = await accountant.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/{dual_id}/approve-and-execute",
-            headers=headers,
-            json={"step_up_code": "654321"},
-        )
-        assert same_user_sign2.status_code == 403
-
-        # Distinct second human (workspace owner `client`) completes final sign-off
         owner_headers = {"X-CSRF-Token": client.headers.get("X-CSRF-Token", "")}
-        sign2 = await client.post(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments/{dual_id}/approve-and-execute",
+        verified = await client.post(
+            f"{pay_base}/beneficiaries/{ben_id}/verify",
             headers=owner_headers,
-            json={"step_up_code": "654321"},
+            json={"verification_reference": "Called back", "expected_version": 1},
         )
-        assert sign2.status_code == 200, sign2.text
-        assert sign2.json()["state"] == "settled_posted"
-        assert sign2.json()["provider_reference"].startswith("ACH-NACHA-")
-        assert "NACHA BATCH PAYLOAD" in sign2.json()["remittance_advice"]
-
-        list_payments = await accountant.get(
-            f"/api/v1/businesses/{bid}/p3/supplier-payments",
+        assert verified.status_code == 200, verified.text
+        prep = await accountant.post(
+            f"{pay_base}/prepare",
             headers=headers,
+            json={
+                "bill_reference": "BILL-SYNTHETIC-1",
+                "supplier_name": "Synthetic supplier",
+                "beneficiary_id": ben_id,
+                "amount": "425.00",
+            },
         )
+        assert prep.status_code == 200, prep.text
+        assert prep.json()["rail"] == "ach_nacha"
+
+        # The emergency kill switch blocks approval before any code is checked.
+        controls = {
+            "single_payment_limit": "50000.00",
+            "dual_approval_threshold": "5000.00",
+            "default_rail": "ach_nacha",
+        }
+        await accountant.post(
+            f"{pay_base}/controls",
+            headers=headers,
+            json={**controls, "kill_switch_active": True, "kill_switch_reason": "Drill"},
+        )
+        blocked_by_ks = await client.post(
+            f"{pay_base}/{prep.json()['id']}/approve",
+            headers=owner_headers,
+            json={"step_up_code": "000000"},
+        )
+        assert blocked_by_ks.status_code == 409, blocked_by_ks.text
+        await accountant.post(
+            f"{pay_base}/controls",
+            headers=headers,
+            json={**controls, "kill_switch_active": False, "kill_switch_reason": ""},
+        )
+
+        list_payments = await accountant.get(pay_base, headers=headers)
         assert list_payments.status_code == 200, list_payments.text
-        assert len(list_payments.json()["beneficiaries"]) >= 1
-        assert len(list_payments.json()["payments"]) >= 2
+        assert list_payments.json()["controls"]["default_rail"] == "ach_nacha"
+        assert len(list_payments.json()["payments"]) >= 1
 
         # =====================================================================
         # 4. Phase 3.1 (P3-H): One-Day Reconciliation SLA Tracker & Auto-Chasing
@@ -908,6 +778,10 @@ async def test_p3_cde_end_to_end_under_real_postgres_rls(
         )
         assert voice_review.status_code == 200, voice_review.text
         assert voice_review.json()["status"] in ("approved_to_draft", "posted")
+        # A draft always says why it was not posted.
+        assert (voice_review.json()["status"] == "posted") == (
+            voice_review.json()["posting_blocked"] is None
+        ), voice_review.text
 
         list_voice = await accountant.get(
             f"/api/v1/businesses/{bid}/p3/voice-instructions",

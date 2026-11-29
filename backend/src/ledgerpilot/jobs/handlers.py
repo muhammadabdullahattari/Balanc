@@ -154,6 +154,21 @@ def handle_financial_audit(
     }
 
 
+def handle_webhook_delivery(
+    db: Session,
+    business_id: UUID | None,
+    created_by: UUID | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Retry one outbound webhook; raising lets the worker back off and try again."""
+    from ledgerpilot.public_api.router import attempt_webhook_delivery
+
+    outcome = attempt_webhook_delivery(db, get_settings(), UUID(str(payload["delivery_id"])))
+    if outcome["status"] == "queued_retry":
+        raise RuntimeError(f"Webhook delivery not accepted (HTTP {outcome['http_status']})")
+    return outcome
+
+
 def register_default_handlers() -> None:
     """Register all standard background job handlers."""
     from ledgerpilot.jobs.worker import register_handler
@@ -163,5 +178,6 @@ def register_default_handlers() -> None:
     register_handler("identity_smtp", handle_identity_smtp)
     register_handler("quickbooks_import", handle_quickbooks_import)
     register_handler("report_export", handle_report_export)
+    register_handler("webhook_delivery", handle_webhook_delivery)
     register_handler("financial_audit", handle_financial_audit)
     register_handler("rate_limit_janitor", handle_rate_limit_janitor)

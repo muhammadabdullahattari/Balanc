@@ -56,39 +56,39 @@ def create_intercompany_link(
     user_id: UUID,
     business_id: UUID,
     counterparty_business_id: UUID,
-    due_from_account_id: UUID | None = None,
-    due_to_account_id: UUID | None = None,
+    ic_receivable_account_id: UUID | None = None,
+    ic_revenue_account_id: UUID | None = None,
 ) -> dict[str, Any]:
     verify_dual_membership(db, user_id, business_id, counterparty_business_id)
-    link_id = uuid4()
     row = (
         db.execute(
             text(
                 """
                 INSERT INTO app.intercompany_links
-                    (id, business_id, counterparty_business_id, due_from_account_id,
-                     due_to_account_id, active)
-                VALUES (:id, :bid, :cbid, :df, :dt, TRUE)
+                    (id, business_id, counterparty_business_id, ic_receivable_account_id,
+                     ic_revenue_account_id, status, created_by)
+                VALUES (:id, :bid, :cbid, :recv, :rev, 'active', :uid)
                 ON CONFLICT (business_id, counterparty_business_id)
                 DO UPDATE SET
-                    due_from_account_id = COALESCE(
-                        EXCLUDED.due_from_account_id,
-                        app.intercompany_links.due_from_account_id
+                    ic_receivable_account_id = COALESCE(
+                        EXCLUDED.ic_receivable_account_id,
+                        app.intercompany_links.ic_receivable_account_id
                     ),
-                    due_to_account_id = COALESCE(
-                        EXCLUDED.due_to_account_id,
-                        app.intercompany_links.due_to_account_id
+                    ic_revenue_account_id = COALESCE(
+                        EXCLUDED.ic_revenue_account_id,
+                        app.intercompany_links.ic_revenue_account_id
                     ),
-                    active = TRUE
-                RETURNING id, business_id, counterparty_business_id, active
+                    status = 'active'
+                RETURNING id, business_id, counterparty_business_id, status
                 """
             ),
             {
-                "id": link_id,
+                "id": uuid4(),
                 "bid": business_id,
                 "cbid": counterparty_business_id,
-                "df": due_from_account_id,
-                "dt": due_to_account_id,
+                "recv": ic_receivable_account_id,
+                "rev": ic_revenue_account_id,
+                "uid": user_id,
             },
         )
         .mappings()
@@ -98,7 +98,7 @@ def create_intercompany_link(
         "id": str(row["id"]),
         "business_id": str(row["business_id"]),
         "counterparty_business_id": str(row["counterparty_business_id"]),
-        "active": bool(row["active"]),
+        "status": row["status"],
     }
 
 
@@ -151,39 +151,50 @@ def build_intercompany_mirror_entries(
 def record_intercompany_pair(
     db: Session,
     *,
+    user_id: UUID,
     business_id: UUID,
     counterparty_business_id: UUID,
     source_journal_id: UUID,
+    reference: str,
+    accounting_date: date,
     amount: Decimal,
     currency: str = "USD",
-    fx_difference: Decimal = Decimal("0.00"),
 ) -> dict[str, Any]:
-    pid = uuid4()
+    """Record one side of an intercompany transaction against a journal of this business."""
+    verify_dual_membership(db, user_id, business_id, counterparty_business_id)
+    journal_date = db.execute(
+        text("SELECT accounting_date FROM app.journals WHERE business_id = :bid AND id = :jid"),
+        {"bid": business_id, "jid": source_journal_id},
+    ).scalar_one_or_none()
+    if journal_date is None:
+        raise DomainError("ERR_NOT_FOUND", "Source journal not found in this business.", 404)
     amt = Decimal(str(amount)).quantize(Decimal("0.01"))
-    fx_diff = Decimal(str(fx_difference)).quantize(Decimal("0.01"))
-    status = "fx_mismatch" if fx_diff != Decimal("0.00") else "matched"
     row = (
         db.execute(
             text(
                 """
                 INSERT INTO app.intercompany_pairs
-                    (id, business_id, counterparty_business_id, source_journal_id,
-                     amount, currency, fx_difference, status)
-                VALUES (:id, :bid, :cbid, :sjid, :amt, :ccy, :fxd, :st)
-                ON CONFLICT (business_id, source_journal_id)
-                DO UPDATE SET status = EXCLUDED.status, fx_difference = EXCLUDED.fx_difference
-                RETURNING id, status, amount, currency, fx_difference
+                    (id, business_id, counterparty_business_id, reference, accounting_date,
+                     amount, currency, source_journal_or_doc_id, status, created_by)
+                VALUES (:id, :bid, :cbid, :ref, :adate, :amt, :ccy, :sjid, 'mirrored', :uid)
+                ON CONFLICT (business_id, counterparty_business_id, reference)
+                DO UPDATE SET
+                    amount = EXCLUDED.amount,
+                    accounting_date = EXCLUDED.accounting_date,
+                    source_journal_or_doc_id = EXCLUDED.source_journal_or_doc_id
+                RETURNING id, reference, accounting_date, amount, currency, status
                 """
             ),
             {
-                "id": pid,
+                "id": uuid4(),
                 "bid": business_id,
                 "cbid": counterparty_business_id,
-                "sjid": source_journal_id,
+                "ref": reference[:200],
+                "adate": accounting_date,
                 "amt": amt,
                 "ccy": currency.upper()[:3],
-                "fxd": fx_diff,
-                "st": status,
+                "sjid": source_journal_id,
+                "uid": user_id,
             },
         )
         .mappings()
@@ -191,10 +202,12 @@ def record_intercompany_pair(
     )
     return {
         "id": str(row["id"]),
+        "reference": row["reference"],
+        "accounting_date": row["accounting_date"].isoformat(),
         "status": row["status"],
         "amount": str(Decimal(str(row["amount"])).quantize(Decimal("0.01"))),
         "currency": row["currency"],
-        "fx_difference": str(Decimal(str(row["fx_difference"])).quantize(Decimal("0.01"))),
+        "counterparty_mirror_posted": False,
     }
 
 
@@ -203,8 +216,9 @@ def list_intercompany_pairs(db: Session, business_id: UUID) -> list[dict[str, An
         db.execute(
             text(
                 """
-                SELECT id, counterparty_business_id, source_journal_id, mirror_draft_id,
-                       mirror_journal_id, amount, currency, fx_difference, status, created_at
+                SELECT id, counterparty_business_id, reference, accounting_date,
+                       source_journal_or_doc_id, mirror_draft_id, amount, currency,
+                       status, created_at
                 FROM app.intercompany_pairs
                 WHERE business_id = :bid
                 ORDER BY created_at DESC
@@ -220,13 +234,16 @@ def list_intercompany_pairs(db: Session, business_id: UUID) -> list[dict[str, An
         {
             "id": str(r["id"]),
             "counterparty_business_id": str(r["counterparty_business_id"]),
-            "source_journal_id": str(r["source_journal_id"]),
+            "reference": r["reference"],
+            "accounting_date": r["accounting_date"].isoformat(),
+            "source_journal_id": str(r["source_journal_or_doc_id"])
+            if r["source_journal_or_doc_id"]
+            else None,
             "mirror_draft_id": str(r["mirror_draft_id"]) if r["mirror_draft_id"] else None,
-            "mirror_journal_id": str(r["mirror_journal_id"]) if r["mirror_journal_id"] else None,
             "amount": str(Decimal(str(r["amount"])).quantize(Decimal("0.01"))),
             "currency": r["currency"],
-            "fx_difference": str(Decimal(str(r["fx_difference"])).quantize(Decimal("0.01"))),
             "status": r["status"],
+            "created_at": r["created_at"].isoformat(),
         }
         for r in rows
     ]

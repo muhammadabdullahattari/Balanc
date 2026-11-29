@@ -114,6 +114,8 @@ jobs:
           docker compose -f docker-compose.yml config --quiet
           docker compose -f docker-compose.documents.yml config --quiet
           docker compose -f docker-compose.performance.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.worker.yml config --quiet
+          docker compose -f docker-compose.auth.yml config --quiet
           POSTGRES_PASSWORD=ci-placeholder-pg-password GRAFANA_DB_PASSWORD=ci-placeholder-ro-password GRAFANA_ADMIN_PASSWORD=ci-placeholder-admin-pass docker compose -f docker-compose.yml -f docker-compose.grafana.yml config --quiet
       - name: Check Prometheus alert rules syntax
         run: |
@@ -123,8 +125,8 @@ jobs:
           docker run --rm -v "${{ github.workspace }}/deploy/prometheus:/etc/prometheus" -w /etc/prometheus --entrypoint promtool prom/prometheus:v2.54.1 test rules alerts_test.yml
       - name: Lint Dockerfiles with Hadolint
         run: |
-          docker run --rm -i hadolint/hadolint:latest hadolint - < backend/Dockerfile
-          docker run --rm -i hadolint/hadolint:latest hadolint - < backend/Dockerfile.ocr
+          docker run --rm -i hadolint/hadolint:v2.12.0 hadolint - < backend/Dockerfile
+          docker run --rm -i hadolint/hadolint:v2.12.0 hadolint - < backend/Dockerfile.ocr
 
   security-audit:
     name: Security and Dependency Audits
@@ -386,7 +388,7 @@ jobs:
           curl --fail --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 30 http://127.0.0.1:8000/health/live || (docker logs ledgerpilot-smoke-api && exit 1)
       - name: Execute k6 smoke test
         run: |
-          docker run --rm --network host -v "${{ github.workspace }}/scripts/load:/load" grafana/k6:latest run /load/smoke.js
+          docker run --rm --network host -v "${{ github.workspace }}/scripts/load:/load" grafana/k6:1.4.0 run /load/smoke.js
       - name: Teardown smoke stack
         if: always()
         run: |

@@ -11,7 +11,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ledgerpilot.shared.errors import DomainError
-from ledgerpilot.workspace.auto_post import should_auto_post
 
 
 def _add_months(start: date, months: int) -> date:
@@ -86,9 +85,10 @@ def create_amortization_schedule(
     total_amount: Decimal,
     start_date: date,
     end_date: date,
+    created_by: UUID,
     source_document_id: UUID | None = None,
-    asset_or_liability_account_id: UUID | None = None,
-    recognition_account_id: UUID | None = None,
+    debit_account_id: UUID | None = None,
+    credit_account_id: UUID | None = None,
     currency: str = "USD",
 ) -> dict[str, Any]:
     if schedule_type not in {"prepaid_expense", "deferred_revenue"}:
@@ -98,31 +98,38 @@ def create_amortization_schedule(
             422,
         )
     installments = compute_amortization_installments(total_amount, start_date, end_date)
+    if not 1 <= len(installments) <= 120:
+        raise DomainError(
+            "ERR_VALIDATION", "A schedule must cover between one and 120 months.", 422
+        )
     total = Decimal(str(total_amount)).quantize(Decimal("0.01"))
     sid = uuid4()
     db.execute(
         text(
             """
             INSERT INTO app.amortization_schedules
-                (id, business_id, source_document_id, schedule_type, total_amount,
-                 recognized_amount, currency, start_date, end_date, interval,
-                 asset_or_liability_account_id, recognition_account_id, status)
+                (id, business_id, source_document_id, schedule_kind, description,
+                 total_amount, currency, start_date, end_date, periods_total,
+                 periods_posted, debit_account_id, credit_account_id, status, created_by)
             VALUES
-                (:id, :bid, :doc_id, :stype, :total, 0, :ccy, :sdate, :edate,
-                 'monthly', :al_acc, :rec_acc, 'active')
+                (:id, :bid, :doc_id, :kind, :descr, :total, :ccy, :sdate, :edate,
+                 :periods, 0, :debit, :credit, 'ACTIVE', :uid)
             """
         ),
         {
             "id": sid,
             "bid": business_id,
             "doc_id": source_document_id,
-            "stype": schedule_type,
+            "kind": schedule_type,
+            "descr": f"{schedule_type.replace('_', ' ').title()} over {len(installments)} months",
             "total": total,
             "ccy": currency.upper()[:3],
             "sdate": start_date,
             "edate": end_date,
-            "al_acc": asset_or_liability_account_id,
-            "rec_acc": recognition_account_id,
+            "periods": len(installments),
+            "debit": debit_account_id,
+            "credit": credit_account_id,
+            "uid": created_by,
         },
     )
     return {
@@ -134,7 +141,9 @@ def create_amortization_schedule(
         "currency": currency.upper()[:3],
         "start_date": start_date.isoformat(),
         "end_date": end_date.isoformat(),
-        "status": "active",
+        "status": "ACTIVE",
+        "periods_total": len(installments),
+        "periods_posted": 0,
         "installment_count": len(installments),
         "installments": installments,
     }
@@ -145,8 +154,8 @@ def list_amortization_schedules(db: Session, business_id: UUID) -> list[dict[str
         db.execute(
             text(
                 """
-                SELECT id, source_document_id, schedule_type, total_amount, recognized_amount,
-                       currency, start_date, end_date, interval, status, created_at
+                SELECT id, source_document_id, schedule_kind, total_amount, currency,
+                       start_date, end_date, periods_total, periods_posted, status
                 FROM app.amortization_schedules
                 WHERE business_id = :bid
                 ORDER BY start_date DESC, created_at DESC
@@ -160,23 +169,30 @@ def list_amortization_schedules(db: Session, business_id: UUID) -> list[dict[str
     )
     results: list[dict[str, Any]] = []
     for r in rows:
-        tot = Decimal(str(r["total_amount"])).quantize(Decimal("0.01"))
-        rec = Decimal(str(r["recognized_amount"])).quantize(Decimal("0.01"))
+        total = Decimal(str(r["total_amount"])).quantize(Decimal("0.01"))
+        installments = compute_amortization_installments(total, r["start_date"], r["end_date"])
+        posted = int(r["periods_posted"])
+        # Recognised value follows the periods actually posted, never a separate counter.
+        recognized = sum(
+            (Decimal(i["amount"]) for i in installments[:posted]), Decimal("0.00")
+        ).quantize(Decimal("0.01"))
         results.append(
             {
                 "id": str(r["id"]),
                 "source_document_id": str(r["source_document_id"])
                 if r["source_document_id"]
                 else None,
-                "schedule_type": r["schedule_type"],
-                "total_amount": str(tot),
-                "recognized_amount": str(rec),
-                "remaining_amount": str((tot - rec).quantize(Decimal("0.01"))),
+                "schedule_type": r["schedule_kind"],
+                "total_amount": str(total),
+                "recognized_amount": str(recognized),
+                "remaining_amount": str((total - recognized).quantize(Decimal("0.01"))),
                 "currency": r["currency"],
                 "start_date": r["start_date"].isoformat(),
                 "end_date": r["end_date"].isoformat(),
-                "interval": r["interval"],
+                "periods_total": int(r["periods_total"]),
+                "periods_posted": posted,
                 "status": r["status"],
+                "installments": installments,
             }
         )
     return results
@@ -187,67 +203,10 @@ def run_monthly_amortization(
     business_id: UUID,
     as_of: date,
 ) -> dict[str, Any]:
-    """Recognize due monthly installments across active schedules (I2 auto-post gated)."""
-    rows = (
-        db.execute(
-            text(
-                """
-                SELECT id, schedule_type, total_amount, recognized_amount, start_date, end_date
-                FROM app.amortization_schedules
-                WHERE business_id = :bid AND status = 'active' AND start_date <= :as_of
-                FOR UPDATE
-                """
-            ),
-            {"bid": business_id, "as_of": as_of},
-        )
-        .mappings()
-        .all()
+    """Not available: recognising a period needs a journal, not a counter change."""
+    raise DomainError(
+        "ERR_FEATURE_UNAVAILABLE",
+        "Amortization schedules can be planned but not recognised yet. Post each "
+        "period from the ledger so that it is recorded with a journal.",
+        409,
     )
-    posted: list[dict[str, Any]] = []
-    staged: list[dict[str, Any]] = []
-    for r in rows:
-        tot = Decimal(str(r["total_amount"])).quantize(Decimal("0.01"))
-        rec = Decimal(str(r["recognized_amount"])).quantize(Decimal("0.01"))
-        installments = compute_amortization_installments(tot, r["start_date"], r["end_date"])
-        due_cumulative = sum(
-            (
-                Decimal(i["amount"])
-                for i in installments
-                if date.fromisoformat(i["recognition_date"]) <= as_of
-            ),
-            Decimal("0.00"),
-        ).quantize(Decimal("0.01"))
-        delta = (due_cumulative - rec).quantize(Decimal("0.01"))
-        if delta <= Decimal("0.00"):
-            continue
-        allowed, _reason = should_auto_post(db, business_id, "amortization_monthly", delta)
-        entry = {
-            "schedule_id": str(r["id"]),
-            "schedule_type": r["schedule_type"],
-            "amount": str(delta),
-            "as_of": as_of.isoformat(),
-        }
-        if not allowed:
-            staged.append(entry)
-            continue
-        new_rec = (rec + delta).quantize(Decimal("0.01"))
-        new_status = "completed" if new_rec >= tot else "active"
-        db.execute(
-            text(
-                """
-                UPDATE app.amortization_schedules
-                SET recognized_amount = :rec, status = :st
-                WHERE business_id = :bid AND id = :sid
-                """
-            ),
-            {"rec": new_rec, "st": new_status, "bid": business_id, "sid": r["id"]},
-        )
-        entry["status"] = new_status
-        posted.append(entry)
-    return {
-        "as_of": as_of.isoformat(),
-        "posted_count": len(posted),
-        "posted": posted,
-        "staged_for_review_count": len(staged),
-        "staged_for_review": staged,
-    }

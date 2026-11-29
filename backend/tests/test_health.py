@@ -19,7 +19,9 @@ def test_liveness_route_is_registered_and_reports_process_health() -> None:
 
     assert route is not None
     assert route.methods == {"GET"}
-    assert route.endpoint() == {"status": "ok"}
+    reply = route.endpoint()
+    assert reply["status"] == "ok"
+    assert isinstance(reply["version"], str) and 1 <= len(reply["version"]) <= 12
 
 
 async def test_non_ascii_csrf_header_is_rejected_without_database_access() -> None:

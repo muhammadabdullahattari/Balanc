@@ -24,7 +24,7 @@ from ledgerpilot.tenancy.schemas import CURRENCIES, BusinessCreate, InviteCreate
 
 
 def has_paid_subscription(db: Session, business_id: UUID) -> bool:
-    """Return True when the business (or the signed-in owner account) has an active Stripe plan."""
+    """Return True when this business holds an active plan."""
     stripe_conn = db.execute(
         text("SELECT app.stripe_entitlement(:b)"),
         {"b": business_id},
@@ -45,18 +45,17 @@ def has_paid_subscription(db: Session, business_id: UUID) -> bool:
             grace_until is None or time.time() < float(grace_until)
         ):
             return True
-    if type(db).__name__ != "MagicMock":
-        with contextlib.suppress(Exception):
-            user_paid = db.execute(
-                text("""
-                    SELECT 1 FROM app.onboarding_subscriptions
-                    WHERE user_id = app.actor() AND status IN ('paid', 'claimed')
-                    LIMIT 1
-                """)
-            ).scalar_one_or_none()
-            if user_paid == 1:
-                return True
-    return False
+    # A subscription paid during onboarding counts only for the business it was
+    # claimed for, never for other businesses the same person belongs to.
+    claimed = db.execute(
+        text("""
+            SELECT 1 FROM app.onboarding_subscriptions
+            WHERE business_id = :b AND status = 'claimed'
+            LIMIT 1
+        """),
+        {"b": business_id},
+    ).scalar_one_or_none()
+    return claimed == 1
 
 
 def allows_feature(db: Session, settings: Settings, business_id: UUID, feature: str) -> bool:

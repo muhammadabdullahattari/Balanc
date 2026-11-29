@@ -81,79 +81,98 @@ def create_document_chase(
     business_id: UUID,
     *,
     recipient_email: str,
-    target_entity_type: str = "bank_transaction",
-    target_entity_id: UUID | None = None,
+    bank_transaction_id: UUID | None = None,
     channel: str = "email",
     transaction_summary: str = "",
 ) -> dict[str, Any]:
-    """Create a document chase event with a 7-day single-use upload link (Email first)."""
-    if channel not in {"email", "slack", "whatsapp"}:
+    """Email the owner asking for the receipt behind one bank transaction."""
+    if channel != "email":
         raise DomainError(
-            "ERR_VALIDATION",
-            "Channel must be 'email', 'slack', or 'whatsapp' (SMS is disabled).",
-            422,
+            "ERR_FEATURE_UNAVAILABLE",
+            "Only email chasing is available. Slack and WhatsApp chasing are not built yet.",
+            409,
         )
     if not recipient_email or "@" not in recipient_email:
         raise DomainError("ERR_VALIDATION", "A valid recipient email address is required.", 422)
+    if bank_transaction_id is None:
+        raise DomainError(
+            "ERR_VALIDATION", "Name the bank transaction whose receipt is missing.", 422
+        )
+    row = (
+        db.execute(
+            text(
+                "SELECT id, description FROM app.bank_rows WHERE business_id = :bid AND id = :rid"
+            ),
+            {"bid": business_id, "rid": bank_transaction_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise DomainError("ERR_NOT_FOUND", "Bank transaction not found.", 404)
+
+    attempt = (
+        int(
+            db.execute(
+                text(
+                    "SELECT count(*) FROM app.document_chase_events "
+                    "WHERE business_id = :bid AND bank_transaction_id = :rid"
+                ),
+                {"bid": business_id, "rid": bank_transaction_id},
+            ).scalar_one()
+        )
+        + 1
+    )
+
+    # Send first: a row that says SENT must mean the message really left.
+    from ledgerpilot.identity.mail import _deliver_raw
+
+    summary = transaction_summary.strip() or str(row["description"])
+    errors = _deliver_raw(
+        settings,
+        recipient_email.strip().lower(),
+        "Receipt needed for a recent business transaction",
+        (
+            f"Hi,\n\nWe need the receipt or invoice for: {summary}.\n"
+            "Please reply to this email with the document attached.\n\n"
+            "Thank you,\nLedgerPilot"
+        ),
+    )
+    if errors:
+        raise DomainError(
+            "ERR_EMAIL_DELIVERY_FAILED",
+            f"Could not email {recipient_email.strip().lower()}. Nothing was recorded.",
+            502,
+        )
 
     cid = uuid4()
-    entity_id = target_entity_id or uuid4()
-    token, expires_at = create_signed_upload_token(
-        settings, business_id=business_id, chase_event_id=cid, ttl_days=7
-    )
-    upload_path = f"/u/{token}"
-
     db.execute(
         text(
             """
             INSERT INTO app.document_chase_events
-                (id, business_id, target_entity_type, target_entity_id, channel,
-                 recipient, status, attempt_count, upload_token_hash,
-                 upload_token_expires_at, sent_at)
+                (id, business_id, bank_transaction_id, channel_used, attempt_number,
+                 status, recipient_contact, chase_metadata)
             VALUES
-                (:id, :bid, :etype, :eid, :ch, :rec, 'sent', 1, :thash, :exp, now())
+                (:id, :bid, :rid, 'EMAIL', :attempt, 'SENT', :rec, CAST(:meta AS jsonb))
             """
         ),
         {
             "id": cid,
             "bid": business_id,
-            "etype": target_entity_type[:40],
-            "eid": entity_id,
-            "ch": channel,
+            "rid": bank_transaction_id,
+            "attempt": attempt,
             "rec": recipient_email.strip().lower()[:255],
-            "thash": token_digest(token),
-            "exp": expires_at,
+            "meta": json.dumps({"summary": summary[:500]}),
         },
     )
-
-    email_sent = False
-    try:
-        from ledgerpilot.identity.mail import _deliver_raw
-
-        subject = "Receipt needed for your recent business transaction"
-        body = (
-            f"Hi,\n\nWe need the receipt or invoice for: "
-            f"{transaction_summary or 'recent transaction'}.\n"
-            f"Upload it securely (no login required, valid 7 days): {upload_path}\n\n"
-            "Thank you,\nLedgerPilot Autonomous Finance Office"
-        )
-        errs = _deliver_raw(settings, recipient_email.strip().lower(), subject, body)
-        email_sent = len(errs) == 0
-    except Exception:
-        email_sent = False
-
     return {
         "id": str(cid),
-        "target_entity_type": target_entity_type,
-        "target_entity_id": str(entity_id),
-        "channel": channel,
-        "recipient": recipient_email.strip().lower(),
-        "status": "sent",
-        "attempt_count": 1,
-        "upload_path": upload_path,
-        "upload_token": token,
-        "upload_token_expires_at": expires_at.isoformat(),
-        "email_dispatched": email_sent,
+        "bank_transaction_id": str(bank_transaction_id),
+        "channel_used": "EMAIL",
+        "recipient_contact": recipient_email.strip().lower(),
+        "status": "SENT",
+        "attempt_number": attempt,
+        "reply_with_attachment": True,
     }
 
 
@@ -162,12 +181,11 @@ def list_document_chases(db: Session, business_id: UUID) -> list[dict[str, Any]]
         db.execute(
             text(
                 """
-                SELECT id, target_entity_type, target_entity_id, channel, recipient,
-                       status, attempt_count, upload_token_expires_at,
-                       received_evidence_id, sent_at, resolved_at
+                SELECT id, bank_transaction_id, channel_used, recipient_contact,
+                       status, attempt_number, chase_metadata, created_at, responded_at
                 FROM app.document_chase_events
                 WHERE business_id = :bid
-                ORDER BY sent_at DESC
+                ORDER BY created_at DESC
                 LIMIT 200
                 """
             ),
@@ -179,20 +197,14 @@ def list_document_chases(db: Session, business_id: UUID) -> list[dict[str, Any]]
     return [
         {
             "id": str(r["id"]),
-            "target_entity_type": r["target_entity_type"],
-            "target_entity_id": str(r["target_entity_id"]),
-            "channel": r["channel"],
-            "recipient": r["recipient"],
+            "bank_transaction_id": str(r["bank_transaction_id"]),
+            "channel_used": r["channel_used"],
+            "recipient_contact": r["recipient_contact"],
             "status": r["status"],
-            "attempt_count": int(r["attempt_count"]),
-            "upload_token_expires_at": r["upload_token_expires_at"].isoformat()
-            if r["upload_token_expires_at"]
-            else None,
-            "received_evidence_id": str(r["received_evidence_id"])
-            if r["received_evidence_id"]
-            else None,
-            "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None,
-            "resolved_at": r["resolved_at"].isoformat() if r["resolved_at"] else None,
+            "attempt_number": int(r["attempt_number"]),
+            "summary": dict(r["chase_metadata"] or {}).get("summary", ""),
+            "created_at": r["created_at"].isoformat(),
+            "responded_at": r["responded_at"].isoformat() if r["responded_at"] else None,
         }
         for r in rows
     ]

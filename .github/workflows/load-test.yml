@@ -69,4 +69,4 @@ jobs:
             -e LOAD_TARGET="${{ inputs.load_target }}" \
             -e LOAD_MODE="${{ inputs.load_mode }}" \
             -v "${{ github.workspace }}/scripts/load:/scripts/load" \
-            grafana/k6:latest run /scripts/load/smoke.js
+            grafana/k6:1.4.0 run /scripts/load/smoke.js

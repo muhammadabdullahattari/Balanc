@@ -31,6 +31,7 @@ UnverifiedOperation = Literal[
     "inbound_email",
     "public_receipt_upload",
     "shared_messaging_credentials",
+    "quickbooks_sample_import",
 ]
 
 
@@ -60,6 +61,8 @@ class Settings(BaseSettings):
     frontend_origins: str = "http://localhost:5173"
     stripe_secret_key: SecretStr | None = None
     stripe_webhook_secret: SecretStr | None = None
+    # Bearer token a metrics scraper must send. Hosted /metrics is off without it.
+    metrics_token: SecretStr | None = None
     stripe_starter_price_id: str = ""
     stripe_growth_price_id: str = ""
     stripe_enterprise_price_id: str = ""
@@ -126,7 +129,6 @@ class Settings(BaseSettings):
     jobs_default_timeout_seconds: int = Field(default=300, ge=1, le=3600)
     jobs_poll_interval_seconds: float = Field(default=1.0, ge=0.05, le=60.0)
     jobs_worker_concurrency: int = Field(default=4, ge=1, le=32)
-    stripe_webhook_async: bool = True
     db_connect_timeout_seconds: int = Field(default=5, ge=1, le=30)
     db_statement_timeout_ms: int = Field(default=15000, ge=100, le=60000)
     db_idle_transaction_timeout_ms: int = Field(default=15000, ge=5000, le=60000)
@@ -461,24 +463,20 @@ class Settings(BaseSettings):
                 raise ValueError("Hosted frontend origins require HTTPS")
             if not is_railway and self.auth_delivery_enabled and not self.smtp_starttls:
                 raise ValueError("Hosted identity mail requires SMTP TLS")
-        if is_railway and not self.mfa_encryption_key:
-            mfa_seed = self.session_signing_key.get_secret_value() + ":mfa"
-            mfa_derived = base64.urlsafe_b64encode(
-                hashlib.sha256(mfa_seed.encode()).digest()
-            ).decode()
-            object.__setattr__(self, "mfa_encryption_key", SecretStr(mfa_derived))
-        if is_railway and not self.evidence_encryption_key:
-            evidence_seed = self.session_signing_key.get_secret_value() + ":evidence"
-            evidence_derived = base64.urlsafe_b64encode(
-                hashlib.sha256(evidence_seed.encode()).digest()
-            ).decode()
-            object.__setattr__(self, "evidence_encryption_key", SecretStr(evidence_derived))
-        if is_railway and not self.export_signing_private_key:
-            export_derived = hashlib.sha256(
-                (self.session_signing_key.get_secret_value() + ":export").encode()
-            ).hexdigest()
-            object.__setattr__(self, "export_signing_private_key", SecretStr(export_derived))
-
+        if is_railway or self.app_env not in {"local", "test"}:
+            # Keys derived from the session signing key would tie three secrets to one:
+            # a leak exposes all of them, and rotating it would lose stored data.
+            missing = [
+                name
+                for name, value in (
+                    ("MFA_ENCRYPTION_KEY", self.mfa_encryption_key),
+                    ("EVIDENCE_ENCRYPTION_KEY", self.evidence_encryption_key),
+                    ("EXPORT_SIGNING_PRIVATE_KEY", self.export_signing_private_key),
+                )
+                if not value
+            ]
+            if missing:
+                raise ValueError("Hosted deployments must set " + ", ".join(missing))
         if self.mfa_encryption_key:
             from cryptography.fernet import Fernet
 

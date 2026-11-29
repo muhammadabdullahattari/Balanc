@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
@@ -15,7 +15,12 @@ from ledgerpilot.accounting.macrs import (
     compute_dual_depreciation_schedule,
     scan_capitalization_candidates,
 )
-from ledgerpilot.banking.merchants import normalize_merchant
+from ledgerpilot.audit.service import record
+from ledgerpilot.banking.merchants import (
+    learn_merchant_category,
+    normalize_merchant,
+    suggest_merchants,
+)
 from ledgerpilot.banking.ofx_parser import ofx_to_rows
 from ledgerpilot.connectors.payroll import parse_payroll_register_csv
 from ledgerpilot.connectors.settlements import (
@@ -31,7 +36,7 @@ from ledgerpilot.jobs.scheduler import (
 from ledgerpilot.reports.flux import generate_flux_report
 from ledgerpilot.shared.containment import guarded
 from ledgerpilot.shared.errors import DomainError
-from ledgerpilot.tenancy.service import authorize
+from ledgerpilot.tenancy.service import authorize, get_business
 from ledgerpilot.trade.deductions import evaluate_short_pay
 from ledgerpilot.trade.fraud_sentinel import (
     build_vapid_alert_payload,
@@ -68,6 +73,7 @@ from ledgerpilot.workspace.intercompany import (
     create_intercompany_link,
     list_intercompany_pairs,
     record_intercompany_pair,
+    verify_dual_membership,
 )
 from ledgerpilot.workspace.landed_cost import (
     prorate_landed_cost,
@@ -148,7 +154,6 @@ class FluxRunIn(BaseModel):
 
 class DocumentChaseIn(BaseModel):
     recipient_email: str = Field(min_length=5, max_length=255)
-    target_entity_type: str = Field(default="bank_transaction", max_length=40)
     target_entity_id: UUID | None = None
     channel: str = Field(default="email", pattern="^(email|slack|whatsapp)$")
     transaction_summary: str = Field(default="", max_length=300)
@@ -188,8 +193,8 @@ class SettlementUnbundleIn(BaseModel):
 
 class IntercompanyLinkIn(BaseModel):
     counterparty_business_id: UUID
-    due_from_account_id: UUID | None = None
-    due_to_account_id: UUID | None = None
+    ic_receivable_account_id: UUID | None = None
+    ic_revenue_account_id: UUID | None = None
 
 
 class IntercompanyMirrorIn(BaseModel):
@@ -201,6 +206,7 @@ class IntercompanyMirrorIn(BaseModel):
     currency: str = Field(default="USD", min_length=3, max_length=3)
     fx_rate_to_b: Decimal = Field(default=Decimal("1.000000"), gt=Decimal("0"))
     description: str = Field(default="Intercompany management fee", max_length=240)
+    reference: str = Field(default="", max_length=200)
     posting_date: date | None = None
 
 
@@ -248,6 +254,8 @@ class LandedCostIn(BaseModel):
     allocation_basis: str = Field(default="weight", pattern="^(weight|volume|value|quantity)$")
     sku_lines: list[dict[str, Any]]
     save: bool = False
+    bill_reference: str = Field(default="", max_length=120)
+    cost_kind: str = Field(default="freight", pattern="^(freight|customs|duty|insurance)$")
 
 
 class WorkpapersRequestIn(BaseModel):
@@ -364,7 +372,6 @@ def normalize_merchant_descriptor(
 @router.get("/businesses/{business_id}/review-queue")
 def get_review_queue(
     business_id: UUID,
-    request: Request,
     identity: Identity,
     db: DB,
 ) -> dict[str, Any]:
@@ -373,10 +380,10 @@ def get_review_queue(
         db.execute(
             text(
                 """
-                SELECT id, posted_date, description, amount, currency
+                SELECT id, accounting_date, description, amount
                 FROM app.bank_rows
-                WHERE business_id = :bid AND status = 'unmatched'
-                ORDER BY posted_date DESC
+                WHERE business_id = :bid AND state = 'for_review'
+                ORDER BY accounting_date DESC, id
                 LIMIT 50
                 """
             ),
@@ -385,31 +392,28 @@ def get_review_queue(
         .mappings()
         .all()
     )
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        amt = Decimal(str(r["amount"])).quantize(Decimal("0.01"))
-        norm = normalize_merchant(
-            None,
-            business_id,
-            str(r["description"]),
-            amount=amt,
-            settings=request.app.state.settings,
-            use_llm=False,
-        )
-        items.append(
-            {
-                "bank_row_id": str(r["id"]),
-                "posted_date": r["posted_date"].isoformat(),
-                "raw_description": r["description"],
-                "amount": str(amt),
-                "currency": r["currency"],
-                "merchant_name": norm["normalized_name"],
-                "suggested_category": norm["business_category"],
-                "confidence": norm["confidence"],
-                "logo_url": norm["logo_url"],
-                "journal_preview": norm["journal_preview"],
-            }
-        )
+    currency = get_business(db, business_id).currency
+    amounts = [Decimal(str(r["amount"])).quantize(Decimal("0.01")) for r in rows]
+    suggestions = suggest_merchants(
+        db,
+        business_id,
+        [(str(r["description"]), amt) for r, amt in zip(rows, amounts, strict=True)],
+    )
+    items: list[dict[str, Any]] = [
+        {
+            "bank_row_id": str(r["id"]),
+            "posted_date": r["accounting_date"].isoformat(),
+            "raw_description": r["description"],
+            "amount": str(amt),
+            "currency": currency,
+            "merchant_name": norm["normalized_name"],
+            "suggested_category": norm["business_category"],
+            "confidence": norm["confidence"],
+            "logo_url": norm["logo_url"],
+            "journal_preview": norm["journal_preview"],
+        }
+        for r, amt, norm in zip(rows, amounts, suggestions, strict=True)
+    ]
     return {"items": items, "count": len(items)}
 
 
@@ -422,13 +426,46 @@ def decide_review_item(
     db: DB,
 ) -> dict[str, Any]:
     authorize(db, identity, business_id, _WRITE_ROLES)
+    row = (
+        db.execute(
+            text(
+                "SELECT id, description, state FROM app.bank_rows "
+                "WHERE business_id = :bid AND id = :rid"
+            ),
+            {"bid": business_id, "rid": bank_row_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise DomainError("ERR_NOT_FOUND", "Bank transaction not found.", 404)
+
+    category = (payload.category or "").strip()
+    if payload.action == "reclassify" and not category:
+        raise DomainError("ERR_VALIDATION", "Choose a category to reclassify.", 422)
+    if category:
+        learn_merchant_category(db, business_id, str(row["description"]), category)
+
+    record(
+        db,
+        identity.user.id,
+        "review_queue.decision",
+        business_id,
+        bank_row_id,
+        {"status": payload.action, "reason": payload.note.strip() or payload.action},
+    )
+    # Reviewing only records the decision. Categorising a transaction posts a journal,
+    # which happens through the Banking disposition workflow with its own approval.
     return {
         "bank_row_id": str(bank_row_id),
         "action": payload.action,
-        "category": payload.category,
+        "category": category or None,
         "note": payload.note,
         "decided_by": str(identity.user.id),
         "status": "recorded",
+        "categorized": False,
+        "bank_row_state": str(row["state"]),
+        "next_step": "Post this transaction from Banking to record it in the ledger.",
     }
 
 
@@ -446,7 +483,7 @@ def post_accruals_scan(
     db: DB,
 ) -> dict[str, Any]:
     authorize(db, identity, business_id, _APPROVE_ROLES)
-    staged = scan_month_end_accruals(db, business_id, payload.period_end)
+    staged = scan_month_end_accruals(db, business_id, payload.period_end, identity.user.id)
     db.commit()
     return {"staged_count": len(staged), "items": staged}
 
@@ -499,6 +536,7 @@ def post_amortization(
         start_date=payload.start_date,
         end_date=payload.end_date,
         currency=payload.currency,
+        created_by=identity.user.id,
     )
     db.commit()
     return res
@@ -561,8 +599,7 @@ def post_chase(
         request.app.state.settings,
         business_id,
         recipient_email=payload.recipient_email,
-        target_entity_type=payload.target_entity_type,
-        target_entity_id=payload.target_entity_id,
+        bank_transaction_id=payload.target_entity_id,
         channel=payload.channel,
         transaction_summary=payload.transaction_summary,
     )
@@ -659,8 +696,8 @@ def post_intercompany_link(
         user_id=identity.user.id,
         business_id=business_id,
         counterparty_business_id=payload.counterparty_business_id,
-        due_from_account_id=payload.due_from_account_id,
-        due_to_account_id=payload.due_to_account_id,
+        ic_receivable_account_id=payload.ic_receivable_account_id,
+        ic_revenue_account_id=payload.ic_revenue_account_id,
     )
     db.commit()
     return res
@@ -690,11 +727,22 @@ def post_intercompany_mirror(
         posting_date=payload.posting_date,
     )
     if payload.counterparty_business_id:
+        # Membership of both businesses is checked before anything else is reported.
+        verify_dual_membership(db, identity.user.id, business_id, payload.counterparty_business_id)
+        if payload.source_journal_id is None:
+            raise DomainError(
+                "ERR_VALIDATION",
+                "Name the journal in this business that the pair records.",
+                422,
+            )
         pair = record_intercompany_pair(
             db,
+            user_id=identity.user.id,
             business_id=business_id,
             counterparty_business_id=payload.counterparty_business_id,
-            source_journal_id=payload.source_journal_id or uuid4(),
+            source_journal_id=payload.source_journal_id,
+            reference=payload.reference.strip() or str(payload.source_journal_id),
+            accounting_date=payload.posting_date or date.today(),
             amount=payload.amount,
             currency=payload.currency,
         )
@@ -826,7 +874,18 @@ def post_prorate_landed_cost(
         sku_lines=payload.sku_lines,
     )
     if payload.save:
-        res = save_landed_cost_allocation(db, business_id, result=res)
+        reference = payload.bill_reference.strip()
+        if not reference:
+            raise DomainError("ERR_VALIDATION", "Give the supplier bill this cost belongs to.", 422)
+        res = save_landed_cost_allocation(
+            db,
+            business_id,
+            result=res,
+            bill_reference=reference,
+            created_by=identity.user.id,
+            cost_kind=payload.cost_kind,
+            currency=get_business(db, business_id).currency,
+        )
         db.commit()
     return res
 

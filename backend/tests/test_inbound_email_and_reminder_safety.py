@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import io
 import json
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -20,6 +21,7 @@ from pydantic import SecretStr
 from ledgerpilot.config import Settings
 from ledgerpilot.connectors import router as connectors
 from ledgerpilot.identity.dependencies import db_session
+from ledgerpilot.shared import outbound as outbound_http
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.workspace import p3_automation as p3
 
@@ -78,12 +80,34 @@ def webhook(configured: Settings, db: MagicMock) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-def send(api: TestClient, payload: dict[str, Any], key: str | None = SECRET) -> Any:
+def send(api: TestClient, payload: dict[str, Any], key: str | None = SECRET, age: int = 0) -> Any:
     raw = json.dumps(payload).encode()
     headers = {}
     if key is not None:
-        headers["x-inbound-signature"] = hmac.new(key.encode(), raw, hashlib.sha256).hexdigest()
+        stamp = int(time.time()) - age
+        mac = hmac.new(key.encode(), f"{stamp}.".encode() + raw, hashlib.sha256).hexdigest()
+        headers["x-inbound-signature"] = f"t={stamp},v1={mac}"
     return api.post("/webhooks/inbound-email", content=raw, headers=headers)
+
+
+def test_stale_or_untimed_signatures_are_rejected() -> None:
+    db = MagicMock()
+    api = webhook(settings(), db)
+    assert send(api, {"to": INBOX, "message_id": "m"}, age=301).status_code == 401
+    raw = json.dumps({"to": INBOX, "message_id": "m"}).encode()
+    body_only = hmac.new(SECRET.encode(), raw, hashlib.sha256).hexdigest()
+    untimed = api.post(
+        "/webhooks/inbound-email", content=raw, headers={"x-inbound-signature": body_only}
+    )
+    assert untimed.status_code == 401
+    assert db.mock_calls == []
+
+
+def test_an_email_without_a_message_id_is_refused() -> None:
+    db = MagicMock()
+    db.scalar.return_value = BUSINESS
+    assert send(webhook(settings(), db), {"to": INBOX}).status_code == 422
+    db.execute.assert_not_called()
 
 
 @pytest.mark.parametrize("secret", [None, SecretStr(""), SecretStr("   ")])
@@ -160,6 +184,12 @@ def outbound(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return Reply(json.dumps({"ok": True, "messages": [{"id": "wamid.mocked"}]}).encode())
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    def send(method: str, url: str, **_k: object) -> outbound_http.Reply:
+        calls.append(url)
+        return outbound_http.Reply(200, b"ok")
+
+    monkeypatch.setattr(outbound_http, "send", send)
     return calls
 
 
@@ -210,7 +240,12 @@ def test_a_failing_business_connection_does_not_fall_back_to_the_shared_one(
         calls.append(request.full_url)
         raise urllib.error.URLError("down")
 
+    def send_fail(method: str, url: str, **_k: object) -> outbound_http.Reply:
+        calls.append(url)
+        raise OSError("down")
+
     monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr(outbound_http, "send", send_fail)
     own = "https://hooks.slack.com/services/own"
     _, result = p3._send_slack_reminder_message(
         settings("local"), "#own", "text", override_webhook_url=own
@@ -312,6 +347,16 @@ def inserted(db: MagicMock) -> bool:
 def test_hosted_dispatch_without_a_connection_records_nothing(
     channel: str, outbound: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from datetime import datetime as real_datetime
+
+    class Noon(real_datetime):
+        """Hosted profiles ignore the hour override; keep the test out of quiet hours."""
+
+        @classmethod
+        def now(cls, tz: Any = None) -> "Noon":  # type: ignore[override]
+            return cls(2026, 11, 2, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(p3, "datetime", Noon)
     config = {"default_whatsapp_recipient": "+15550100005"}
     with pytest.raises(DomainError) as error:
         dispatch(settings("production"), channel, config, monkeypatch)
@@ -324,6 +369,7 @@ def test_failed_delivery_is_not_saved_as_sent(monkeypatch: pytest.MonkeyPatch) -
         raise urllib.error.URLError("down")
 
     monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr(outbound_http, "send", fail)
     config = {"slack_webhook_url": "https://hooks.slack.com/services/own"}
     with pytest.raises(DomainError) as error:
         dispatch(settings("local"), "slack", config, monkeypatch)

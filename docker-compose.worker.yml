@@ -1,0 +1,25 @@
+# Background job worker. Runs the API image with the worker entry point, alongside
+# the database from docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d --build worker
+# It reads the same settings as the API from .env; the database address is pointed
+# at the compose "postgres" service with the runtime role.
+services:
+  worker:
+    build:
+      context: ./backend
+    image: ledgerpilot-api:local
+    command: ["/app/.venv/bin/python", "-m", "ledgerpilot.jobs.worker"]
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://${APP_DB_USER:-ledgerpilot_app}:${APP_DB_PASSWORD:-replace-with-a-password}@postgres:5432/${POSTGRES_DB:-ledgerpilot}
+    # The image's health check probes the API's HTTP readiness, which a worker does
+    # not serve; the worker's liveness is its process and the job heartbeat instead.
+    healthcheck:
+      disable: true
+    stop_grace_period: 45s
+    depends_on:
+      postgres:
+        condition: service_healthy

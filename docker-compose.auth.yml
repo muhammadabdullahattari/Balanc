@@ -1,0 +1,11 @@
+# Local mailbox for sign-up verification and password-reset email.
+#   docker compose -f docker-compose.auth.yml up -d
+# The API sends to SMTP_HOST=127.0.0.1 / SMTP_PORT=1025; read messages at
+# http://127.0.0.1:${MAILPIT_UI_PORT:-8025}. Local development only.
+services:
+  mailpit:
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
