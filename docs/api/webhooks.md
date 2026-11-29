@@ -38,3 +38,17 @@ Answer with any 2xx status within five seconds. Otherwise the delivery is retrie
 with growing waits (30 seconds, then doubling), up to six attempts in total, and is
 then marked failed. Redirects are not followed, and only public HTTPS addresses on
 port 443 are accepted.
+
+# Inbound email webhook
+
+The mail relay posts each received supplier email to `/api/v1/webhooks/inbound-email`
+as JSON, signed the same way with `INBOUND_EMAIL_WEBHOOK_SECRET`:
+
+```
+X-Inbound-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">
+```
+
+Requests older than five minutes, unsigned, or signed over the body alone are
+refused. The body must include `to` (the `bills+<id>@` inbox address, which alone
+selects the business), `message_id` (used to recognise repeated deliveries) and
+`spf_dkim_passed: true` for the email to be processed rather than quarantined.

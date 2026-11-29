@@ -8,6 +8,7 @@ import hmac
 import io
 import json
 import re
+import time
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
@@ -874,6 +875,9 @@ def sync_cloud_drive_folder(
     }
 
 
+INBOUND_EMAIL_MAX_AGE_SECONDS = 300
+
+
 @router.post("/webhooks/inbound-email", status_code=201, dependencies=guarded("inbound_email"))
 async def inbound_invoice_email_webhook(
     request: Request,
@@ -886,11 +890,18 @@ async def inbound_invoice_email_webhook(
 
     secret = settings.inbound_email_webhook_secret
     secret_bytes = secret.get_secret_value().strip().encode("utf-8") if secret else b""
-    expected_sig = hmac.new(secret_bytes, raw_body, hashlib.sha256).hexdigest()
-    given_sig = (x_inbound_signature or "").strip().removeprefix("sha256=")
-    # A configured secret is required.
-    if not secret_bytes or not hmac.compare_digest(
-        given_sig.encode("utf-8"), expected_sig.encode("ascii")
+    # Header "t=<unix seconds>,v1=<HMAC-SHA256 of '<t>.<body>'>": a configured secret,
+    # a valid signature and a recent timestamp are all required.
+    fields = dict(
+        part.split("=", 1) for part in (x_inbound_signature or "").split(",") if "=" in part
+    )
+    stamp = fields.get("t", "")
+    expected_sig = hmac.new(secret_bytes, f"{stamp}.".encode() + raw_body, hashlib.sha256)
+    if (
+        not secret_bytes
+        or not stamp.isdigit()
+        or abs(time.time() - int(stamp)) > INBOUND_EMAIL_MAX_AGE_SECONDS
+        or not hmac.compare_digest(fields.get("v1", "").encode(), expected_sig.hexdigest().encode())
     ):
         raise DomainError("ERR_AUTH", "Invalid inbound email webhook signature.", 401)
 
@@ -898,7 +909,7 @@ async def inbound_invoice_email_webhook(
     recipient = str(payload.get("to") or payload.get("recipient") or "").strip().lower()
     sender = str(payload.get("from") or payload.get("sender") or "").strip().lower()
     subject = str(payload.get("subject") or "").strip()[:240]
-    msg_id = str(payload.get("message_id") or uuid4().hex).strip()[:160]
+    msg_id = str(payload.get("message_id") or "").strip()[:160]
     body_text = str(payload.get("text") or payload.get("raw_text") or subject)
     spf_dkim_ok = payload.get("spf_dkim_passed") is True
 
@@ -919,6 +930,9 @@ async def inbound_invoice_email_webhook(
             bid = UUID(str(found))
     if bid is None:
         raise DomainError("ERR_NOT_FOUND", "Target workspace inbox not found.", 404)
+    if not msg_id:
+        # The message ID is what makes a repeated delivery recognisable as a duplicate.
+        raise DomainError("ERR_VALIDATION", "The email has no message ID.", 422)
 
     # Resolve workspace owner to set RLS context cleanly
     owner_id = db.scalar(

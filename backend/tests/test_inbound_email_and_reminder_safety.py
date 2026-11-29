@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import io
 import json
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -79,12 +80,34 @@ def webhook(configured: Settings, db: MagicMock) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-def send(api: TestClient, payload: dict[str, Any], key: str | None = SECRET) -> Any:
+def send(api: TestClient, payload: dict[str, Any], key: str | None = SECRET, age: int = 0) -> Any:
     raw = json.dumps(payload).encode()
     headers = {}
     if key is not None:
-        headers["x-inbound-signature"] = hmac.new(key.encode(), raw, hashlib.sha256).hexdigest()
+        stamp = int(time.time()) - age
+        mac = hmac.new(key.encode(), f"{stamp}.".encode() + raw, hashlib.sha256).hexdigest()
+        headers["x-inbound-signature"] = f"t={stamp},v1={mac}"
     return api.post("/webhooks/inbound-email", content=raw, headers=headers)
+
+
+def test_stale_or_untimed_signatures_are_rejected() -> None:
+    db = MagicMock()
+    api = webhook(settings(), db)
+    assert send(api, {"to": INBOX, "message_id": "m"}, age=301).status_code == 401
+    raw = json.dumps({"to": INBOX, "message_id": "m"}).encode()
+    body_only = hmac.new(SECRET.encode(), raw, hashlib.sha256).hexdigest()
+    untimed = api.post(
+        "/webhooks/inbound-email", content=raw, headers={"x-inbound-signature": body_only}
+    )
+    assert untimed.status_code == 401
+    assert db.mock_calls == []
+
+
+def test_an_email_without_a_message_id_is_refused() -> None:
+    db = MagicMock()
+    db.scalar.return_value = BUSINESS
+    assert send(webhook(settings(), db), {"to": INBOX}).status_code == 422
+    db.execute.assert_not_called()
 
 
 @pytest.mark.parametrize("secret", [None, SecretStr(""), SecretStr("   ")])
