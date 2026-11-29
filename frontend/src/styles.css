@@ -2552,7 +2552,7 @@ details > form {
 .stack > .panel .form-grid + .button,
 .stack > .panel .form-grid + div,
 .stack > .panel .field + .button,
-.stack > .panel .field + div,
+.stack > .panel .field + div:not(.field),
 .quickbooks-import > .panel .form-grid + div {
   margin-top: 16px;
 }
@@ -3184,4 +3184,65 @@ details.panel > p {
   .settings-section .visual-export-bar {
     margin-inline: 0;
   }
+}
+
+/* Interaction states. Every control shows hover, focus (global rule above), pressed,
+   selected, disabled, busy and invalid the same way across the app. Motion here is
+   short and is switched off by the prefers-reduced-motion rule. */
+.danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--surface);
+}
+.button[aria-busy="true"],
+.icon-button[aria-busy="true"] {
+  cursor: progress;
+}
+.icon-button:active:not(:disabled),
+.sidebar nav a:active {
+  transform: translateY(1px);
+}
+.icon-button[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover:not(
+    :disabled
+  ):not(:focus),
+select:hover:not(:disabled):not(:focus),
+textarea:hover:not(:disabled):not(:focus) {
+  border-color: var(--ink);
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  background: var(--surface-alt);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+input[readonly],
+textarea[readonly] {
+  background: var(--surface-alt);
+}
+select[aria-invalid="true"],
+textarea[aria-invalid="true"],
+input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 1px var(--danger);
+}
+a[aria-disabled="true"] {
+  pointer-events: none;
+  opacity: 0.55;
+}
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+}
+.success-text[role="status"],
+[role="alert"] {
+  animation: fade-in var(--duration) var(--ease);
 }
