@@ -185,6 +185,25 @@ export function QuickBooksImport() {
     },
   });
 
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const disconnectQuickBooks = useMutation({
+    mutationFn: () =>
+      result(
+        api.POST("/api/v1/businesses/{business_id}/quickbooks/disconnect", {
+          params: { path },
+        }),
+      ),
+    onSuccess: (res) => {
+      setConfirmDisconnect(false);
+      setQbStatusNotice(
+        (res as { message?: string }).message || "QuickBooks is disconnected.",
+      );
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "quickbooks", "preview"],
+      });
+    },
+  });
+
   return (
     <div className="quickbooks-import">
       <h2>QuickBooks Online Migration & Import</h2>
@@ -200,7 +219,8 @@ export function QuickBooksImport() {
           importDryRun.error ||
           importLive.error ||
           oauthAuthorize.error ||
-          connectQuickBooks.error
+          connectQuickBooks.error ||
+          disconnectQuickBooks.error
         }
       />
 
@@ -215,6 +235,33 @@ export function QuickBooksImport() {
         ) : (
           <Badge>SAMPLE DATA READY (QuickBooks not connected)</Badge>
         )}
+        {previewMeta?.connection_mode &&
+          previewMeta.connection_mode !== "sandbox_demo" &&
+          (confirmDisconnect ? (
+            <>
+              <span>Stop syncing and revoke LedgerPilot's access?</span>
+              <Button
+                variant="danger"
+                busy={disconnectQuickBooks.isPending}
+                onClick={() => disconnectQuickBooks.mutate()}
+              >
+                Disconnect
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => setConfirmDisconnect(false)}
+              >
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="secondary"
+              onClick={() => setConfirmDisconnect(true)}
+            >
+              Disconnect QuickBooks
+            </Button>
+          ))}
       </div>
 
       <div className="panel" style={{ marginBottom: "22px" }}>

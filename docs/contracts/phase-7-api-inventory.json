@@ -1,7 +1,7 @@
 {
   "scope": "Static frontend call-site/contract inventory; not runtime acceptance",
-  "call_sites": 344,
-  "distinct_operations": 296,
+  "call_sites": 345,
+  "distinct_operations": 297,
   "operations": [
     {
       "file": "App.tsx",
@@ -1412,6 +1412,11 @@
       "file": "features/quickbooks-import.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/quickbooks/connect"
+    },
+    {
+      "file": "features/quickbooks-import.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/quickbooks/disconnect"
     },
     {
       "file": "features/receipt-capture.tsx",

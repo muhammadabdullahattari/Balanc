@@ -1494,8 +1494,10 @@ def quickbooks_callback(
         headers={"Accept": "application/json"},
         data={"grant_type": "authorization_code", "code": code, "redirect_uri": callback},
     )
+    tokens["obtained_at"] = int(time.time())
     encrypted = encryption(settings).encrypt(json.dumps(tokens).encode()).decode()
     save(db, business_id, "quickbooks", {"realm_id": realmId, "tokens": encrypted})
+    record(db, identity.user.id, "quickbooks.connected", business_id)
     if "text/html" in request.headers.get("accept", "").lower():
         return RedirectResponse(  # type: ignore[return-value]
             url=f"/settings?quickbooks=connected&business_id={business_id}",
@@ -1504,35 +1506,147 @@ def quickbooks_callback(
     return {"connected": True}
 
 
+QB_TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer"
+QB_REVOKE_URL = "https://developer.api.intuit.com/v2/oauth2/tokens/revoke"
+QB_REFRESH_MARGIN_SECONDS = 300
+
+
+def _refresh_quickbooks_tokens(
+    db: Session, settings: Settings, business_id: UUID, current: dict[str, Any]
+) -> dict[str, Any]:
+    client, secret, _ = quickbooks_config(settings)
+    cipher = encryption(settings)
+    tokens = json.loads(cipher.decrypt(current["tokens"].encode()))
+    if not tokens.get("refresh_token"):
+        raise DomainError("ERR_PROVIDER_RECONNECT", "QuickBooks needs to be connected again.", 409)
+    try:
+        refreshed = provider(
+            "POST",
+            QB_TOKEN_URL,
+            auth=(client, secret),
+            headers={"Accept": "application/json"},
+            data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]},
+        )
+    except DomainError:
+        raise DomainError(
+            "ERR_PROVIDER_RECONNECT",
+            "QuickBooks did not accept the saved sign-in. Connect QuickBooks again.",
+            409,
+        ) from None
+    refreshed["obtained_at"] = int(time.time())
+    save(
+        db,
+        business_id,
+        "quickbooks",
+        {**current, "tokens": cipher.encrypt(json.dumps(refreshed).encode()).decode()},
+    )
+    return refreshed
+
+
+def quickbooks_tokens(
+    db: Session, settings: Settings, business_id: UUID, current: dict[str, Any]
+) -> dict[str, Any]:
+    """Return usable tokens, refreshing them shortly before the access token expires."""
+    tokens: dict[str, Any] = json.loads(encryption(settings).decrypt(current["tokens"].encode()))
+    obtained, lifetime = tokens.get("obtained_at"), tokens.get("expires_in")
+    if not obtained or not lifetime or not tokens.get("refresh_token"):
+        return tokens  # entered by hand: no expiry known, and nothing to refresh with
+    if time.time() < float(obtained) + float(lifetime) - QB_REFRESH_MARGIN_SECONDS:
+        return tokens
+    try:
+        quickbooks_config(settings)
+    except DomainError:
+        return tokens  # no app credentials here to refresh with
+    return _refresh_quickbooks_tokens(db, settings, business_id, current)
+
+
 @router.post("/businesses/{business_id}/quickbooks/refresh")
 def refresh_quickbooks(
     business_id: UUID, request: Request, identity: Identity, db: DB
 ) -> dict[str, bool]:
     authorize(db, identity, business_id, {"owner"})
-    settings: Settings = request.app.state.settings
-    client, secret, _ = quickbooks_config(settings)
     current = load(db, business_id, "quickbooks")
     if "tokens" not in current:
         raise DomainError("ERR_PROVIDER_CONFIG", "Connect QuickBooks first.", 409)
-    cipher = encryption(settings)
-    tokens = json.loads(cipher.decrypt(current["tokens"].encode()))
-    refreshed = provider(
-        "POST",
-        "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
-        auth=(client, secret),
-        headers={"Accept": "application/json"},
-        data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]},
-    )
-    save(
-        db,
-        business_id,
-        "quickbooks",
-        {
-            **current,
-            "tokens": cipher.encrypt(json.dumps(refreshed).encode()).decode(),
-        },
-    )
+    _refresh_quickbooks_tokens(db, request.app.state.settings, business_id, current)
     return {"connected": True}
+
+
+@router.get("/businesses/{business_id}/quickbooks/status")
+def quickbooks_status(
+    business_id: UUID, request: Request, identity: Identity, db: DB
+) -> dict[str, Any]:
+    """Connection state without any token or secret."""
+    authorize(db, identity, business_id, {"owner", "accountant"})
+    current = load(db, business_id, "quickbooks")
+    connected = "tokens" in current and current.get("realm_id") != "sandbox-demo"
+    expires_at = None
+    if connected:
+        tokens = json.loads(
+            encryption(request.app.state.settings).decrypt(current["tokens"].encode())
+        )
+        if tokens.get("obtained_at") and tokens.get("expires_in"):
+            expires_at = int(tokens["obtained_at"]) + int(tokens["expires_in"])
+    last_import = db.execute(
+        text(
+            "SELECT created_at FROM app.import_batches WHERE business_id = :b "
+            "AND source = 'quickbooks' ORDER BY created_at DESC LIMIT 1"
+        ),
+        {"b": business_id},
+    ).scalar_one_or_none()
+    if current.get("direct_connect"):
+        mode = "custom_company"
+    elif connected:
+        mode = "oauth_connected"
+    elif current.get("realm_id") == "sandbox-demo":
+        mode = "sandbox_demo"
+    else:
+        mode = "not_connected"
+    return {
+        "connected": connected,
+        "connection_mode": mode,
+        "realm_id": str(current.get("realm_id") or "") if connected else "",
+        "company_name": str(current.get("company_name") or ""),
+        "access_expires_at": expires_at,
+        "last_import_at": last_import.isoformat() if last_import else None,
+    }
+
+
+@router.post("/businesses/{business_id}/quickbooks/disconnect")
+def disconnect_quickbooks(
+    business_id: UUID, request: Request, identity: Identity, db: DB
+) -> dict[str, Any]:
+    """Revoke QuickBooks access at Intuit, then forget the saved tokens either way."""
+    authorize(db, identity, business_id, {"owner"})
+    settings: Settings = request.app.state.settings
+    current = load(db, business_id, "quickbooks")
+    revoked = False
+    if "tokens" in current:
+        tokens = json.loads(encryption(settings).decrypt(current["tokens"].encode()))
+        token = tokens.get("refresh_token") or tokens.get("access_token")
+        try:
+            client, secret, _ = quickbooks_config(settings)
+            provider(
+                "POST",
+                QB_REVOKE_URL,
+                auth=(client, secret),
+                headers={"Accept": "application/json", "Content-Type": "application/json"},
+                json={"token": token},
+            )
+            revoked = True
+        except DomainError:
+            revoked = False
+    # The runtime role may update but not delete connections: keep no tokens.
+    save(db, business_id, "quickbooks", {"disconnected_at": int(time.time())})
+    record(db, identity.user.id, "quickbooks.disconnected", business_id)
+    if revoked or "tokens" not in current:
+        message = "QuickBooks is disconnected."
+    else:
+        message = (
+            "QuickBooks is disconnected here, but Intuit did not confirm the access was "
+            "revoked. Remove LedgerPilot under Apps in your Intuit account to be sure."
+        )
+    return {"connected": False, "revoked": revoked, "message": message}
 
 
 class QuickBooksConnectInput(BaseModel):
@@ -1588,7 +1702,9 @@ def connect_quickbooks_workspace(
             json.dumps(
                 {
                     "access_token": access_token,
-                    "refresh_token": payload.refresh_token.strip() or access_token,
+                    # Without a refresh token the access token simply expires;
+                    # it is never reused as one.
+                    "refresh_token": payload.refresh_token.strip(),
                 }
             ).encode()
         )
@@ -1987,12 +2103,12 @@ def preview_quickbooks(
             "oauth_configured": oauth_configured,
         }
     if current.get("direct_connect"):
-        tokens = json.loads(encryption(settings).decrypt(current["tokens"].encode()))
+        tokens = quickbooks_tokens(db, settings, business_id, current)
         access_tok = str(tokens.get("access_token", ""))
         is_demo_token = (
             access_tok.startswith(("qb_sandbox_", "demo_", "test_", "sandbox_"))
             or settings.app_env == "test"
-        )
+        ) and operation_allowed(settings, "quickbooks_sample_import")
         try:
             base_host = (
                 "https://quickbooks.api.intuit.com"
@@ -2029,7 +2145,7 @@ def preview_quickbooks(
             "oauth_configured": oauth_configured,
         }
     quickbooks_config(settings)
-    tokens = json.loads(encryption(settings).decrypt(current["tokens"].encode()))
+    tokens = quickbooks_tokens(db, settings, business_id, current)
     qbo_base = (
         "https://quickbooks.api.intuit.com"
         if settings.qbo_environment == "production"
@@ -2586,8 +2702,7 @@ def execute_quickbooks_import(
     user_id: UUID | None = None,
 ) -> dict[str, Any]:
 
-    cipher = encryption(settings)
-    tokens = json.loads(cipher.decrypt(current["tokens"].encode()))
+    tokens = quickbooks_tokens(db, settings, business_id, current)
     realm_id = current["realm_id"]
     access_token = tokens["access_token"]
     effective_cutover = cutover_date or date.today()
