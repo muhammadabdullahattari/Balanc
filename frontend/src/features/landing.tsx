@@ -9,6 +9,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { api, result } from "../api/runtime";
 
 interface PublicPlan {
   id: string;
@@ -54,12 +55,10 @@ const FEATURES = [
 ];
 
 async function loadPlans(signal: AbortSignal): Promise<PublicPlan[]> {
-  const reply = await fetch("/api/v1/public/plans", {
-    signal,
-    headers: { Accept: "application/json" },
-  });
-  if (!reply.ok) throw new Error("Plans are unavailable right now.");
-  return ((await reply.json()) as { plans: PublicPlan[] }).plans;
+  const reply = (await result(api.GET("/api/v1/public/plans", { signal }))) as {
+    plans: PublicPlan[];
+  };
+  return reply.plans;
 }
 
 export function Landing() {
