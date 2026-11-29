@@ -25,6 +25,11 @@ LedgerPilot runs as three pieces:
    reviewer if the `production` environment has required reviewers (GitHub →
    Settings → Environments).
 
+On Railway the API also migrates at start-up unless `AUTO_MIGRATE=0`. Set
+`AUTO_MIGRATE=0` once the release workflow is configured (and always after the move
+to restricted roles, since the runtime role cannot change the schema), so that
+only the migration role changes the schema.
+
 Migrations run **before** the new build serves traffic, so every migration must
 keep working with the previous build: add columns and tables first; remove or
 rename only in a later release once nothing reads the old shape. The previous

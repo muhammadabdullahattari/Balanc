@@ -3,7 +3,7 @@
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from pathlib import Path
@@ -93,6 +93,18 @@ def validate_connection_budget(settings: Settings, engine: Engine) -> None:
         pass
 
 
+def startup_migrations_enabled(environ: Mapping[str, str]) -> bool:
+    """Migrate at start-up when AUTO_MIGRATE says so, or on Railway unless it says not to."""
+    setting = environ.get("AUTO_MIGRATE", "").strip().lower()
+    if setting in {"0", "false", "off", "no"}:
+        return False
+    on_railway = any(
+        environ.get(name)
+        for name in ("RAILWAY_PROJECT_ID", "RAILWAY_ENVIRONMENT", "RAILWAY_SERVICE_ID")
+    )
+    return on_railway or setting in {"1", "true", "on", "yes"}
+
+
 def migration_head() -> int:
     """The newest migration this code ships with (revisions are zero-padded numbers)."""
     from alembic.script import ScriptDirectory
@@ -159,12 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.warning("Startup disposal reconciliation skipped.")
 
-        is_railway_env = bool(
-            os.environ.get("RAILWAY_PROJECT_ID")
-            or os.environ.get("RAILWAY_ENVIRONMENT")
-            or os.environ.get("RAILWAY_SERVICE_ID")
-        )
-        if is_railway_env or os.environ.get("AUTO_MIGRATE") == "1":
+        if startup_migrations_enabled(os.environ):
             import threading
 
             def run_migrations() -> None:
