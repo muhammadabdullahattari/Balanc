@@ -84,15 +84,8 @@ def probe_grafana_status(settings: Settings) -> tuple[bool, bool, str]:
     """Return (configured, reachable, human_status_message) without exposing credentials."""
     base_url = (settings.grafana_url or "").strip().rstrip("/")
     if not base_url:
-        return (
-            False,
-            False,
-            (
-                "Grafana is not configured in this environment — displaying verified SQL charts "
-                "rendered directly from your ledger (start docker-compose.grafana.yml and set "
-                "GRAFANA_URL to enable live Grafana panels)."
-            ),
-        )
+        # Optional; the built-in charts need no explanation, so nothing is shown.
+        return False, False, ""
     req = urllib.request.Request(
         f"{base_url}/api/health",
         headers={"Accept": "application/json", "User-Agent": "LedgerPilot-Reports/1.0"},
@@ -111,10 +104,8 @@ def probe_grafana_status(settings: Settings) -> tuple[bool, bool, str]:
     return (
         True,
         False,
-        (
-            "Grafana service is currently unreachable — automatically using verified "
-            "server-rendered fallback charts from the same SQL figures."
-        ),
+        "Live dashboards are unavailable right now. These charts are drawn from the same "
+        "posted ledger figures.",
     )
 
 
