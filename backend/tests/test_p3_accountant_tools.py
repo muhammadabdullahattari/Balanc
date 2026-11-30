@@ -207,6 +207,13 @@ async def test_accountant_tools(
                 "2025-10-01 through 2025-12-31",
             ),
             ("show top expense accounts in February 2024", "2024-02-29"),
+            # No period named: this month to date, and the answer says so.
+            ("what is net profit", "Net profit from 2026-11-01 through 2026-11-15"),
+            ("What is net profit?", "this month to date"),
+            ("revenue", "Revenue from 2026-11-01 through 2026-11-15"),
+            ("show me expenses", "Expenses from 2026-11-01 through 2026-11-15"),
+            ("what was our profit", "Net profit from 2026-11-01"),
+            ("how many unicorns", "For example"),
         ]:
             answer = await api.post(
                 base + "/insights/question",
