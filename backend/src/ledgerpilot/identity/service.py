@@ -264,6 +264,22 @@ def consume_mfa(
         item.used_at = now()
         revoke_all(db, user_id)
         record(db, user_id, "identity.recovery_code_used")
+        try:
+            mfa_secret(settings, factor)
+        except DomainError as error:
+            if error.code != "ERR_MFA_UNREADABLE":
+                raise
+            # No key reads this authenticator, so it can never be used again. The
+            # recovery code proved possession; retire the authenticator and its other
+            # codes so this session can set up a new one (enrollment replaces it).
+            db.execute(
+                update(RecoveryCode)
+                .where(RecoveryCode.user_id == user_id, RecoveryCode.used_at.is_(None))
+                .values(used_at=now())
+            )
+            factor.verified = False
+            record(db, user_id, "mfa.reset_unreadable")
+            return False
     elif code:
         secret = mfa_secret(settings, factor)
         factor.last_counter = totp_counter(secret, code, factor.last_counter)
