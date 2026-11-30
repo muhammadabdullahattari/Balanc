@@ -112,7 +112,9 @@ export function GrafanaEmbedBanner({
   showLiveGrafana: boolean;
   onToggleLiveGrafana: (next: boolean) => void;
 }) {
-  if (!grafana) return null;
+  // Grafana is optional infrastructure. Without it the built-in charts are simply the
+  // charts, so there is nothing for the reader to be told.
+  if (!grafana || !grafana.configured) return null;
   const canEmbed = Boolean(
     grafana.embed_enabled &&
     grafana.reachable &&

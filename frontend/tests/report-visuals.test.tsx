@@ -384,7 +384,11 @@ describe("Grafana & visual financial / audit reports", () => {
     expect(
       screen.getByRole("img", { name: "Audit issues over time" }),
     ).toBeVisible();
-    expect(await screen.findByText("Server-verified charts")).toBeVisible();
+    // Grafana is optional infrastructure; without it there is nothing to announce.
+    await expect(
+      screen.findByText("Server-verified charts", {}, { timeout: 1000 }),
+    ).rejects.toThrow();
+    expect(screen.queryByText(/Grafana/)).toBeNull();
     expect(
       screen.getByRole("button", { name: "Download PDF with charts" }),
     ).toBeVisible();

@@ -203,7 +203,8 @@ def test_grafana_image_renderer_client_caches_and_falls_back_cleanly() -> None:
         configured, reachable, msg = visuals.probe_grafana_status(settings)
         assert configured is True
         assert reachable is False
-        assert "unreachable" in msg.lower()
+        assert "unavailable" in msg.lower()
+        assert "grafana" not in msg.lower()
 
         fb_png, fb_source = visuals.render_panel_png(
             settings,
@@ -576,3 +577,12 @@ async def test_live_sql_visuals_match_canonical_reports_exports_and_audit_runs(
                 )
             assert ok_email.status_code == 200
             assert ok_email.json()["status"] == "sent"
+
+
+def test_without_grafana_readers_see_no_setup_message() -> None:
+    from ledgerpilot.config import Settings
+
+    configured, reachable, msg = visuals.probe_grafana_status(
+        Settings(_env_file=None, app_env="local", grafana_url="")
+    )
+    assert (configured, reachable, msg) == (False, False, "")
