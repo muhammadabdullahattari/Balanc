@@ -70,11 +70,13 @@ export function GoogleSignIn({
   onRegistered,
   onLinked,
   onVerificationChange,
+  onResetByEmail,
 }: {
   mode?: "login" | "register" | "link";
   onRegistered?: () => void;
   onLinked?: () => void;
   onVerificationChange?: (active: boolean) => void;
+  onResetByEmail?: () => void;
 }) {
   const config = useAuthConfiguration();
   const node = useRef<HTMLDivElement>(null);
@@ -327,6 +329,13 @@ export function GoogleSignIn({
           onVerify={(factor) => void verify(factor)}
           restart={restart}
           clearError={() => setError(undefined)}
+          onResetByEmail={
+            onResetByEmail &&
+            (() => {
+              restart();
+              onResetByEmail();
+            })
+          }
         />
       )}
     </>

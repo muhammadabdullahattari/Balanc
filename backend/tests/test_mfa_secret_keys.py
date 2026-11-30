@@ -74,6 +74,7 @@ def test_sign_in_accepts_a_code_for_a_secret_under_an_older_key() -> None:
     factor = SimpleNamespace(
         verified=True,
         last_counter=0,
+        reset_after=None,
         encrypted_secret=OLDER_KEYS[0].encrypt(secret.encode()).decode(),
     )
     db = SimpleNamespace(scalar=lambda *_a, **_k: factor)

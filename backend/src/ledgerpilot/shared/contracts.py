@@ -865,7 +865,8 @@ responses: dict[str, Any] = {
         document_byte_limit=int,
     ),
 }
-for name in ("register", "verification_request", "reset_request"):
+responses["identity.mfa_reset"] = obj("MFAResetScheduled", status=str, reset_after=datetime)
+for name in ("register", "verification_request", "reset_request", "mfa_reset_request"):
     responses["identity." + name] = obj("AuthDeliveryResult", message=str)
 for name in ("verify", "reset", "login", "refresh", "logout", "logout_all"):
     responses["identity." + name] = Status

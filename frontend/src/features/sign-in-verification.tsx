@@ -11,6 +11,7 @@ export function SignInVerification({
   onVerify,
   restart,
   clearError,
+  onResetByEmail,
 }: {
   description: string;
   error: unknown;
@@ -19,6 +20,7 @@ export function SignInVerification({
   onVerify: (factor: SignInFactor) => void;
   restart: () => void;
   clearError: () => void;
+  onResetByEmail?: () => void;
 }) {
   const [method, setMethod] = useState<"authenticator" | "recovery">(
     "authenticator",
@@ -89,6 +91,11 @@ export function SignInVerification({
             {method === "authenticator"
               ? "Use a recovery code"
               : "Use an authenticator code"}
+          </button>
+        )}
+        {onResetByEmail && (
+          <button type="button" disabled={busy} onClick={onResetByEmail}>
+            Can’t use your authenticator? Reset it by email
           </button>
         )}
         <button type="button" disabled={busy} onClick={restart}>

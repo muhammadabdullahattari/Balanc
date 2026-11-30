@@ -325,6 +325,88 @@ test("the eye button shows and hides the password and stays inside the field", a
   await page.getByRole("button", { name: "Hide password" }).click();
   await expect(password).toHaveAttribute("type", "password");
 });
+test("a lost authenticator can be reset by email from the verification step", async ({
+  page,
+}) => {
+  const calls: { path: string; body: unknown }[] = [];
+  await page.route("**/api/v1/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const body = route.request().postDataJSON?.() ?? null;
+    if (path.endsWith("/google/config"))
+      return route.fulfill({
+        json: { enabled: false, client_id: null, local_mailbox: null },
+      });
+    if (path.endsWith("/csrf"))
+      return route.fulfill({ json: { csrf_token: "test" } });
+    if (path.endsWith("/auth/login"))
+      return route.fulfill({
+        status: 401,
+        json: {
+          error: {
+            code: "ERR_MFA_REQUIRED",
+            message: "A valid MFA or recovery code is required.",
+          },
+        },
+      });
+    if (path.endsWith("/auth/mfa-reset/request")) {
+      calls.push({ path, body });
+      return route.fulfill({
+        status: 202,
+        json: { message: "Your request was received." },
+      });
+    }
+    if (path.endsWith("/auth/mfa-reset")) {
+      calls.push({ path, body });
+      return route.fulfill({
+        json: { status: "scheduled", reset_after: "2026-11-30T12:00:00Z" },
+      });
+    }
+    return route.fulfill({ status: 401, json: { error: { message: "No" } } });
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem("ledgerpilot-returning", "1"),
+  );
+  await page.goto("/sign-in");
+  await page.getByLabel("Email address").fill("owner@example.com");
+  await page.getByLabel("Password", { exact: true }).fill("Owner phrase 7!");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page
+    .getByRole("button", {
+      name: "Can’t use your authenticator? Reset it by email",
+    })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Reset your authenticator" }),
+  ).toBeVisible();
+  await page.getByLabel("Email address").fill("owner@example.com");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Confirm the reset." }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Email address")).toHaveValue(
+    "owner@example.com",
+  );
+  await page.getByLabel("Code from your email").fill("emailed-code-0123456789");
+  await page.getByLabel("Password", { exact: true }).fill("Owner phrase 7!");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("status")).toContainText(
+    "Your authenticator reset is scheduled for",
+  );
+  expect(calls).toEqual([
+    {
+      path: "/api/v1/auth/mfa-reset/request",
+      body: { email: "owner@example.com" },
+    },
+    {
+      path: "/api/v1/auth/mfa-reset",
+      body: {
+        email: "owner@example.com",
+        password: "Owner phrase 7!",
+        token: "emailed-code-0123456789",
+      },
+    },
+  ]);
+});
 test("permission rejection remains actionable without presenting success", async ({
   page,
 }) => {

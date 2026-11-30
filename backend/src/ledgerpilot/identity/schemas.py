@@ -27,6 +27,12 @@ class ResetRequest(TokenRequest):
     new_password: SecretStr = Field(min_length=15, max_length=128)
 
 
+class MFAResetConfirm(Schema):
+    email: str = Field(max_length=254)
+    password: SecretStr = Field(min_length=1, max_length=128)
+    token: SecretStr = Field(min_length=16, max_length=256)
+
+
 class MFARequest(Schema):
     code: SecretStr = Field(min_length=6, max_length=6)
 
