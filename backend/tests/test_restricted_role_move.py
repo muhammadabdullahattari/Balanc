@@ -1,7 +1,8 @@
 """Rehearse scripts/move_to_restricted_roles.py on a single-identity database.
 
-The source is owned by and used as one superuser, at an older revision plus the
-tables the API used to create at start-up, and holds data made through the API.
+The source is owned by and used as one superuser. It is built the way a deployment
+got there: an older revision plus the tables the API used to create at start-up, then
+upgraded in place to the current head. It holds data made through the API.
 """
 
 import os
@@ -87,10 +88,12 @@ async def test_move_a_superuser_database_onto_restricted_roles(
             env.setenv("APP_DB_USER", superuser)
             env.setenv("RAILWAY_ENVIRONMENT", "rehearsal")  # one identity for everything
             migrations.upgrade(config, "0047")
-        engine = create_engine(source_url)
-        with engine.begin() as conn:
-            ensure_extended_schema(conn)
-        engine.dispose()
+            engine = create_engine(source_url)
+            with engine.begin() as conn:
+                ensure_extended_schema(conn)
+            engine.dispose()
+            # Then in place to the current head, so the copied data fits the schema.
+            migrations.upgrade(config, "head")
         dump = subprocess.run(
             ["docker", "exec", container(), "pg_dump", "-U", superuser, "-Fc", "--data-only",
              "--schema=app", "--exclude-table-data=app.alembic_version", live_data],
