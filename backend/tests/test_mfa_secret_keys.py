@@ -13,6 +13,7 @@ import pyotp
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from test_phase2_integration import client, database_settings  # noqa: F401
 
 from ledgerpilot.config import Settings
 from ledgerpilot.identity import service
@@ -79,3 +80,57 @@ def test_sign_in_accepts_a_code_for_a_secret_under_an_older_key() -> None:
     code = pyotp.TOTP(secret).now()
     assert service.consume_mfa(db, current, uuid4(), code, None) is True  # type: ignore[arg-type]
     assert factor.last_counter > 0
+
+
+@pytest.mark.skipif(
+    __import__("os").environ.get("RUN_PHASE2_INTEGRATION") != "1",
+    reason="Requires live PostgreSQL",
+)
+async def test_a_recovery_code_lets_someone_with_an_unreadable_secret_set_up_again(
+    client,  # noqa: F811
+    database_settings,  # noqa: F811
+) -> None:
+    from sqlalchemy import text
+    from test_phase2_integration import new_identity
+
+    email, password, recovery = await new_identity(client)
+    app = client._transport.app  # type: ignore[attr-defined]
+    lost = Fernet(Fernet.generate_key()).encrypt(pyotp.random_base32().encode()).decode()
+    me = (await client.get("/api/v1/auth/me")).json()["id"]
+    with app.state.sessions.begin() as db:
+        db.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": me})
+        db.execute(
+            text("UPDATE app.mfa_factors SET encrypted_secret = :s WHERE user_id = :u"),
+            {"s": lost, "u": me},
+        )
+    client.cookies.clear()
+    client.headers["X-CSRF-Token"] = (await client.get("/api/v1/auth/csrf")).json()["csrf_token"]
+    code = await client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password, "mfa_code": "123456"},
+    )
+    assert code.status_code == 409 and code.json()["error"]["code"] == "ERR_MFA_UNREADABLE"
+
+    signed_in = await client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password, "recovery_code": recovery[0]},
+    )
+    assert signed_in.status_code == 200, signed_in.text
+    client.headers["X-CSRF-Token"] = (await client.get("/api/v1/auth/csrf")).json()["csrf_token"]
+    assert (await client.get("/api/v1/auth/me")).json()["mfa"] is False
+    enrolled = await client.post("/api/v1/auth/mfa/enroll")
+    assert enrolled.status_code == 200, enrolled.text
+    confirmed = await client.post(
+        "/api/v1/auth/mfa/confirm",
+        json={"code": pyotp.TOTP(enrolled.json()["secret"]).now()},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert (await client.get("/api/v1/auth/me")).json()["mfa"] is True
+    # The old recovery codes went with the old authenticator.
+    client.cookies.clear()
+    client.headers["X-CSRF-Token"] = (await client.get("/api/v1/auth/csrf")).json()["csrf_token"]
+    old = await client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password, "recovery_code": recovery[1]},
+    )
+    assert old.status_code == 401

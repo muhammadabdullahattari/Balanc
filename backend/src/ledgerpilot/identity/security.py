@@ -156,8 +156,8 @@ def mfa_secret(settings: Settings, factor: Any) -> str:
         return secret
     raise DomainError(
         "ERR_MFA_UNREADABLE",
-        "Your authenticator could not be checked. Sign in with a recovery code, "
-        "then set up your authenticator again in Settings.",
+        "Your authenticator could not be checked. Sign in with one of your recovery "
+        "codes, and you will be asked to set up your authenticator again.",
         409,
     )
 
