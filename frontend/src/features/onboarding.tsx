@@ -4,12 +4,15 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ArrowRight,
   Building2,
   Check,
   CreditCard,
   Download,
   ExternalLink,
+  Mail,
   Plus,
+  Search,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -122,17 +125,17 @@ function PortfolioBankReview({ businessId }: { businessId: string }) {
   const status = review.data;
   return (
     <dl className="portfolio-status-card">
-      <dt>Bank transactions awaiting review</dt>
+      <dt>Bank lines to review</dt>
       <dd>{status.pending_bank_rows}</dd>
       {status.oldest_transaction && (
         <>
-          <dt>Oldest transaction awaiting review</dt>
+          <dt>Oldest line waiting since</dt>
           <dd>{status.oldest_transaction}</dd>
         </>
       )}
-      <dt>Latest reconciled statement</dt>
-      <dd>{status.last_statement ?? "None recorded"}</dd>
-      <dt>Past-period tasks awaiting review</dt>
+      <dt>Last reconciled statement</dt>
+      <dd>{status.last_statement ?? "None yet"}</dd>
+      <dt>Past-period tasks to review</dt>
       <dd>{status.pending_period_reviews}</dd>
       <dt>Bills without linked documents</dt>
       <dd>{status.bills_without_evidence}</dd>
@@ -431,14 +434,18 @@ export function BusinessChooser({
     }
   };
 
+  const listed = businesses.data?.items ?? [];
+  const showSearch = listed.length > 3 || Boolean(search) || Boolean(cursor);
   return (
     <main className="chooser">
       <span className="brand">
         <span className="brand-mark">L</span>LedgerPilot
       </span>
-      <p className="eyebrow">ONE WORKSPACE. A CLEARER PICTURE.</p>
-      <h1>Where would you like to work?</h1>
-      <p className="muted">Choose a business to open its books.</p>
+      <header className="chooser-head">
+        <p className="eyebrow">ONE WORKSPACE. A CLEARER PICTURE.</p>
+        <h1>Where would you like to work?</h1>
+        <p className="muted">Choose a business to open its books.</p>
+      </header>
       {paidOnboarding && (
         <div role="status" className="billing-banner billing-banner-success">
           <ShieldCheck size={18} />
@@ -459,57 +466,74 @@ export function BusinessChooser({
           void businesses.refetch();
         }}
       />
-      <div className="chooser-controls">
-        <label className="chooser-checkbox">
-          <input
-            type="checkbox"
-            checked={portfolio}
-            onChange={(e) => {
-              setCursor(undefined);
-              setPortfolio(e.target.checked);
-            }}
-          />{" "}
-          Show portfolio review status
-        </label>
-        {portfolio && (
-          <Field label="Find a business by name">
+      <div className="chooser-toolbar">
+        {showSearch ? (
+          <label className="chooser-search">
+            <Search size={16} aria-hidden="true" />
+            <span className="sr-only">Find a business by name</span>
             <input
               type="search"
               maxLength={100}
-              placeholder="Filter workspaces by business name…"
+              placeholder="Find a business by name"
               value={search}
               onChange={(e) => {
                 setCursor(undefined);
                 setSearch(e.target.value);
               }}
             />
-          </Field>
+          </label>
+        ) : (
+          <span className="muted chooser-count">
+            {listed.length === 1 ? "1 business" : `${listed.length} businesses`}
+          </span>
         )}
-        {portfolio && (
-          <details className="chooser-details">
-            <summary>Review and assign portfolio exceptions</summary>
-            <PortfolioTriage />
-          </details>
-        )}
+        <label className="chooser-toggle">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={portfolio}
+            onChange={(e) => {
+              setCursor(undefined);
+              setPortfolio(e.target.checked);
+            }}
+          />
+          <span className="chooser-toggle-track" aria-hidden="true" />
+          Show portfolio review status
+        </label>
       </div>
+      {portfolio && (
+        <details className="chooser-details">
+          <summary>Review and assign portfolio exceptions</summary>
+          <PortfolioTriage />
+        </details>
+      )}
       {businesses.isPending ? (
         <Loading />
       ) : (
         <div className="business-grid">
-          {businesses.data?.items.map((b) => (
-            <div key={b.id} className="business-card-item">
+          {listed.map((b) => (
+            <article key={b.id} className="business-card-item">
               <button className="business-card" onClick={() => onChoose(b.id)}>
-                <Building2 />
-                <h3>{b.name}</h3>
-                <Badge>
-                  {b.currency} · {b.basis}
-                </Badge>
+                <span className="business-card-icon" aria-hidden="true">
+                  <Building2 size={20} />
+                </span>
+                <span className="business-card-body">
+                  <h3>{b.name}</h3>
+                  <Badge>
+                    {b.currency} · {b.basis}
+                  </Badge>
+                </span>
+                <span className="business-card-open">
+                  Open books <ArrowRight size={15} aria-hidden="true" />
+                </span>
               </button>
               {portfolio && <PortfolioBankReview businessId={b.id} />}
-            </div>
+            </article>
           ))}
           <button className="business-card add" onClick={handleCreateClick}>
-            <Plus />
+            <span className="business-card-icon" aria-hidden="true">
+              <Plus size={20} />
+            </span>
             <h3>
               {paidOnboarding ? "Complete business setup" : "Create a business"}
             </h3>
@@ -536,23 +560,45 @@ export function BusinessChooser({
           First page
         </Button>
       )}
-      <details className="invitation">
-        <summary>Have an invitation?</summary>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            invitation.mutate(
-              String(new FormData(e.currentTarget).get("token")),
-            );
-          }}
-        >
-          <Field label="Invitation token">
-            <input name="token" required minLength={16} />
-          </Field>
+      <section
+        className="chooser-invite"
+        aria-labelledby="chooser-invite-title"
+      >
+        <span className="business-card-icon" aria-hidden="true">
+          <Mail size={18} />
+        </span>
+        <div className="chooser-invite-body">
+          <h2 id="chooser-invite-title">Have an invitation?</h2>
+          <p className="muted">
+            Paste the token from your invitation email to join someone else’s
+            books.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              invitation.mutate(
+                String(new FormData(e.currentTarget).get("token")),
+              );
+            }}
+          >
+            <label className="sr-only" htmlFor="chooser-invite-token">
+              Invitation token
+            </label>
+            <input
+              id="chooser-invite-token"
+              name="token"
+              required
+              minLength={16}
+              placeholder="Invitation token"
+              autoComplete="off"
+            />
+            <Button busy={invitation.isPending} variant="secondary">
+              Join business
+            </Button>
+          </form>
           <ErrorNotice error={invitation.error} />
-          <Button busy={invitation.isPending}>Join business</Button>
-        </form>
-      </details>
+        </div>
+      </section>
       <Modal
         open={open}
         onClose={() => setOpen(false)}
