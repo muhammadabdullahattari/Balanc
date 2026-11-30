@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, result } from "../api/runtime";
 import { Badge, Button, ErrorNotice, Loading } from "../components/ui";
@@ -41,6 +41,7 @@ type QueueItem = {
 
 export function SwipeReview() {
   const { id } = useBusiness();
+  const navigate = useNavigate();
   const [cursor, setCursor] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState("");
   const [note, setNote] = useState("");
@@ -136,12 +137,13 @@ export function SwipeReview() {
           <Badge tone="good">
             {Math.max(0, items.length - cursor)} remaining
           </Badge>
-          <Link
-            to="/capture"
-            className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium hover:bg-stone-100"
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => navigate("/capture")}
           >
             Snap receipt
-          </Link>
+          </Button>
         </div>
       </div>
 

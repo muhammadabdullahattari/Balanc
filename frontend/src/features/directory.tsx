@@ -166,7 +166,7 @@ export function Accounts() {
                 name="code"
                 required
                 maxLength={30}
-                pattern="[A-Za-z0-9_.-]+"
+                pattern="[A-Za-z0-9_.\-]+"
               />
             </Field>
             <Field label="Account name">

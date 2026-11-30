@@ -425,11 +425,31 @@ def ingest_channel_document(
     filename = str(body.get("filename") or "captured-receipt.jpg").strip()[:200]
     raw_text = str(body.get("raw_text") or "").strip()
     b64 = str(body.get("content_base64") or "").strip()
-    content_bytes = (
-        base64.b64decode(b64)
-        if b64
-        else (raw_text.encode("utf-8") if raw_text else filename.encode("utf-8"))
-    )
+    try:
+        content_bytes = (
+            base64.b64decode(b64, validate=True)
+            if b64
+            else (raw_text.encode("utf-8") if raw_text else filename.encode("utf-8"))
+        )
+    except Exception:
+        raise DomainError("ERR_VALIDATION", "Invalid base64 document payload.", 422) from None
+
+    if not raw_text and content_bytes.startswith(b"%PDF"):
+        import contextlib
+        import re
+        import zlib
+
+        text_chunks: list[str] = []
+        for stream_m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", content_bytes, re.DOTALL):
+            chunk = stream_m.group(1)
+            with contextlib.suppress(Exception):
+                chunk = zlib.decompress(chunk)
+            for lit in re.findall(rb"\(([^()\\]{2,200})\)", chunk):
+                decoded = lit.decode("latin-1", errors="ignore").strip()
+                if decoded:
+                    text_chunks.append(decoded)
+        if text_chunks:
+            raw_text = "\n".join(text_chunks)[:50000]
 
     extracted = extract_structured_document(
         raw_text or filename,

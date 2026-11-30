@@ -463,27 +463,44 @@ def claim_document_fingerprint(
     if vendor_norm and doc_num_norm and doc_num_norm != "unnumbered" and tot_dec > Decimal("0.00"):
         semantic_key = f"{vendor_norm}|{doc_num_norm}|{tot_dec:.2f}|{ccy}"
 
-    existing = (
-        db.execute(
-            text(
-                """
-                SELECT id, content_sha256, semantic_key, first_evidence_id,
-                       source_draft_id, trade_document_id, channels
-                FROM app.document_fingerprints
-                WHERE business_id = :bid
-                  AND (
-                    content_sha256 = :sha
-                    OR (:sem IS NOT NULL AND semantic_key = :sem)
-                  )
-                LIMIT 1
-                FOR UPDATE
-                """
-            ),
-            {"bid": business_id, "sha": content_sha, "sem": semantic_key},
+    if semantic_key is not None:
+        existing = (
+            db.execute(
+                text(
+                    """
+                    SELECT id, content_sha256, semantic_key, first_evidence_id,
+                           source_draft_id, trade_document_id, channels
+                    FROM app.document_fingerprints
+                    WHERE business_id = :bid
+                      AND (content_sha256 = :sha OR semantic_key = :sem)
+                    LIMIT 1
+                    FOR UPDATE
+                    """
+                ),
+                {"bid": business_id, "sha": content_sha, "sem": semantic_key},
+            )
+            .mappings()
+            .first()
         )
-        .mappings()
-        .first()
-    )
+    else:
+        existing = (
+            db.execute(
+                text(
+                    """
+                    SELECT id, content_sha256, semantic_key, first_evidence_id,
+                           source_draft_id, trade_document_id, channels
+                    FROM app.document_fingerprints
+                    WHERE business_id = :bid
+                      AND content_sha256 = :sha
+                    LIMIT 1
+                    FOR UPDATE
+                    """
+                ),
+                {"bid": business_id, "sha": content_sha},
+            )
+            .mappings()
+            .first()
+        )
 
     if existing is not None:
         cur_channels = list(existing["channels"] or [])
