@@ -570,6 +570,15 @@ export function Auth({
                     Lost your authenticator?
                   </button>
                 </>
+              ) : mode === "mfa-reset" ? (
+                <>
+                  <button onClick={() => change("reset-request")}>
+                    Forgot your password?
+                  </button>
+                  <button onClick={() => change("login")}>
+                    Back to sign in
+                  </button>
+                </>
               ) : (
                 <button onClick={() => change("login")}>Back to sign in</button>
               )}

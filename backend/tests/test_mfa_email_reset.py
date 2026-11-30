@@ -79,7 +79,8 @@ async def schedule(browser: httpx.AsyncClient, email: str, password: str) -> htt
         "/api/v1/auth/mfa-reset",
         json={"email": email, "password": "Not the password 7!", "token": code},
     )
-    assert wrong.status_code == 401 and wrong.json()["error"]["code"] == "ERR_AUTH"
+    assert wrong.status_code == 401
+    assert wrong.json()["error"]["code"] == "ERR_MFA_RESET_PASSWORD"
     return await browser.post(
         "/api/v1/auth/mfa-reset", json={"email": email, "password": password, "token": code}
     )

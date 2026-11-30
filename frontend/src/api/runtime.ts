@@ -102,6 +102,8 @@ function friendlyError(code?: string, message?: string) {
   const messages: Record<string, string> = {
     ERR_AUTH:
       "We couldn't verify your sign-in. Check your email and password, or create an account if you're new to LedgerPilot.",
+    ERR_MFA_RESET_PASSWORD:
+      "That password doesn't match this account. Use your LedgerPilot password; if you usually sign in with Google, it's the one you chose when you created the account. Forgot it? Use “Forgot your password?” below, then come back here.",
     ERR_MFA_CODE:
       "The authenticator or recovery code is incorrect, expired or already used. Try a fresh code.",
     ERR_MFA_REQUIRED:
