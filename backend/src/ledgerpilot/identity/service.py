@@ -264,7 +264,14 @@ def schedule_mfa_reset(
     """Schedule an authenticator reset proved by the password and an emailed code."""
     user = repository.by_email(db, canonical_email(email))
     if not verify_password(user.password_hash if user else None, password) or not user:
-        raise DomainError("ERR_AUTH", "Authentication failed.", 401)
+        # The emailed code is not used up, so the person can retry with the right password.
+        raise DomainError(
+            "ERR_MFA_RESET_PASSWORD",
+            "That password doesn't match this account. Use your LedgerPilot password; if "
+            "you usually sign in with Google, it is the one you chose when you created the "
+            "account. Forgot it? Reset your password first, then come back here.",
+            401,
+        )
     set_context(db, user.id)
     proof = consume_action(db, raw, "mfa_reset")
     if proof.id != user.id:

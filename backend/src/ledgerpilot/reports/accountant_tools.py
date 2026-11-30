@@ -109,6 +109,32 @@ class Answer(Schema):
     report_ids: list[str]
 
 
+_METRIC_WORDS = {
+    "net profit": "net profit",
+    "profit": "net profit",
+    "revenue": "revenue",
+    "income": "revenue",
+    "sales": "revenue",
+    "expenses": "expenses",
+    "costs": "expenses",
+}
+_BARE_METRIC = re.compile(
+    r"(?:(?:what is|what's|what was|show me|show) )?(?:our |the |my )?"
+    r"(net profit|profit|revenue|income|sales|expenses|costs)"
+)
+_PERIOD_TAIL = re.compile(r"(?:last month|this month| in [a-z]+(?: [0-9]{4})?)$")
+
+
+def default_to_this_month(words: str) -> tuple[str, bool]:
+    """Give a question that names no period this month to date; say whether it did."""
+    if _PERIOD_TAIL.search(words):
+        return words, False
+    bare = _BARE_METRIC.fullmatch(words)
+    if bare:
+        return f"show me {_METRIC_WORDS[bare[1]]} this month", True
+    return words + " this month", True
+
+
 def question_period(words: str, day: date) -> tuple[date, date] | None:
     if words.endswith("last month"):
         end = day.replace(day=1) - timedelta(days=1)
@@ -155,6 +181,8 @@ def insight(business_id: UUID, data: Question, identity: Identity, db: DB) -> An
             )
         evidence.append(save_report(db, identity, business_id, aging)["report_id"])
         return Answer(answer=f"As of {data.as_of}. {message}", report_ids=evidence)
+    asked = words
+    words, defaulted = default_to_this_month(words)
     period = question_period(words, data.as_of)
     period_pattern = r"(?:last month|this month|in [a-z]+(?: [0-9]{4})?)"
     profit = re.fullmatch(
@@ -267,7 +295,11 @@ def insight(business_id: UUID, data: Question, identity: Identity, db: DB) -> An
             )
 
         return Answer(
-            answer="Ask about net profit last month, your top debtor, or monthly expenses.",
+            answer=(
+                f"I can't answer “{asked}” yet. For example: “What was net profit last "
+                "month?”, “Show me expenses in October”, “Revenue this month”, or “Which "
+                "customer owes us the most?”"
+            ),
             report_ids=[],
         )
     start, end = period
@@ -362,6 +394,11 @@ def insight(business_id: UUID, data: Question, identity: Identity, db: DB) -> An
         if delta > 0 and changes:
             key = max(changes, key=lambda account: changes[account])
             message += f" Largest increase: {labels[key]} ({changes[key]} {current['currency']})."
+    if defaulted:
+        message += (
+            " No period was named, so this is this month to date; add one such as "
+            "“last month” or “in October” for another range."
+        )
     return Answer(answer=message, report_ids=evidence)
 
 

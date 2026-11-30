@@ -386,6 +386,9 @@ test("a lost authenticator can be reset by email from the verification step", as
   await expect(page.getByLabel("Email address")).toHaveValue(
     "owner@example.com",
   );
+  await expect(
+    page.getByRole("button", { name: "Forgot your password?" }),
+  ).toBeVisible();
   await page.getByLabel("Code from your email").fill("emailed-code-0123456789");
   await page.getByLabel("Password", { exact: true }).fill("Owner phrase 7!");
   await page.getByRole("button", { name: "Continue" }).click();
