@@ -133,6 +133,8 @@ def test_every_private_api_operation_declares_owned_authentication() -> None:
                 "verification-request",
                 "reset-request",
                 "reset",
+                "mfa-reset/request",
+                "mfa-reset",
                 "login",
                 "google/challenge",
                 "google/login",

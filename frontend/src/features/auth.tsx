@@ -82,8 +82,15 @@ export function Auth({
   initialMode = "login",
 }: { initialMode?: "login" | "register" } = {}) {
   const [mode, setMode] = useState<
-    "login" | "register" | "verify" | "reset-request" | "reset"
+    | "login"
+    | "register"
+    | "verify"
+    | "reset-request"
+    | "reset"
+    | "mfa-reset-request"
+    | "mfa-reset"
   >(initialMode);
+  const [resetEmail, setResetEmail] = useState("");
   const [knownEmail, setKnownEmail] = useState(false);
   const [googleVerification, setGoogleVerification] = useState(false);
   const [verificationEmail, setVerificationEmail] = useState("");
@@ -246,16 +253,51 @@ export function Auth({
             body: { email: String(values.get("email")) },
           }),
         );
+      if (mode === "mfa-reset-request") {
+        const email = String(values.get("email"));
+        setResetEmail(email);
+        return result(
+          api.POST("/api/v1/auth/mfa-reset/request", { body: { email } }),
+        );
+      }
+      if (mode === "mfa-reset") {
+        const scheduled = await result(
+          api.POST("/api/v1/auth/mfa-reset", {
+            body: {
+              email: String(values.get("email")),
+              password: String(values.get("password")),
+              token,
+            },
+          }),
+        );
+        return scheduled;
+      }
       return result(
         api.POST("/api/v1/auth/reset", {
           body: { token, new_password: String(values.get("password")) },
         }),
       );
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       if (mode === "reset-request") {
         setNotice("If the account is eligible, a reset email is on its way.");
         setMode("reset");
+      } else if (mode === "mfa-reset-request") {
+        setNotice(
+          "If this account has an authenticator, a code is on its way. It expires in 15 minutes.",
+        );
+        setToken("");
+        setMode("mfa-reset");
+      } else if (mode === "mfa-reset") {
+        const after =
+          data && typeof data === "object" && "reset_after" in data
+            ? new Date(String(data.reset_after)).toLocaleString()
+            : "in one hour";
+        setNotice(
+          `Your authenticator reset is scheduled for ${after}. After that, sign in and you will be asked to set up a new authenticator. We emailed you a notice; if this wasn’t you, sign in with your authenticator to cancel it.`,
+        );
+        setToken("");
+        setMode("login");
       } else {
         setNotice("You're ready to sign in.");
         setToken("");
@@ -269,6 +311,8 @@ export function Auth({
     verify: "Check your inbox.",
     "reset-request": "Reset your password",
     reset: "Choose a new password.",
+    "mfa-reset-request": "Reset your authenticator",
+    "mfa-reset": "Confirm the reset.",
   };
   const change = (next: typeof mode) => {
     if (next === "verify") {
@@ -377,16 +421,29 @@ export function Auth({
                   recovery.mutate(e.currentTarget);
                 }}
               >
-                {mode === "reset-request" ? (
+                {mode === "mfa-reset-request" && (
+                  <p className="muted">
+                    We’ll email you a code. You’ll then enter it with your
+                    password, and your authenticator is reset one hour later.
+                    Every signed-in session ends, and you can cancel by signing
+                    in with your authenticator during that hour.
+                  </p>
+                )}
+                {mode === "reset-request" ||
+                mode === "mfa-reset-request" ||
+                mode === "mfa-reset" ? (
                   <Field label="Email address">
                     <input
                       name="email"
                       type="email"
                       required
                       autoComplete="email"
+                      defaultValue={mode === "mfa-reset" ? resetEmail : ""}
                     />
                   </Field>
-                ) : (
+                ) : null}
+                {mode === "reset-request" ||
+                mode === "mfa-reset-request" ? null : (
                   <Field label="Code from your email">
                     <input
                       value={token}
@@ -394,6 +451,16 @@ export function Auth({
                       required
                       minLength={16}
                       autoComplete="off"
+                    />
+                  </Field>
+                )}
+                {mode === "mfa-reset" && (
+                  <Field label="Password">
+                    <PasswordInput
+                      name="password"
+                      autoComplete="current-password"
+                      maxLength={128}
+                      required
                     />
                   </Field>
                 )}
@@ -462,6 +529,10 @@ export function Auth({
               <GoogleSignIn
                 mode={mode}
                 onVerificationChange={setGoogleVerification}
+                onResetByEmail={() => {
+                  setGoogleVerification(false);
+                  change("mfa-reset-request");
+                }}
                 onRegistered={() => {
                   change("login");
                   setGoogleVerification(false);
@@ -478,6 +549,10 @@ export function Auth({
               onVerify={(factor) => void verifyPasswordSignIn(factor)}
               restart={restartPasswordSignIn}
               clearError={() => setVerificationError(undefined)}
+              onResetByEmail={() => {
+                restartPasswordSignIn();
+                change("mfa-reset-request");
+              }}
             />
           )}
           <div hidden={verifying}>
@@ -491,6 +566,9 @@ export function Auth({
                     Create an account
                   </button>
                   <button onClick={() => change("verify")}>Verify email</button>
+                  <button onClick={() => change("mfa-reset-request")}>
+                    Lost your authenticator?
+                  </button>
                 </>
               ) : (
                 <button onClick={() => change("login")}>Back to sign in</button>

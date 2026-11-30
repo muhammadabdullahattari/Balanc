@@ -2,7 +2,7 @@
 
 import logging
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 import pyotp
@@ -175,7 +175,12 @@ def send_action(db: Session, settings: Settings, user_id: UUID, email: str, purp
 
 def request_action(db: Session, settings: Settings, email: str, purpose: str, csrf: str) -> None:
     user = repository.by_email(db, canonical_email(email))
-    if user and not user.suspended and (purpose == "reset" or not user.verified):
+    eligible = {
+        "reset": True,
+        "verify": bool(user and not user.verified),
+        "mfa_reset": bool(user and user.verified),
+    }.get(purpose, False)
+    if user and not user.suspended and eligible:
         set_context(db, user.id)
         user = db.scalar(
             select(User)
@@ -188,6 +193,10 @@ def request_action(db: Session, settings: Settings, email: str, purpose: str, cs
         if purpose == "verify" and csrf:
             # Bind the verification session to the active requesting browser
             user.verification_csrf_hash = digest(csrf)
+        if purpose == "mfa_reset":
+            factor = db.scalar(select(MFAFactor).where(MFAFactor.user_id == user.id))
+            if not factor or not factor.verified:
+                return
         if purpose == "verify":
             verification_delivery(db, settings, user.id, user.email)
         else:
@@ -245,6 +254,48 @@ def reset_password(db: Session, raw: str, password: str) -> None:
     record(db, user.id, "identity.password_reset")
 
 
+# How long an emailed authenticator reset waits, so the real owner can cancel it.
+MFA_RESET_DELAY = timedelta(hours=1)
+
+
+def schedule_mfa_reset(
+    db: Session, settings: Settings, email: str, password: str, raw: str
+) -> datetime:
+    """Schedule an authenticator reset proved by the password and an emailed code."""
+    user = repository.by_email(db, canonical_email(email))
+    if not verify_password(user.password_hash if user else None, password) or not user:
+        raise DomainError("ERR_AUTH", "Authentication failed.", 401)
+    set_context(db, user.id)
+    proof = consume_action(db, raw, "mfa_reset")
+    if proof.id != user.id:
+        raise DomainError("ERR_LINK_EXPIRED", "Token is invalid or expired.", 410)
+    factor = db.scalar(select(MFAFactor).where(MFAFactor.user_id == user.id).with_for_update())
+    if not factor or not factor.verified:
+        raise DomainError(
+            "ERR_MFA_NOT_ENROLLED", "This account has no authenticator to reset.", 409
+        )
+    when = now() + MFA_RESET_DELAY
+    factor.reset_after = when
+    revoke_all(db, user.id)
+    record(db, user.id, "mfa.reset_scheduled")
+    dispatch_identity_email(
+        settings, user.email, "mfa_reset_scheduled", when.strftime("%Y-%m-%d %H:%M UTC")
+    )
+    return when
+
+
+def _retire_factor(db: Session, user_id: UUID, factor: MFAFactor, event: str) -> None:
+    """Stop an authenticator and its recovery codes; enrollment then replaces it."""
+    db.execute(
+        update(RecoveryCode)
+        .where(RecoveryCode.user_id == user_id, RecoveryCode.used_at.is_(None))
+        .values(used_at=now())
+    )
+    factor.verified = False
+    factor.reset_after = None
+    record(db, user_id, event)
+
+
 def consume_mfa(
     db: Session, settings: Settings, user_id: UUID, code: str | None, recovery: str | None
 ) -> bool:
@@ -270,21 +321,30 @@ def consume_mfa(
             if error.code != "ERR_MFA_UNREADABLE":
                 raise
             # No key reads this authenticator, so it can never be used again. The
-            # recovery code proved possession; retire the authenticator and its other
-            # codes so this session can set up a new one (enrollment replaces it).
-            db.execute(
-                update(RecoveryCode)
-                .where(RecoveryCode.user_id == user_id, RecoveryCode.used_at.is_(None))
-                .values(used_at=now())
-            )
-            factor.verified = False
-            record(db, user_id, "mfa.reset_unreadable")
+            # recovery code proved possession; retire it so this session sets up a new one.
+            _retire_factor(db, user_id, factor, "mfa.reset_unreadable")
             return False
     elif code:
         secret = mfa_secret(settings, factor)
         factor.last_counter = totp_counter(secret, code, factor.last_counter)
+    elif factor.reset_after is not None:
+        if factor.reset_after <= now():
+            _retire_factor(db, user_id, factor, "mfa.reset_completed")
+            revoke_all(db, user_id)
+            return False
+        raise DomainError(
+            "ERR_MFA_RESET_PENDING",
+            f"Your authenticator reset takes effect at {factor.reset_after:%Y-%m-%d %H:%M} UTC. "
+            "Sign in again after that time to set up a new authenticator, or use your "
+            "authenticator now to cancel the reset.",
+            409,
+        )
     else:
         raise DomainError("ERR_MFA_REQUIRED", "A valid MFA or recovery code is required.", 401)
+    if factor.reset_after is not None:
+        # The owner still has a working factor, so the emailed reset was not needed.
+        factor.reset_after = None
+        record(db, user_id, "mfa.reset_cancelled")
     return True
 
 
@@ -410,6 +470,7 @@ def enroll_mfa(db: Session, settings: Settings, user_id: UUID) -> dict[str, str]
     if factor:
         factor.encrypted_secret = encrypted
         factor.last_counter = -1
+        factor.reset_after = None
     else:
         db.add(MFAFactor(user_id=user_id, encrypted_secret=encrypted))
     record(db, user_id, "mfa.enrollment_started")

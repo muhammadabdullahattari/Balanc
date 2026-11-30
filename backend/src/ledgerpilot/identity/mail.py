@@ -15,6 +15,8 @@ logger = logging.getLogger("ledgerpilot.identity.mail")
 SUBJECTS = {
     "verify": "LedgerPilot — Verify your email",
     "reset": "LedgerPilot — Reset your password",
+    "mfa_reset": "LedgerPilot — Reset your authenticator",
+    "mfa_reset_scheduled": "LedgerPilot — Your authenticator will be reset",
     "business invitation": "LedgerPilot — Your business invitation",
 }
 
@@ -323,13 +325,25 @@ def deliver(settings: Settings, recipient: str, purpose: str, token: str) -> Non
     if not settings.auth_delivery_enabled:
         raise DomainError("ERR_MAIL_UNAVAILABLE", "Identity email delivery is not configured.", 503)
     lifetime = (
-        "15 minutes. Only the newest code works." if purpose in {"verify", "reset"} else "48 hours."
+        "15 minutes. Only the newest code works."
+        if purpose in {"verify", "reset", "mfa_reset"}
+        else "48 hours."
     )
-    body_text = (
-        f"Your {purpose} token is:\n\n{token}\n\n"
-        f"It expires in {lifetime}\n"
-        "Use it only if you requested it in LedgerPilot. Never share it."
-    )
+    if purpose == "mfa_reset_scheduled":
+        body_text = (
+            "Someone used an emailed code and your password to reset the authenticator on "
+            f"your LedgerPilot account. The reset takes effect at {token}.\n\n"
+            "If this was you, sign in after that time and set up a new authenticator.\n"
+            "If it was not you, sign in now with your authenticator to cancel it, then "
+            "change your password."
+        )
+    else:
+        label = {"mfa_reset": "authenticator reset"}.get(purpose, purpose)
+        body_text = (
+            f"Your {label} token is:\n\n{token}\n\n"
+            f"It expires in {lifetime}\n"
+            "Use it only if you requested it in LedgerPilot. Never share it."
+        )
     errors = _deliver_raw(settings, recipient, SUBJECTS[purpose], body_text, tag=purpose)
     if not errors:
         return

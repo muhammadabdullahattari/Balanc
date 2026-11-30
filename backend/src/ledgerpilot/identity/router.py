@@ -17,6 +17,7 @@ from ledgerpilot.identity.schemas import (
     GoogleCredentials,
     GoogleSignInCredentials,
     MFARequest,
+    MFAResetConfirm,
     Registration,
     ResetRequest,
     TokenRequest,
@@ -129,6 +130,41 @@ def reset_request(data: EmailRequest, request: Request, db: DB) -> dict[str, str
         db, request.app.state.settings, data.email, "reset", request.headers.get("x-csrf-token", "")
     )
     return GENERIC
+
+
+@router.post(
+    "/mfa-reset/request",
+    status_code=202,
+    response_model=contracts.responses["identity.mfa_reset_request"],
+    response_model_exclude_unset=True,
+)
+def mfa_reset_request(data: EmailRequest, request: Request, db: DB) -> dict[str, str]:
+    """Email a code for resetting the authenticator; the answer never reveals the account."""
+    service.request_action(
+        db,
+        request.app.state.settings,
+        data.email,
+        "mfa_reset",
+        request.headers.get("x-csrf-token", ""),
+    )
+    return GENERIC
+
+
+@router.post(
+    "/mfa-reset",
+    response_model=contracts.responses["identity.mfa_reset"],
+    response_model_exclude_unset=True,
+)
+def mfa_reset(data: MFAResetConfirm, request: Request, db: DB) -> dict[str, object]:
+    """Schedule the reset with the emailed code and the password; it waits an hour."""
+    when = service.schedule_mfa_reset(
+        db,
+        request.app.state.settings,
+        data.email,
+        data.password.get_secret_value(),
+        data.token.get_secret_value(),
+    )
+    return {"status": "scheduled", "reset_after": when}
 
 
 @router.post(

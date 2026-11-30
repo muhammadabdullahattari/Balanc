@@ -66,6 +66,8 @@ class MFAFactor(Base):
     encrypted_secret: Mapped[str]
     last_counter: Mapped[int] = mapped_column(default=-1)
     verified: Mapped[bool] = mapped_column(default=False)
+    # When an emailed reset takes effect; signing in with the authenticator clears it.
+    reset_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class RecoveryCode(Base):
