@@ -374,7 +374,7 @@ def understand_evidence_document(
     biz = get_business(db, business_id)
     item = evidence(db, business_id, evidence_id)
     ext_dict = item.extraction if isinstance(item.extraction, dict) else {}
-    raw_text = str(ext_dict.get("raw_text") or item.filename)
+    raw_text = str(getattr(item, "raw_text", None) or ext_dict.get("raw_text") or item.filename)
     ocr_words = ext_dict.get("fields") if isinstance(ext_dict.get("fields"), list) else []
 
     extracted = extract_structured_document(

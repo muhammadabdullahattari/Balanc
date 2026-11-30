@@ -199,13 +199,18 @@ def pack(
         )
     )
     if len(evidence) > max_files or sum(e.size for e in evidence) > max_evidence_bytes:
+        ev_mib = max_evidence_bytes // (1024 * 1024)
         raise DomainError(
-            "ERR_QUOTA", "The synchronous pilot pack supports 20 files / 5 MiB. Narrow dates.", 413
+            "ERR_QUOTA",
+            f"The evidence pack supports at most {max_files} files / {ev_mib} MiB. Narrow dates.",
+            413,
         )
     if any(e.status not in {"clean", "unsupported", "extracted"} for e in evidence):
         raise DomainError(
             "ERR_EVIDENCE_QUARANTINED", "Selected evidence has not passed scanning.", 409
         )
+
+    pack_mib = max_pack_bytes // (1024 * 1024)
 
     class BudgetFiles(dict[str, bytes]):
         size = 0
@@ -213,7 +218,7 @@ def pack(
         def __setitem__(self, name: str, body: bytes) -> None:
             next_size = self.size - len(self.get(name, b"")) + len(body)
             if next_size > max_pack_bytes:
-                raise DomainError("ERR_QUOTA", "Narrow the pack to at most 10 MiB.", 413)
+                raise DomainError("ERR_QUOTA", f"Narrow the pack to at most {pack_mib} MiB.", 413)
             super().__setitem__(name, body)
             self.size = next_size
 
@@ -225,7 +230,7 @@ def pack(
         for chunk in json.JSONEncoder(sort_keys=True, indent=2).iterencode(jsonable_encoder(value)):
             encoded = chunk.encode()
             if files.size + output.tell() + len(encoded) > max_pack_bytes:
-                raise DomainError("ERR_QUOTA", "Narrow the pack to at most 10 MiB.", 413)
+                raise DomainError("ERR_QUOTA", f"Narrow the pack to at most {pack_mib} MiB.", 413)
             output.write(encoded)
         files[name] = output.getvalue()
 

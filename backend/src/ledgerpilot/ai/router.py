@@ -1220,8 +1220,13 @@ def run_ai_reconciliation_detective(
             fx_rates=fx_map,
         )
         if proposal is not None:
-            classification = proposal.match_kind
+            classification = (
+                "fx_timing_difference"
+                if proposal.match_kind == "fx_settlement"
+                else proposal.match_kind
+            )
             deterministic_delta = proposal.residual
+            fee_amount = proposal.fee_amount
             confidence = proposal.confidence
             candidates = list(proposal.components)
             proposed_allocation = dict(proposal.proposed_allocation)

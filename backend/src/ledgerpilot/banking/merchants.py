@@ -7,7 +7,6 @@ cosmetic Brandfetch logos when BRANDFETCH_CLIENT_ID is configured.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from decimal import Decimal
@@ -290,27 +289,34 @@ def _enrich_with_llm(
     if settings is None or not getattr(settings, "groq_api_key", None):
         return None
     try:
-        import importlib
+        from ledgerpilot.ai.adapter import GroqModelAdapter
 
-        ai_models = importlib.import_module("ledgerpilot.ai.models")
-        adapter = ai_models.GroqModelAdapter(settings)
+        adapter = GroqModelAdapter(settings)
+        if not adapter.is_configured():
+            return None
         prompt = (
             "Normalize this bank statement descriptor into JSON with keys "
-            '{"normalized_name": str, "business_category": str, '
-            '"confidence": float, "rationale": str}. '
+            '{"normalized_name": str, "business_category": str, "rationale": str}. '
             f"Descriptor: {raw_descriptor!r}"
         )
-        reply = adapter.complete(
-            system="You are an expert bookkeeper. Return strictly valid JSON only.",
-            user=prompt,
+        res = adapter.generate_structured(
+            feature_id="MERCHANT_NORMALIZE",
+            system_prompt="You are an expert bookkeeper. Return strictly valid JSON only.",
+            user_prompt=prompt,
+            fallback_payload={
+                "normalized_name": fallback_name,
+                "business_category": fallback_category,
+                "rationale": "Normalized via deterministic merchant classifier.",
+            },
+            text_fields=frozenset({"normalized_name", "business_category", "rationale"}),
         )
-        parsed = json.loads(reply)
+        if res.fallback_used:
+            return None
+        parsed = res.structured
         name = str(parsed.get("normalized_name") or fallback_name).strip()[:100]
         cat = str(parsed.get("business_category") or fallback_category).strip()[:80]
-        conf = Decimal(str(parsed.get("confidence", "0.85"))).quantize(Decimal("0.01"))
-        conf = max(Decimal("0.10"), min(Decimal("0.99"), conf))
         rationale = str(parsed.get("rationale") or "Normalized via LLM merchant classifier.")[:200]
-        return (name, cat, conf, rationale)
+        return (name, cat, Decimal("0.91"), rationale)
     except Exception:
         return None
 

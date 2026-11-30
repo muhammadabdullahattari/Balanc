@@ -1,6 +1,6 @@
 {
   "scope": "Static frontend call-site/contract inventory; not runtime acceptance",
-  "call_sites": 349,
+  "call_sites": 350,
   "distinct_operations": 300,
   "operations": [
     {
@@ -337,6 +337,11 @@
       "file": "features/autonomous-ops.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/banking/merchants/normalize"
+    },
+    {
+      "file": "features/autonomous-ops.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/review-queue"
     },
     {
       "file": "features/autonomous-ops.tsx",

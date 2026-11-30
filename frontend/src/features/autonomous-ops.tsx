@@ -12,6 +12,7 @@ export function AutonomousOffice() {
   const [merchantInput, setMerchantInput] = useState("AMZN MKTP US*2K4");
   const [merchantOutput, setMerchantOutput] = useState<string | null>(null);
   const [chaseEmail, setChaseEmail] = useState("");
+  const [chaseEntityId, setChaseEntityId] = useState("");
   const [chaseSummary, setChaseSummary] = useState("Office supplies charge");
   const [chaseOutput, setChaseOutput] = useState<string | null>(null);
   const [vapidPublicKey, setVapidPublicKey] = useState<string | null>(null);
@@ -97,22 +98,47 @@ export function AutonomousOffice() {
     },
   });
 
-  const sendChaseMut = useMutation({
-    mutationFn: async () =>
+  const reviewQueueQuery = useQuery({
+    queryKey: ["autonomous-chase-targets", id],
+    queryFn: async () =>
       (await result(
+        api.GET("/api/v1/businesses/{business_id}/review-queue", {
+          params: { path: { business_id: id } },
+        }),
+      )) as {
+        items: Array<{
+          bank_row_id: string;
+          posted_date: string;
+          merchant_name: string;
+          amount: string;
+        }>;
+      },
+  });
+
+  const sendChaseMut = useMutation({
+    mutationFn: async () => {
+      const selectedId =
+        chaseEntityId || reviewQueueQuery.data?.items?.[0]?.bank_row_id || "";
+      return (await result(
         api.POST("/api/v1/businesses/{business_id}/autonomous/chasing", {
           params: { path: { business_id: id } },
           body: {
             recipient_email: chaseEmail,
             target_entity_type: "bank_transaction",
+            target_entity_id: selectedId,
             channel: "email",
             transaction_summary: chaseSummary,
           },
         }),
-      )) as { upload_path: string },
+      )) as {
+        recipient_contact: string;
+        attempt_number: number;
+        status: string;
+      };
+    },
     onSuccess: (data) => {
       setChaseOutput(
-        `Email reminder staged with 7-day upload link: ${data.upload_path}`,
+        `Email reminder sent to ${data.recipient_contact} (attempt ${data.attempt_number}, status: ${data.status}).`,
       );
       setChaseEmail("");
     },
@@ -269,8 +295,31 @@ export function AutonomousOffice() {
           </h2>
           <div className="space-y-3">
             <p className="text-sm text-stone-600">
-              Send an email reminder with a secure 7-day single-use upload link.
+              Send an email reminder asking your teammate to reply with the
+              missing receipt attached.
             </p>
+            <select
+              aria-label="Bank transaction to chase"
+              value={
+                chaseEntityId ||
+                reviewQueueQuery.data?.items?.[0]?.bank_row_id ||
+                ""
+              }
+              onChange={(e) => setChaseEntityId(e.target.value)}
+              className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+            >
+              {(reviewQueueQuery.data?.items ?? []).length === 0 ? (
+                <option value="">
+                  No unmatched bank transactions available
+                </option>
+              ) : (
+                (reviewQueueQuery.data?.items ?? []).map((row) => (
+                  <option key={row.bank_row_id} value={row.bank_row_id}>
+                    {row.posted_date} — {row.merchant_name} ({row.amount})
+                  </option>
+                ))
+              )}
+            </select>
             <input
               type="email"
               value={chaseEmail}
@@ -293,7 +342,14 @@ export function AutonomousOffice() {
             ) : null}
             <Button
               type="button"
-              disabled={sendChaseMut.isPending || !chaseEmail.includes("@")}
+              disabled={
+                sendChaseMut.isPending ||
+                !chaseEmail.includes("@") ||
+                !(
+                  chaseEntityId ||
+                  reviewQueueQuery.data?.items?.[0]?.bank_row_id
+                )
+              }
               onClick={() => sendChaseMut.mutate()}
             >
               Send Email Reminder

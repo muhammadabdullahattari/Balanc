@@ -155,23 +155,32 @@ def generate_flux_report(
 
     if settings is not None and getattr(settings, "groq_api_key", None):
         try:
-            import importlib
+            from ledgerpilot.ai.adapter import GroqModelAdapter
 
-            ai_models = importlib.import_module("ledgerpilot.ai.models")
-            adapter = ai_models.GroqModelAdapter(settings)
-            candidate = adapter.complete(
-                system=(
-                    "You are a CFO financial controller. Summarize the material variances below "
-                    "using ONLY exact numbers present in the input JSON."
-                ),
-                user=(
-                    f"Period: {period_label}\n"
-                    f"Material variances: {[v for v in variances if v['material']][:8]}"
-                ),
-            ).strip()
-            if candidate and verify_narrative_numbers(candidate, variances):
-                narrative = candidate
-                narrative_source = "llm_verified"
+            adapter = GroqModelAdapter(settings)
+            if adapter.is_configured():
+                res = adapter.generate_structured(
+                    feature_id="FLUX_DAY1_NARRATIVE",
+                    system_prompt=(
+                        "You are a CFO financial controller. Return JSON "
+                        '{"narrative": str} summarizing the material variances '
+                        "using ONLY exact numbers present in the input."
+                    ),
+                    user_prompt=(
+                        f"Period: {period_label}\n"
+                        f"Material variances: {[v for v in variances if v['material']][:8]}"
+                    ),
+                    fallback_payload={"narrative": narrative},
+                    text_fields=frozenset({"narrative"}),
+                )
+                candidate = str(res.structured.get("narrative") or "").strip()
+                if (
+                    not res.fallback_used
+                    and candidate
+                    and verify_narrative_numbers(candidate, variances)
+                ):
+                    narrative = candidate
+                    narrative_source = "llm_verified"
         except Exception:
             pass
 
