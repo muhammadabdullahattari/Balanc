@@ -45,6 +45,7 @@ class AccountRead(Identifier):
     control: str | None
     active: bool
     version: int
+    in_use: bool = False
 
 
 class PeriodRead(Identifier):
