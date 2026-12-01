@@ -421,22 +421,22 @@ export function BillingSettings() {
             <div className="billing-hero-actions">
               {sub?.latest_invoice_url && (
                 <a
-                  className="btn secondary"
+                  className="button secondary"
                   href={sub.latest_invoice_url}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  <ExternalLink size={15} /> View Latest Invoice
+                  <ExternalLink size={15} /> View latest invoice
                 </a>
               )}
               {sub?.latest_invoice_pdf && (
                 <a
-                  className="btn secondary"
+                  className="button secondary"
                   href={sub.latest_invoice_pdf}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  <Download size={15} /> Download Invoice PDF
+                  <Download size={15} /> Download invoice PDF
                 </a>
               )}
               {isOwner && hasActiveSub && cancelAtPeriodEnd && (

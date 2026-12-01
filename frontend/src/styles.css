@@ -4748,3 +4748,262 @@ tbody tr:has(:focus-visible) {
   padding: 0 28px 20px;
   margin-top: 12px;
 }
+
+/* Tables inside settings cards run edge to edge without covering what follows. */
+.settings-section > .table-scroll,
+.stack > .panel > .table-scroll {
+  max-width: none;
+  width: auto;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.settings-section > .table-scroll:last-child,
+.stack > .panel > .table-scroll:last-child {
+  margin-bottom: -28px;
+  border-bottom: 0;
+}
+.settings-section > .table-scroll + *,
+.stack > .panel > .table-scroll + * {
+  margin-top: 24px;
+}
+@media (max-width: 680px) {
+  .settings-section > .table-scroll:last-child,
+  .stack > .panel > .table-scroll:last-child {
+    margin-bottom: -18px;
+  }
+}
+.info-callout {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: 12px;
+  line-height: 1.55;
+}
+.settings-section > h2:first-child {
+  margin-bottom: 4px;
+}
+.settings-section > form > h3:first-child,
+.settings-section form > h3:first-child {
+  margin-bottom: 0;
+}
+/* Forms in a settings card: buttons size to their label, and each form is its own block. */
+.settings-section form > .button,
+.settings-section form > .actions {
+  justify-self: start;
+}
+.settings-section > form + form,
+.settings-section > form + section,
+.settings-section > section + form {
+  margin-top: 28px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+}
+.panel form > .button,
+.panel form > .actions,
+.settings-section form > .button {
+  justify-self: start;
+}
+.panel form + form,
+.panel form + h3,
+.panel form + section {
+  margin-top: 28px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+}
+.panel form > h3:first-child {
+  margin-bottom: 0;
+}
+/* Receipt capture */
+.capture-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.capture-head .muted {
+  margin: 0;
+}
+.capture-video {
+  width: 100%;
+  max-height: 340px;
+  border-radius: 12px;
+  background: #000;
+  margin-bottom: 16px;
+}
+.upload-zone {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 32px 24px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface));
+  cursor: pointer;
+  transition:
+    border-color var(--duration) var(--ease),
+    background-color var(--duration) var(--ease);
+}
+.upload-zone:hover,
+.upload-zone:focus-within {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.upload-zone:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.upload-zone strong {
+  overflow-wrap: anywhere;
+}
+.upload-zone .muted {
+  font-size: 0.8rem;
+}
+.upload-zone.has-file {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--positive) 45%, transparent);
+  background: var(--positive-soft);
+}
+.upload-zone-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 4px;
+}
+.upload-zone.has-file .upload-zone-icon {
+  color: var(--positive);
+}
+.warning-notice {
+  background: var(--warning-soft);
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
+}
+.warning-notice > svg {
+  color: var(--warning);
+  margin-top: 2px;
+}
+.warning-notice p,
+.capture-result p {
+  margin: 4px 0 0;
+}
+.capture-result {
+  align-items: flex-start;
+}
+.capture-result dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  margin: 8px 0 0;
+  color: var(--ink);
+}
+.capture-result dt {
+  color: var(--muted);
+}
+.capture-result dd {
+  margin: 0;
+}
+
+/* Long settings tabs (privacy, retention, sharing): clear blocks, readable widths. */
+.settings-section > section + section,
+.settings-section > section + h2,
+.settings-section > section + form {
+  margin-top: 36px;
+  padding-top: 32px;
+  border-top: 1px solid var(--line);
+}
+.settings-section section > section {
+  margin: 20px 0;
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-sunken);
+}
+.settings-section section > h3:first-child,
+.settings-section section > h2:first-child {
+  margin-top: 0;
+}
+.settings-section section > form,
+.settings-section section > details,
+.settings-section section > .table-scroll,
+.settings-section section > p + form {
+  margin-top: 20px;
+}
+.settings-section section > .table-scroll,
+.settings-section details > .table-scroll {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.settings-section section > .table-scroll + .pagination,
+.settings-section .table-scroll + .actions {
+  margin-top: 12px;
+}
+.settings-section form:not(.form-grid) > .field,
+.settings-section form:not(.form-grid) > textarea {
+  max-width: 560px;
+}
+.settings-section details {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.settings-section details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 10px 16px;
+  font-weight: 600;
+  font-size: 0.88rem;
+  list-style: none;
+}
+.settings-section details > summary::-webkit-details-marker {
+  display: none;
+}
+.settings-section details > summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg);
+  transition: transform var(--duration) var(--ease);
+}
+.settings-section details[open] > summary::before {
+  transform: rotate(45deg);
+}
+.settings-section details > :not(summary) {
+  margin-inline: 16px;
+}
+.settings-section details > :last-child {
+  margin-bottom: 16px;
+}
+.settings-section details > .table-scroll {
+  margin-inline: 0;
+  border-inline: 0;
+  border-radius: 0;
+}
+.settings-section > h2 + .muted,
+.settings-section section > h2 + .muted,
+.settings-section section > h3 + .muted {
+  margin-top: -2px;
+}
+.form-grid {
+  align-items: start;
+}
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+.text-button svg {
+  flex-shrink: 0;
+}

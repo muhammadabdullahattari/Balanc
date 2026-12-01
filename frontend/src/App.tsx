@@ -233,6 +233,21 @@ class ErrorBoundary extends Component<
     );
   }
 }
+const OTHER_PAGES: Record<string, string> = {
+  "/settings": "Settings",
+  "/capture": "Receipt capture",
+  "/portfolio": "Client portfolio",
+};
+/** The name shown in the header and the browser tab for a page. */
+function pageLabel(path: string) {
+  return (
+    navigation.find((n) => n.to === path)?.label ||
+    OTHER_PAGES[path] ||
+    Object.values(AUTOMATION_PAGE_CONFIG).find((m) => m.route === path)
+      ?.title ||
+    "Workspace"
+  );
+}
 /** Keeps navigation usable when one view fails; changing page starts it afresh. */
 class ViewErrorBoundary extends Component<
   { children: ReactNode },
@@ -493,8 +508,7 @@ function Workspace() {
       ? "Audit access"
       : !businessId
         ? "Choose a workspace"
-        : navigation.find((item) => item.to === location.pathname)?.label ||
-          (location.pathname === "/settings" ? "Settings" : "Workspace");
+        : pageLabel(location.pathname);
   useEffect(() => {
     document.title = pageTitle + " · LedgerPilot";
   }, [pageTitle]);
@@ -753,13 +767,7 @@ function Workspace() {
                 </button>
                 <span>Workspace</span>
                 <span className="divider">/</span>
-                <strong>
-                  {navigation.find((n) => n.to === location.pathname)?.label ||
-                    Object.values(AUTOMATION_PAGE_CONFIG).find(
-                      (m) => m.route === location.pathname,
-                    )?.title ||
-                    "Settings"}
-                </strong>
+                <strong>{pageLabel(location.pathname)}</strong>
               </div>
               <div className="header-actions">
                 <button
