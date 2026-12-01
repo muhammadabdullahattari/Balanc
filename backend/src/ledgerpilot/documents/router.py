@@ -15,6 +15,7 @@ from ledgerpilot.audit.service import record
 from ledgerpilot.banking.models import BankRow
 from ledgerpilot.documents import duplicates, storage
 from ledgerpilot.documents.duplicates import IdentityReview
+from ledgerpilot.documents.receipt_reader import is_image, read_receipt
 from ledgerpilot.identity.dependencies import DB, Identity
 from ledgerpilot.shared import contracts
 from ledgerpilot.shared.errors import DomainError
@@ -451,11 +452,47 @@ def ingest_channel_document(
         if text_chunks:
             raw_text = "\n".join(text_chunks)[:50000]
 
+    settings = request.app.state.settings
+
+    def stopped(status: str, message: str) -> dict[str, Any]:
+        """Nothing was filled in or saved; tell the person why and what to do."""
+        return {
+            "channel": channel,
+            "filename": filename,
+            "status": status,
+            "message": message,
+            "extraction": None,
+            "deduplication": None,
+        }
+
+    # A file name is never read as receipt text: "photo 8.39 PM.jpg" is not a total.
+    notes = raw_text
+    if b64 and is_image(content_bytes):
+        reading = read_receipt(
+            db,
+            settings,
+            business_id=business_id,
+            actor_id=identity.user.id,
+            content=content_bytes,
+        )
+        if reading.status == "not_a_receipt":
+            return stopped("not_a_receipt", reading.reason)
+        if reading.status == "read":
+            raw_text = reading.text + ("\n" + notes if notes else "")
+        elif not notes:
+            return stopped("needs_details", reading.reason)
+    if not raw_text.strip():
+        return stopped(
+            "needs_details",
+            "No receipt text could be read from this file. Type the receipt details, "
+            "or upload a clearer photo or PDF.",
+        )
+
     extracted = extract_structured_document(
-        raw_text or filename,
+        raw_text,
         filename=filename,
         default_currency=biz.currency,
-        settings=request.app.state.settings,
+        settings=settings,
     )
     claim = claim_document_fingerprint(
         db,
@@ -470,6 +507,8 @@ def ingest_channel_document(
     return {
         "channel": channel,
         "filename": filename,
+        "status": "extracted",
+        "message": "",
         "extraction": extracted,
         "deduplication": claim,
     }

@@ -14,7 +14,7 @@ type Picture = {
 const LONGEST_SIDE = 1800;
 
 /** Shrink a picture in the browser so it uploads quickly and stays under the size limit. */
-async function readPicture(file: File): Promise<Picture> {
+export async function readPicture(file: File): Promise<Picture> {
   const url = URL.createObjectURL(file);
   try {
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
