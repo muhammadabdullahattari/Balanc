@@ -35,6 +35,7 @@ type QueueItem = {
   merchant_name: string;
   suggested_category: string;
   confidence: string;
+  skipped?: boolean;
   logo_url?: string | null;
   journal_preview?: {
     balanced: boolean;
@@ -52,7 +53,6 @@ type QueueItem = {
 export function SwipeReview() {
   const { id } = useBusiness();
   const navigate = useNavigate();
-  const [cursor, setCursor] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState("");
   const [note, setNote] = useState("");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -97,7 +97,8 @@ export function SwipeReview() {
       );
       setSelectedCategory("");
       setNote("");
-      setCursor((c) => c + 1);
+      // Decisions are saved on the server, so the next item comes from a fresh read.
+      void queueQuery.refetch();
     },
   });
 
@@ -132,9 +133,9 @@ export function SwipeReview() {
   }
 
   const items = queueQuery.data?.items ?? [];
-  const current = items[cursor] ?? null;
+  const current = items[0] ?? null;
 
-  const remaining = Math.max(0, items.length - cursor);
+  const remaining = queueQuery.data?.count ?? items.length;
   const confidence = current ? Math.round(Number(current.confidence) * 100) : 0;
   return (
     <>
@@ -175,6 +176,7 @@ export function SwipeReview() {
         >
           <header className="review-card-head">
             <div>
+              {current.skipped ? <Badge>Skipped earlier</Badge> : null}
               <h2 id="review-card-title">{current.merchant_name}</h2>
               <p className="muted">
                 Posted {current.posted_date} · {current.raw_description}
@@ -237,7 +239,7 @@ export function SwipeReview() {
           <div className="actions">
             <Button
               type="button"
-              busy={decide.isPending}
+              busy={decide.isPending || queueQuery.isFetching}
               onClick={() =>
                 decide.mutate({
                   bankRowId: current.bank_row_id,
@@ -259,7 +261,7 @@ export function SwipeReview() {
                   action: "skip",
                 })
               }
-              disabled={decide.isPending}
+              disabled={decide.isPending || queueQuery.isFetching}
             >
               Skip for later
             </Button>

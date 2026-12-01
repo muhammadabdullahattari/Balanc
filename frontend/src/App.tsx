@@ -33,6 +33,7 @@ import {
   Settings as SettingsIcon,
   BookOpen,
   CheckSquare,
+  ListChecks,
   Sun,
   Moon,
   Menu,
@@ -175,7 +176,7 @@ const AutonomousOffice = lazy(() =>
   })),
 );
 const navigation = [
-  { to: "/review", label: "Quick review", icon: CheckSquare },
+  { to: "/review", label: "Quick review", icon: ListChecks },
   { to: "/autonomous-office", label: "Autonomous office", icon: CheckSquare },
   { to: "/ai-assistant", label: "AI assistant", icon: CheckSquare },
   { to: "/financial-audit", label: "Financial audit", icon: CheckSquare },
@@ -627,6 +628,7 @@ function Workspace() {
                   title: "Workspace",
                   paths: [
                     "/",
+                    "/review",
                     "/banking",
                     "/sales",
                     "/purchases",
@@ -659,6 +661,7 @@ function Workspace() {
                   title: "Manage",
                   paths: [
                     "/ai-assistant",
+                    "/autonomous-office",
                     "/rules",
                     "/openings",
                     "/reminders",
