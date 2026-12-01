@@ -459,6 +459,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(audit_access_router, prefix=configured.api_v1_prefix)
     application.include_router(provider_router, prefix=configured.api_v1_prefix)
     application.include_router(evidence_router, prefix=configured.api_v1_prefix)
+    from ledgerpilot.ai.form_drafts import router as ai_form_drafts_router
     from ledgerpilot.ai.router import router as ai_router
     from ledgerpilot.audit.router import router as financial_audit_router
     from ledgerpilot.autonomous.router import router as autonomous_router
@@ -475,6 +476,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(public_api_mgmt_router, prefix=configured.api_v1_prefix)
     application.include_router(public_router)
     application.include_router(ai_router, prefix=configured.api_v1_prefix)
+    application.include_router(ai_form_drafts_router, prefix=configured.api_v1_prefix)
     application.include_router(financial_audit_router, prefix=configured.api_v1_prefix)
     application.include_router(observability_router)
     return application
