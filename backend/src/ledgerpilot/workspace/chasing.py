@@ -1,7 +1,4 @@
-"""Email-first missing-receipt & document chasing with signed upload links (Phase L1 / Module 1).
-
-Per user v1.1 scope: starts with Email reminders (no SMS/Twilio, no Playwright vendor scraping).
-"""
+"""Email-first missing-receipt & document chasing with single-use signed upload links (Phase L1)."""
 
 from __future__ import annotations
 
@@ -84,8 +81,9 @@ def create_document_chase(
     bank_transaction_id: UUID | None = None,
     channel: str = "email",
     transaction_summary: str = "",
+    actor_id: UUID | None = None,
 ) -> dict[str, Any]:
-    """Email the owner asking for the receipt behind one bank transaction."""
+    """Email the teammate/owner asking for the receipt behind one bank transaction."""
     if channel != "email":
         raise DomainError(
             "ERR_FEATURE_UNAVAILABLE",
@@ -124,36 +122,116 @@ def create_document_chase(
         + 1
     )
 
-    # Send first: a row that says SENT must mean the message really left.
-    from ledgerpilot.identity.mail import _deliver_raw
+    cid = uuid4()
+    upload_token, token_expires_at = create_signed_upload_token(
+        settings,
+        business_id=business_id,
+        chase_event_id=cid,
+        ttl_days=7,
+    )
+    upload_hash = token_digest(upload_token)
+    frontend_origin = (settings.allowed_origins[0] if settings.allowed_origins else "").rstrip("/")
+    upload_link = f"{frontend_origin}/upload/{upload_token}" if frontend_origin else ""
 
     summary = transaction_summary.strip() or str(row["description"])
+    clean_recipient = recipient_email.strip().lower()
+    email_subject = "Receipt needed for a recent business transaction"
+    email_body = (
+        f"Hi,\n\nWe need the receipt or invoice for: {summary}.\n"
+        + (
+            f"Upload it securely using this one-time link (valid 7 days):\n{upload_link}\n\n"
+            if upload_link
+            else ""
+        )
+        + "Or reply directly to this email with the document attached.\n\n"
+        "Thank you,\nLedgerPilot"
+    )
+
+    use_async = bool(getattr(settings, "email_async_outbox", False) and actor_id is not None)
+    if use_async:
+        from ledgerpilot.identity.mail import enqueue_workspace_email
+
+        db.execute(
+            text(
+                """
+                INSERT INTO app.document_chase_events
+                    (id, business_id, bank_transaction_id, channel_used, attempt_number,
+                     status, recipient_contact, upload_token_sha256, upload_token_expires_at,
+                     chase_metadata)
+                VALUES
+                    (:id, :bid, :rid, 'EMAIL', :attempt, 'PENDING', :rec, :thash, :texp,
+                     CAST(:meta AS jsonb))
+                """
+            ),
+            {
+                "id": cid,
+                "bid": business_id,
+                "rid": bank_transaction_id,
+                "attempt": attempt,
+                "rec": clean_recipient[:255],
+                "thash": upload_hash,
+                "texp": token_expires_at,
+                "meta": json.dumps({"summary": summary[:500]}),
+            },
+        )
+        assert actor_id is not None
+        ok, _prov, errors, job_id = enqueue_workspace_email(
+            db,
+            settings,
+            business_id=business_id,
+            actor_id=actor_id,
+            recipient=clean_recipient,
+            subject=email_subject,
+            body_text=email_body,
+            tag="receipt_chase",
+            idempotency_key=f"chase:{cid.hex}",
+            status_target={"table": "document_chase_events", "id": str(cid)},
+        )
+        if not ok:
+            raise DomainError(
+                "ERR_EMAIL_DELIVERY_FAILED",
+                f"Could not queue email to {clean_recipient}: {' | '.join(errors)}",
+                502,
+            )
+        return {
+            "id": str(cid),
+            "bank_transaction_id": str(bank_transaction_id),
+            "channel_used": "EMAIL",
+            "recipient_contact": clean_recipient,
+            "status": "PENDING",
+            "attempt_number": attempt,
+            "upload_link_expires_at": token_expires_at.isoformat(),
+            "job_id": str(job_id) if job_id else None,
+            "reply_with_attachment": True,
+        }
+
+    # Sync path: send first so a row marked SENT means the message really left.
+    from ledgerpilot.identity.mail import _deliver_raw
+
     errors = _deliver_raw(
         settings,
-        recipient_email.strip().lower(),
-        "Receipt needed for a recent business transaction",
-        (
-            f"Hi,\n\nWe need the receipt or invoice for: {summary}.\n"
-            "Please reply to this email with the document attached.\n\n"
-            "Thank you,\nLedgerPilot"
-        ),
+        clean_recipient,
+        email_subject,
+        email_body,
+        tag="receipt_chase",
     )
     if errors:
         raise DomainError(
             "ERR_EMAIL_DELIVERY_FAILED",
-            f"Could not email {recipient_email.strip().lower()}. Nothing was recorded.",
+            f"Could not email {clean_recipient}. Nothing was recorded.",
             502,
         )
 
-    cid = uuid4()
     db.execute(
         text(
             """
             INSERT INTO app.document_chase_events
                 (id, business_id, bank_transaction_id, channel_used, attempt_number,
-                 status, recipient_contact, chase_metadata)
+                 status, recipient_contact, upload_token_sha256, upload_token_expires_at,
+                 chase_metadata)
             VALUES
-                (:id, :bid, :rid, 'EMAIL', :attempt, 'SENT', :rec, CAST(:meta AS jsonb))
+                (:id, :bid, :rid, 'EMAIL', :attempt, 'SENT', :rec, :thash, :texp,
+                 CAST(:meta AS jsonb))
             """
         ),
         {
@@ -161,7 +239,9 @@ def create_document_chase(
             "bid": business_id,
             "rid": bank_transaction_id,
             "attempt": attempt,
-            "rec": recipient_email.strip().lower()[:255],
+            "rec": clean_recipient[:255],
+            "thash": upload_hash,
+            "texp": token_expires_at,
             "meta": json.dumps({"summary": summary[:500]}),
         },
     )
@@ -169,9 +249,10 @@ def create_document_chase(
         "id": str(cid),
         "bank_transaction_id": str(bank_transaction_id),
         "channel_used": "EMAIL",
-        "recipient_contact": recipient_email.strip().lower(),
+        "recipient_contact": clean_recipient,
         "status": "SENT",
         "attempt_number": attempt,
+        "upload_link_expires_at": token_expires_at.isoformat(),
         "reply_with_attachment": True,
     }
 

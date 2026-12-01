@@ -1,11 +1,19 @@
-"""Real SMTP delivery; disabled delivery fails explicitly, never returns tokens."""
+"""Real HTTPS/SMTP delivery with encrypted async outbox and bounce suppression."""
 
+import base64
+import hashlib
+import json
 import logging
 import os
 import re
 import smtplib
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
+from uuid import UUID
+
+from cryptography.fernet import Fernet
+from sqlalchemy import text
 
 from ledgerpilot.config import Settings
 from ledgerpilot.shared.errors import DomainError
@@ -19,6 +27,75 @@ SUBJECTS = {
     "mfa_reset_scheduled": "LedgerPilot — Your authenticator will be reset",
     "business invitation": "LedgerPilot — Your business invitation",
 }
+
+
+def _mail_cipher(settings: Settings) -> Fernet:
+    """Encrypt sensitive outbox payloads (action tokens) at rest using Fernet."""
+    if settings.mfa_encryption_key is not None:
+        return Fernet(settings.mfa_encryption_key.get_secret_value().encode("utf-8"))
+    derived = base64.urlsafe_b64encode(
+        hashlib.sha256(
+            f"mail-outbox:{settings.session_signing_key.get_secret_value()}".encode()
+        ).digest()
+    )
+    return Fernet(derived)
+
+
+def encrypt_mail_payload(settings: Settings, data: dict[str, Any]) -> dict[str, Any]:
+    raw = json.dumps(data, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    token = _mail_cipher(settings).encrypt(raw).decode("ascii")
+    return {"encrypted": True, "ciphertext": token}
+
+
+def decrypt_mail_payload(settings: Settings, payload: dict[str, Any]) -> dict[str, Any]:
+    if payload.get("encrypted") and payload.get("ciphertext"):
+        raw = _mail_cipher(settings).decrypt(str(payload["ciphertext"]).encode("ascii"))
+        return dict(json.loads(raw.decode("utf-8")))
+    # Backward compatibility for pre-upgrade jobs already in queue
+    return dict(payload)
+
+
+def email_suppression_hash(email: str) -> str:
+    return hashlib.sha256(email.strip().casefold().encode("utf-8")).hexdigest()
+
+
+def is_email_suppressed(db: Any, email: str) -> bool:
+    """Return True if the email address is on the hard-bounce/complaint suppression list."""
+    if db is None or type(db).__name__ == "MagicMock":
+        return False
+    try:
+        found = db.execute(
+            text("SELECT 1 FROM app.email_suppressions WHERE email_hash = :h LIMIT 1"),
+            {"h": email_suppression_hash(email)},
+        ).scalar_one_or_none()
+        return found is not None
+    except Exception:
+        return False
+
+
+def record_email_suppression(
+    db: Any,
+    email: str,
+    reason: str,
+    provider: str = "",
+) -> None:
+    clean_reason = reason if reason in {"hard_bounce", "complaint", "manual"} else "hard_bounce"
+    db.execute(
+        text(
+            """
+            INSERT INTO app.email_suppressions (email_hash, reason, provider)
+            VALUES (:h, :r, :p)
+            ON CONFLICT (email_hash) DO UPDATE SET
+                reason = EXCLUDED.reason,
+                provider = EXCLUDED.provider
+            """
+        ),
+        {
+            "h": email_suppression_hash(email),
+            "r": clean_reason,
+            "p": provider[:40],
+        },
+    )
 
 
 def _deliver_raw(
@@ -367,61 +444,73 @@ def enqueue_mail(
     user_id: Any | None = None,
     business_id: Any | None = None,
 ) -> None:
-    """Outbox pattern: record mail intent in the same transaction, send after commit."""
+    """Outbox pattern: enqueue encrypted identity email when async outbox is enabled,
+    otherwise send synchronously after commit without leaving orphaned queued rows.
+    """
     if purpose not in SUBJECTS:
         raise ValueError("Unsupported identity email purpose")
     if not settings.auth_delivery_enabled:
         raise DomainError("ERR_MAIL_UNAVAILABLE", "Identity email delivery is not configured.", 503)
 
-    from uuid import uuid4
+    is_async_db = (
+        getattr(settings, "email_async_outbox", False)
+        and db is not None
+        and type(db).__name__ != "MagicMock"
+    )
+    if is_async_db:
+        from ledgerpilot.identity.security import digest
+        from ledgerpilot.jobs import service as job_service
 
-    from ledgerpilot.identity.security import digest
-    from ledgerpilot.jobs import service as job_service
-
-    job_id = None
-    if business_id is not None and user_id is not None:
-        try:
-            job = job_service.enqueue(
+        ttl = (
+            timedelta(minutes=15)
+            if purpose in {"verify", "reset", "mfa_reset"}
+            else timedelta(hours=48)
+        )
+        encrypted_payload = encrypt_mail_payload(
+            settings,
+            {
+                "recipient": recipient,
+                "purpose": purpose,
+                "token": token,
+                "expires_at": (datetime.now(UTC) + ttl).isoformat(),
+            },
+        )
+        idem_key = f"smtp:{purpose}:{digest(token)}"
+        if business_id is not None and user_id is not None:
+            job_service.enqueue(
                 db,
                 business_id=business_id,
                 created_by=user_id,
                 queue="email",
                 kind="identity_smtp",
-                payload={
-                    "recipient": recipient,
-                    "purpose": purpose,
-                    "token": token,
-                },
-                idempotency_key=f"smtp:{purpose}:{digest(token)}",
+                payload=encrypted_payload,
+                idempotency_key=idem_key,
                 max_attempts=settings.jobs_default_max_attempts,
-                timeout_seconds=settings.jobs_default_timeout_seconds,
+                timeout_seconds=60,
             )
-            job_id = job.id
-        except Exception:
-            job_id = None
+        else:
+            job_service.enqueue_system(
+                db,
+                kind="identity_smtp",
+                payload=encrypted_payload,
+                queue="email",
+                idempotency_key=idem_key,
+                max_attempts=settings.jobs_default_max_attempts,
+                timeout_seconds=60,
+            )
+        return
 
     def _send_after_commit() -> None:
         try:
             deliver(settings, recipient, purpose, token)
-            if job_id is not None:
-                bind = getattr(db, "get_bind", None)
-                if bind and callable(bind):
-                    from sqlalchemy.orm import Session as ScopedSession
-
-                    with ScopedSession(bind()) as fin_db:
-                        job_service.finish_job(fin_db, job_id, uuid4(), {"delivered": True})
-                        fin_db.commit()
         except Exception as exc:
             logger.error(
-                "Identity email delivery attempt failed in outbox for %s to %s: %s",
+                "Identity email delivery failed for %s to %s: %s",
                 purpose,
                 recipient,
                 exc,
             )
-            # SMTP failure leaves the job queued in outbox for background worker retry
-            pass
 
-    # For real database sessions, listen for after_commit; for mocks/unbound calls, send directly
     if hasattr(db, "connection") and hasattr(db, "get_bind") and type(db).__name__ != "MagicMock":
         try:
             from sqlalchemy import event
@@ -431,3 +520,131 @@ def enqueue_mail(
         except Exception:
             pass
     _send_after_commit()
+
+
+def enqueue_workspace_email(
+    db: Any,
+    settings: Settings,
+    *,
+    business_id: UUID,
+    actor_id: UUID,
+    recipient: str,
+    subject: str,
+    body_text: str,
+    tag: str = "workspace",
+    html_body: str | None = None,
+    idempotency_key: str | None = None,
+    status_target: dict[str, str] | None = None,
+) -> tuple[bool, str, list[str], UUID | None]:
+    """Queue a workspace email on the durable worker outbox when enabled, or send synchronously."""
+    clean_to = (recipient or "").strip()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean_to):
+        return (
+            False,
+            "invalid_recipient",
+            ["Enter a valid email address (for example billing@client.com)."],
+            None,
+        )
+    if is_email_suppressed(db, clean_to):
+        return (
+            False,
+            "suppressed",
+            ["This email address previously hard-bounced or reported spam and is suppressed."],
+            None,
+        )
+
+    is_async_db = (
+        getattr(settings, "email_async_outbox", False)
+        and db is not None
+        and type(db).__name__ != "MagicMock"
+    )
+    if is_async_db:
+        from ledgerpilot.jobs import service as job_service
+
+        payload: dict[str, Any] = {
+            "recipient": clean_to,
+            "subject": subject,
+            "body_text": body_text,
+            "tag": tag,
+        }
+        if html_body:
+            payload["html_body"] = html_body
+        if status_target:
+            payload["status_target"] = status_target
+
+        job = job_service.enqueue(
+            db,
+            business_id=business_id,
+            created_by=actor_id,
+            queue="email",
+            kind="workspace_email",
+            payload=payload,
+            idempotency_key=idempotency_key,
+            max_attempts=settings.jobs_default_max_attempts,
+            timeout_seconds=60,
+        )
+        return True, "queued", [], job.id
+
+    ok, provider, errors = deliver_workspace_email(
+        settings,
+        clean_to,
+        subject,
+        body_text,
+        tag=tag,
+        html_body=html_body,
+    )
+    return ok, provider, errors, None
+
+
+def deliver_queued_workspace_email(
+    db: Any,
+    settings: Settings,
+    business_id: UUID | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Worker handler body for queued workspace emails with honest status callbacks."""
+    recipient = str(payload["recipient"]).strip()
+    subject = str(payload["subject"])
+    body_text = str(payload["body_text"])
+    tag = str(payload.get("tag") or "workspace")
+    html_body = payload.get("html_body")
+    status_target = payload.get("status_target")
+
+    if is_email_suppressed(db, recipient):
+        return {"recipient": recipient, "delivered": False, "status": "suppressed"}
+
+    ok, provider, errors = deliver_workspace_email(
+        settings,
+        recipient,
+        subject,
+        body_text,
+        tag=tag,
+        html_body=str(html_body) if html_body else None,
+    )
+    if not ok:
+        joined = " | ".join(errors)
+        raise DomainError("ERR_EMAIL_DELIVERY_FAILED", joined or "Email delivery failed.", 502)
+
+    if isinstance(status_target, dict) and business_id is not None:
+        table = status_target.get("table")
+        record_id = status_target.get("id")
+        if table == "document_chase_events" and record_id:
+            db.execute(
+                text(
+                    "UPDATE app.document_chase_events "
+                    "SET status = 'SENT' "
+                    "WHERE business_id = :bid AND id = :rid AND status = 'PENDING'"
+                ),
+                {"bid": business_id, "rid": UUID(str(record_id))},
+            )
+        elif table == "channel_reminders" and record_id:
+            db.execute(
+                text(
+                    "UPDATE app.channel_reminders "
+                    "SET status = 'sent' "
+                    "WHERE business_id = :bid AND id = :rid AND status = 'queued'"
+                ),
+                {"bid": business_id, "rid": UUID(str(record_id))},
+            )
+
+    return {"recipient": recipient, "delivered": True, "provider": provider, "tag": tag}

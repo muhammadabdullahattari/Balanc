@@ -23,7 +23,7 @@ from ledgerpilot.audit.schemas import (
 from ledgerpilot.audit.tools import AUDIT_TOOLS
 from ledgerpilot.config import Settings
 from ledgerpilot.identity.dependencies import DB, Identity
-from ledgerpilot.identity.mail import deliver_workspace_email, format_mail_error_for_user
+from ledgerpilot.identity.mail import enqueue_workspace_email, format_mail_error_for_user
 from ledgerpilot.jobs import service as job_service
 from ledgerpilot.reports import visuals as report_visuals
 from ledgerpilot.shared.errors import DomainError
@@ -390,11 +390,14 @@ def email_audit_report(
             "recipient": body.recipient_email.strip(),
             "visual_source": built["visual_source"],
         }
-    ok, provider, errors = deliver_workspace_email(
+    ok, provider, errors, job_id = enqueue_workspace_email(
+        db,
         settings,
-        body.recipient_email.strip(),
-        f"{biz.name} — Financial Audit Report",
-        plain_text,
+        business_id=business_id,
+        actor_id=identity.user.id,
+        recipient=body.recipient_email.strip(),
+        subject=f"{biz.name} — Financial Audit Report",
+        body_text=plain_text,
         tag="audit_visual_report",
         html_body=html_body,
     )
@@ -406,10 +409,11 @@ def email_audit_report(
             502,
         )
     return {
-        "status": "sent",
+        "status": "queued" if provider == "queued" else "sent",
         "provider": provider,
         "recipient": body.recipient_email.strip(),
         "visual_source": built["visual_source"],
+        **({"job_id": str(job_id)} if job_id else {}),
     }
 
 

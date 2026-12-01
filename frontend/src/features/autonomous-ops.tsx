@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, result } from "../api/runtime";
+import { api, queryClient, result } from "../api/runtime";
 import { BellRing, Mail, ShieldCheck, Wand2 } from "lucide-react";
 import {
   Badge,
@@ -27,6 +27,22 @@ export function AutonomousOffice() {
   const [vapidPublicKey, setVapidPublicKey] = useState<string | null>(null);
   const [taxIdInput, setTaxIdInput] = useState("12-3456789");
   const [taxIdOutput, setTaxIdOutput] = useState<string | null>(null);
+  const [closeDate, setCloseDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [closeNotice, setCloseNotice] = useState<string | null>(null);
+  const [amortAmount, setAmortAmount] = useState("1200.00");
+  const [amortStart, setAmortStart] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [amortEnd, setAmortEnd] = useState(() => {
+    const d = new Date();
+    d.setMonth(d.getMonth() + 11);
+    return d.toISOString().slice(0, 10);
+  });
+  const [amortType, setAmortType] = useState<
+    "prepaid_expense" | "deferred_revenue"
+  >("prepaid_expense");
 
   const schedulesQuery = useQuery({
     queryKey: ["autonomous-schedules", id],
@@ -77,8 +93,135 @@ export function AutonomousOffice() {
           description: string;
           amount: string;
           status: string;
+          period_end?: string;
+          reverses_on?: string;
+          accrual_journal_id?: string | null;
         }>;
       },
+  });
+
+  const amortizationQuery = useQuery({
+    queryKey: ["autonomous-amortization", id],
+    queryFn: async () =>
+      (await result(
+        api.GET("/api/v1/businesses/{business_id}/autonomous/amortization", {
+          params: { path: { business_id: id } },
+        }),
+      )) as {
+        items: Array<{
+          id: string;
+          schedule_type: string;
+          total_amount: string;
+          recognized_amount: string;
+          remaining_amount: string;
+          periods_posted: number;
+          periods_total: number;
+          status: string;
+        }>;
+      },
+  });
+
+  const scanAccrualsMut = useMutation({
+    mutationFn: async () =>
+      (await result(
+        api.POST("/api/v1/businesses/{business_id}/autonomous/accruals/scan", {
+          params: { path: { business_id: id } },
+          body: { period_end: closeDate },
+        }),
+      )) as { staged_count: number },
+    onSuccess: (data) => {
+      setCloseNotice(
+        `Scanned month-end accruals: ${data.staged_count} new item(s) staged.`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["autonomous-accruals", id],
+      });
+    },
+  });
+
+  const approveAccrualMut = useMutation({
+    mutationFn: async (candidateId: string) =>
+      (await result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/autonomous/accruals/{candidate_id}/approve",
+          {
+            params: { path: { business_id: id, candidate_id: candidateId } },
+            body: {},
+          },
+        ),
+      )) as { id: string; status: string },
+    onSuccess: () => {
+      setCloseNotice("Accrual approved and posted to the general ledger.");
+      void queryClient.invalidateQueries({
+        queryKey: ["autonomous-accruals", id],
+      });
+    },
+  });
+
+  const reverseAccrualsMut = useMutation({
+    mutationFn: async () =>
+      (await result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/autonomous/accruals/reverse-due",
+          {
+            params: { path: { business_id: id } },
+            body: { as_of: closeDate },
+          },
+        ),
+      )) as { reversed_count: number },
+    onSuccess: (data) => {
+      setCloseNotice(
+        `Posted ${data.reversed_count} due accrual reversal journal(s).`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["autonomous-accruals", id],
+      });
+    },
+  });
+
+  const createAmortMut = useMutation({
+    mutationFn: async () =>
+      (await result(
+        api.POST("/api/v1/businesses/{business_id}/autonomous/amortization", {
+          params: { path: { business_id: id } },
+          body: {
+            schedule_type: amortType,
+            total_amount: amortAmount,
+            start_date: amortStart,
+            end_date: amortEnd,
+            currency: "USD",
+          },
+        }),
+      )) as { id: string; installment_count: number },
+    onSuccess: (data) => {
+      setCloseNotice(
+        `Created amortization schedule (${data.installment_count} monthly periods).`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["autonomous-amortization", id],
+      });
+    },
+  });
+
+  const runAmortMut = useMutation({
+    mutationFn: async () =>
+      (await result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/autonomous/amortization/run",
+          {
+            params: { path: { business_id: id } },
+            body: { as_of: closeDate },
+          },
+        ),
+      )) as { posted_count: number },
+    onSuccess: (data) => {
+      setCloseNotice(
+        `Posted ${data.posted_count} due amortization recognition journal(s).`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["autonomous-amortization", id],
+      });
+    },
   });
 
   const normalizeMerchantMut = useMutation({
@@ -198,6 +341,7 @@ export function AutonomousOffice() {
   const schedules = schedulesQuery.data?.items ?? [];
   const policies = policiesQuery.data?.items ?? [];
   const accruals = accrualsQuery.data?.items ?? [];
+  const amortizations = amortizationQuery.data?.items ?? [];
   const chaseTargets = reviewQueueQuery.data?.items ?? [];
   const chaseTarget = chaseEntityId || chaseTargets[0]?.bank_row_id || "";
 
@@ -265,21 +409,190 @@ export function AutonomousOffice() {
         ) : null}
 
         {tab === "close" ? (
-          <section className="panel panel-pad">
-            <h2>Month-end accrual candidates</h2>
-            {accruals.length === 0 ? (
-              <p className="empty-line">No pending month-end accruals found.</p>
-            ) : (
-              <ul className="item-list">
-                {accruals.map((a) => (
-                  <li key={a.id}>
-                    <span>{a.description}</span>
-                    <strong className="mono">{a.amount}</strong>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+          <div className="stack">
+            <section className="panel panel-pad">
+              <h2>Month-end accruals &amp; reversals</h2>
+              <p className="muted">
+                Scan unbilled orders and recurring supplier bills, post approved
+                accruals directly to the ledger, and reverse them on the next
+                month’s opening date.
+              </p>
+              <div className="form-grid" style={{ marginBottom: "12px" }}>
+                <Field label="As-of / period-end date">
+                  <input
+                    type="date"
+                    value={closeDate}
+                    onChange={(e) => setCloseDate(e.target.value)}
+                  />
+                </Field>
+              </div>
+              <div className="actions" style={{ marginBottom: "12px" }}>
+                <Button
+                  type="button"
+                  busy={scanAccrualsMut.isPending}
+                  onClick={() => scanAccrualsMut.mutate()}
+                >
+                  Scan accruals
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  busy={reverseAccrualsMut.isPending}
+                  onClick={() => reverseAccrualsMut.mutate()}
+                >
+                  Post due reversals
+                </Button>
+              </div>
+              <ErrorNotice
+                error={
+                  scanAccrualsMut.error ||
+                  approveAccrualMut.error ||
+                  reverseAccrualsMut.error
+                }
+              />
+              {closeNotice ? (
+                <p className="success-text" role="status">
+                  {closeNotice}
+                </p>
+              ) : null}
+              {accruals.length === 0 ? (
+                <p className="empty-line">
+                  No pending month-end accruals found.
+                </p>
+              ) : (
+                <ul className="item-list">
+                  {accruals.map((a) => (
+                    <li key={a.id}>
+                      <span>{a.description}</span>
+                      <span
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "10px",
+                        }}
+                      >
+                        <strong className="mono">{a.amount}</strong>
+                        <Badge
+                          tone={
+                            a.status === "posted" || a.status === "reversed"
+                              ? "good"
+                              : "warning"
+                          }
+                        >
+                          {humanize(a.status)}
+                        </Badge>
+                        {a.status === "candidate" ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            busy={approveAccrualMut.isPending}
+                            onClick={() => approveAccrualMut.mutate(a.id)}
+                          >
+                            Approve &amp; post
+                          </Button>
+                        ) : null}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="panel panel-pad">
+              <h2>Amortization schedules</h2>
+              <p className="muted">
+                Spread prepaid expenses or deferred revenue across monthly
+                periods and post due recognition entries to the general ledger.
+              </p>
+              <div className="form-grid" style={{ marginBottom: "12px" }}>
+                <Field label="Schedule type">
+                  <select
+                    value={amortType}
+                    onChange={(e) =>
+                      setAmortType(
+                        e.target.value as
+                          "prepaid_expense" | "deferred_revenue",
+                      )
+                    }
+                  >
+                    <option value="prepaid_expense">Prepaid expense</option>
+                    <option value="deferred_revenue">Deferred revenue</option>
+                  </select>
+                </Field>
+                <Field label="Total amount">
+                  <input
+                    type="text"
+                    value={amortAmount}
+                    onChange={(e) => setAmortAmount(e.target.value)}
+                  />
+                </Field>
+                <Field label="Start date">
+                  <input
+                    type="date"
+                    value={amortStart}
+                    onChange={(e) => setAmortStart(e.target.value)}
+                  />
+                </Field>
+                <Field label="End date">
+                  <input
+                    type="date"
+                    value={amortEnd}
+                    onChange={(e) => setAmortEnd(e.target.value)}
+                  />
+                </Field>
+              </div>
+              <div className="actions" style={{ marginBottom: "12px" }}>
+                <Button
+                  type="button"
+                  busy={createAmortMut.isPending}
+                  onClick={() => createAmortMut.mutate()}
+                >
+                  Create schedule
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  busy={runAmortMut.isPending}
+                  onClick={() => runAmortMut.mutate()}
+                >
+                  Recognize due periods
+                </Button>
+              </div>
+              <ErrorNotice error={createAmortMut.error || runAmortMut.error} />
+              {amortizations.length === 0 ? (
+                <p className="empty-line">
+                  No amortization schedules created yet.
+                </p>
+              ) : (
+                <ul className="item-list">
+                  {amortizations.map((s) => (
+                    <li key={s.id}>
+                      <span>
+                        {humanize(s.schedule_type)} ({s.periods_posted}/
+                        {s.periods_total} periods)
+                      </span>
+                      <span
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "10px",
+                        }}
+                      >
+                        <span className="mono">
+                          Recognized {s.recognized_amount} / {s.total_amount}
+                        </span>
+                        <Badge
+                          tone={s.status === "COMPLETED" ? "good" : "warning"}
+                        >
+                          {humanize(s.status)}
+                        </Badge>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
         ) : null}
 
         {tab === "chasing" ? (

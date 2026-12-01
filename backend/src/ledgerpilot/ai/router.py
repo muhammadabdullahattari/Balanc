@@ -39,7 +39,7 @@ from ledgerpilot.audit.service import record as record_audit
 from ledgerpilot.config import Settings, get_settings
 from ledgerpilot.database import set_context
 from ledgerpilot.identity.dependencies import DB, Identity
-from ledgerpilot.identity.mail import deliver_workspace_email, format_mail_error_for_user
+from ledgerpilot.identity.mail import enqueue_workspace_email, format_mail_error_for_user
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize, effective_policy, get_business
@@ -1445,11 +1445,14 @@ def create_ai_client_clarification(
                     "",
                     f"Thank you,\n{biz.name} Accounting Team",
                 ]
-                ok, _prov, mail_errors = deliver_workspace_email(
+                ok, prov_used, mail_errors, _job_id = enqueue_workspace_email(
+                    db,
                     settings,
-                    clean_recipient,
-                    f"{biz.name} — Document request: {clean_ref}",
-                    "\n".join(email_lines),
+                    business_id=business_id,
+                    actor_id=user.user.id,
+                    recipient=clean_recipient,
+                    subject=f"{biz.name} — Document request: {clean_ref}",
+                    body_text="\n".join(email_lines),
                     tag="clarification",
                 )
                 if not ok:
@@ -1459,7 +1462,7 @@ def create_ai_client_clarification(
                         f"Could not send email to {clean_recipient}. {err_hint}",
                         502,
                     )
-                initial_status = "sent"
+                initial_status = "queued" if prov_used == "queued" else "sent"
     else:
         initial_status = "sent"
     fallback_payload = {

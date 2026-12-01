@@ -20,16 +20,12 @@ TEST_WORKSPACE_ID = UUID("42132f25-4948-45c0-9142-8def637b0a9c")
 
 UnverifiedOperation = Literal[
     "bank_feed_sync",
-    "supplier_payment_execution",
     "supplier_portal_sync",
     "disaster_recovery_drill",
     "online_migration",
-    "bulk_ingestion",
     "connector_bank_feed_sync",
     "ecommerce_sync",
     "cloud_drive_sync",
-    "inbound_email",
-    "public_receipt_upload",
     "shared_messaging_credentials",
     "quickbooks_sample_import",
 ]
@@ -188,6 +184,9 @@ class Settings(BaseSettings):
     smtp_password: SecretStr | None = None
     smtp_starttls: bool = False
     auth_delivery_enabled: bool = False
+    email_async_outbox: bool = False
+    email_webhook_secret: SecretStr | None = None
+    require_restricted_db_role: bool = False
     p2_email_delivery_enabled: bool = False
     p2_email_delivery_business_ids: frozenset[UUID] = frozenset()
     p2_project_business_ids: frozenset[UUID] = frozenset()
@@ -436,9 +435,13 @@ class Settings(BaseSettings):
                 )
             )
         )
-        if is_railway and self.cookie_samesite == "lax":
+        if is_railway and self.cookie_samesite == "lax" and not self.require_restricted_db_role:
             object.__setattr__(self, "cookie_samesite", "none")
-        if url.username == "postgres" and (self.app_db_user == "postgres" or is_railway):
+        if (
+            not self.require_restricted_db_role
+            and url.username == "postgres"
+            and (self.app_db_user == "postgres" or is_railway)
+        ):
             pass
         elif url.username != self.app_db_user or self.app_db_user.lower() in {
             "postgres",
@@ -446,6 +449,20 @@ class Settings(BaseSettings):
             "ledgerpilot_migrator",
         }:
             raise ValueError("DATABASE_URL must use the restricted application database role")
+        if self.app_env == "production" and self.email_async_outbox:
+            resend_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+            resend_from = (os.environ.get("RESEND_FROM") or "").strip().lower()
+            has_other_https = bool(
+                (os.environ.get("BREVO_API_KEY") or "").strip()
+                or (os.environ.get("SENDGRID_API_KEY") or "").strip()
+            )
+            if resend_key and not has_other_https and (
+                not resend_from or "onboarding@resend.dev" in resend_from
+            ):
+                raise ValueError(
+                    "Production email delivery requires a verified RESEND_FROM domain "
+                    "(not onboarding@resend.dev)"
+                )
         if self.rate_redis_url and not self.rate_redis_url.get_secret_value().startswith(
             ("redis://", "rediss://")
         ):

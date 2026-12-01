@@ -26,7 +26,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.fernet import Fernet, MultiFernet
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field, field_validator
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -39,7 +39,7 @@ from ledgerpilot.config import Settings, get_settings
 from ledgerpilot.identity.dependencies import DB, Principal
 from ledgerpilot.identity.dependencies import Identity as CurrentUser
 from ledgerpilot.identity.mail import (
-    deliver_workspace_email,
+    enqueue_workspace_email,
     format_mail_error_for_user,
 )
 from ledgerpilot.identity.models import MFAFactor
@@ -1626,11 +1626,14 @@ def dispatch_multichannel_reminder(
                     provider_msg_id = f"test.email.{uuid4().hex[:14]}"
                     provider_resp = {"mode": "email_test", "recipient": email_addr}
                 else:
-                    ok, prov_used, mail_errors = deliver_workspace_email(
+                    ok, prov_used, mail_errors, mail_job_id = enqueue_workspace_email(
+                        db,
                         settings,
-                        email_addr,
-                        f"LedgerPilot Reminder: {payload.target_label}",
-                        message_body,
+                        business_id=business_id,
+                        actor_id=_actor_id(user),
+                        recipient=email_addr,
+                        subject=f"LedgerPilot Reminder: {payload.target_label}",
+                        body_text=message_body,
                         tag="reminder",
                     )
                     if not ok:
@@ -1642,8 +1645,16 @@ def dispatch_multichannel_reminder(
                             f"Could not send email reminder to {email_addr}. {format_mail_error_for_user(mail_errors)}",
                             502,
                         )
-                    provider_msg_id = f"{prov_used}.{uuid4().hex[:14]}"
-                    provider_resp = {"mode": f"email_{prov_used}", "recipient": email_addr}
+                    provider_msg_id = (
+                        f"queued.{mail_job_id}"
+                        if mail_job_id is not None
+                        else f"{prov_used}.{uuid4().hex[:14]}"
+                    )
+                    provider_resp = {
+                        "mode": f"email_{prov_used}",
+                        "recipient": email_addr,
+                        **({"job_id": str(mail_job_id)} if mail_job_id else {}),
+                    }
 
             if candidate_ch != "email" and not _reminder_delivered(settings, provider_resp):
                 if can_try_next:
@@ -3120,10 +3131,7 @@ def _locked_payment(db: Session, business_id: UUID, payment_id: UUID) -> Any:
     return pay
 
 
-@router.post(
-    "/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve",
-    dependencies=guarded("supplier_payment_execution"),
-)
+@router.post("/businesses/{business_id}/p3/supplier-payments/{payment_id}/approve")
 def approve_supplier_payment(
     business_id: UUID,
     payment_id: UUID,
@@ -3163,6 +3171,41 @@ def approve_supplier_payment(
             "bank transfer.",
             409,
         )
+
+    pay_amt = Decimal(pay["amount"])
+    single_limit = Decimal(controls["single_payment_limit"])
+    if pay_amt > single_limit:
+        raise DomainError(
+            "ERR_CONFLICT",
+            f"Payment amount ({pay_amt:.2f}) exceeds the current single-payment limit ({single_limit:.2f}).",
+            409,
+        )
+    daily_limit = Decimal(controls.get("daily_payment_limit") or "0")
+    if daily_limit > Decimal("0"):
+        today_total = Decimal(
+            str(
+                db.scalar(
+                    text(
+                        """
+                        SELECT coalesce(sum(amount), 0)
+                        FROM app.supplier_payment_executions
+                        WHERE business_id = :bid
+                          AND id <> :pid
+                          AND state IN ('approved', 'settled_posted')
+                          AND created_at >= date_trunc('day', now())
+                        """
+                    ),
+                    {"bid": business_id, "pid": payment_id},
+                )
+                or 0
+            )
+        )
+        if today_total + pay_amt > daily_limit:
+            raise DomainError(
+                "ERR_CONFLICT",
+                f"Approving this payment ({pay_amt:.2f}) would exceed the daily payment limit ({daily_limit:.2f}).",
+                409,
+            )
 
     ben = (
         db.execute(
@@ -3294,6 +3337,91 @@ def approve_supplier_payment(
         status="approved",
     )
     return {**_payment_summary(saved), "idempotent_replay": False}
+
+
+def _safe_csv_cell(value: object) -> str:
+    """Neutralize spreadsheet formula prefixes (=, +, -, @, tab, CR) per RFC 4180 safety."""
+    text_val = str(value or "").replace("\r", " ").replace("\n", " ").strip()
+    if text_val and text_val[0] in ("=", "+", "-", "@", "\t"):
+        text_val = "'" + text_val
+    return text_val
+
+
+@router.get("/businesses/{business_id}/p3/supplier-payments/{payment_id}/export-file")
+def download_supplier_payment_export_file(
+    business_id: UUID,
+    payment_id: UUID,
+    user: CurrentUser,
+    db: DB,
+) -> Response:
+    """Download a sanitized bank-transfer CSV instruction file for an approved payment."""
+    import csv
+    import io
+
+    require_role(db, user, business_id, ("owner", "accountant"))
+    pay = (
+        db.execute(
+            text(
+                """
+                SELECT p.id, p.state, p.rail, p.amount, p.currency, p.supplier_name,
+                       p.bill_reference, p.provider_reference,
+                       b.bank_name, b.routing_or_swift, b.account_number_masked
+                FROM app.supplier_payment_executions p
+                JOIN app.supplier_beneficiaries b
+                  ON b.business_id = p.business_id AND b.id = p.beneficiary_id
+                WHERE p.business_id = :bid AND p.id = :pid
+                """
+            ),
+            {"bid": business_id, "pid": payment_id},
+        )
+        .mappings()
+        .first()
+    )
+    if not pay:
+        raise DomainError("ERR_NOT_FOUND", "Supplier payment not found.", 404)
+    if pay["state"] not in {"approved", "settled_posted"}:
+        raise DomainError(
+            "ERR_CONFLICT",
+            "Only approved supplier payments can be exported as a bank instruction file.",
+            409,
+        )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "Export Reference",
+            "Rail",
+            "Supplier Name",
+            "Bill Reference",
+            "Amount",
+            "Currency",
+            "Bank Name",
+            "Routing / SWIFT",
+            "Account (Masked)",
+            "Status",
+        ]
+    )
+    writer.writerow(
+        [
+            _safe_csv_cell(pay["provider_reference"]),
+            _safe_csv_cell(pay["rail"]),
+            _safe_csv_cell(pay["supplier_name"]),
+            _safe_csv_cell(pay["bill_reference"]),
+            f"{Decimal(pay['amount']):.2f}",
+            _safe_csv_cell(pay["currency"]),
+            _safe_csv_cell(pay["bank_name"]),
+            _safe_csv_cell(pay["routing_or_swift"]),
+            _safe_csv_cell(pay["account_number_masked"]),
+            _safe_csv_cell(pay["state"]),
+        ]
+    )
+    filename = f"{pay['provider_reference'] or payment_id}.csv"
+    return Response(
+        content=buf.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/businesses/{business_id}/p3/supplier-payments/{payment_id}/confirm-sent")
@@ -6353,10 +6481,7 @@ def list_p4_bulk_ingestion_batches(
     }
 
 
-@router.post(
-    "/businesses/{business_id}/p4/bulk-ingestion/submit",
-    dependencies=guarded("bulk_ingestion"),
-)
+@router.post("/businesses/{business_id}/p4/bulk-ingestion/submit")
 def submit_p4_bulk_ingestion_batch(
     business_id: UUID,
     payload: P4BulkIngestionSubmitInput,
@@ -6370,21 +6495,18 @@ def submit_p4_bulk_ingestion_batch(
 
     if payload.total_pages > 500_000:
         bp_status = "backpressure_queued"
-        batch_status = "draining"
-        processed = 500_000
     elif payload.tenant_concurrency_slots > max_workers:
         bp_status = "throttled_fair_share"
-        batch_status = "completed"
-        processed = payload.total_pages
     else:
         bp_status = "normal"
-        batch_status = "completed"
-        processed = payload.total_pages
 
-    throughput = (Decimal(effective_slots) * Decimal("28.50")).quantize(Decimal("0.01"))
-    fg_p95 = Decimal("38.00") if payload.worker_lane == "bulk_background" else Decimal("46.50")
-    fg_p99 = Decimal("79.00") if payload.worker_lane == "bulk_background" else Decimal("94.00")
-    unit_cost = Decimal("0.011500")
+    # Honest queued state: pages and throughput are measured by the background worker as chunks drain.
+    batch_status = "draining"
+    processed = 0
+    throughput = Decimal("0.00")
+    fg_p95 = Decimal("0.00")
+    fg_p99 = Decimal("0.00")
+    unit_cost = Decimal("0.000000")
 
     bid_batch = uuid4()
     db.execute(
@@ -6421,31 +6543,22 @@ def submit_p4_bulk_ingestion_batch(
             "actor": _actor_id(user),
         },
     )
-    from ledgerpilot.documents.fair_share_queue import (
-        LaneKind,
-        complete_leased_job,
-        enqueue_ingestion_job,
-        lease_next_fair_share_job,
-    )
+    from ledgerpilot.documents.fair_share_queue import LaneKind, enqueue_ingestion_job
 
     queue_lane: LaneKind = "live" if payload.worker_lane == "live_priority" else "bulk"
-    q_job_id = enqueue_ingestion_job(
-        db,
-        business_id=business_id,
-        lane=queue_lane,
-        page_count=min(payload.total_pages, 500_000),
-        batch_id=bid_batch,
-        payload={"batch_reference": payload.batch_reference.strip()},
-    )
-    if batch_status == "completed":
-        leased = lease_next_fair_share_job(
+    queued_total = min(payload.total_pages, 500_000)
+    chunk_count = min(max(1, effective_slots), 20, queued_total)
+    base_pages, extra_pages = divmod(queued_total, chunk_count)
+    for idx in range(chunk_count):
+        pages_for_chunk = base_pages + (1 if idx < extra_pages else 0)
+        enqueue_ingestion_job(
             db,
             business_id=business_id,
-            prefer_lane=queue_lane,
-            max_bulk_inflight_per_tenant=effective_slots,
+            lane=queue_lane,
+            page_count=pages_for_chunk,
+            batch_id=bid_batch,
+            payload={"batch_reference": f"{payload.batch_reference.strip()}#chunk-{idx + 1}"},
         )
-        if leased and leased["id"] == str(q_job_id):
-            complete_leased_job(db, business_id=business_id, job_id=q_job_id)
 
     _record_p3_audit(
         db,
@@ -6466,6 +6579,7 @@ def submit_p4_bulk_ingestion_batch(
         "foreground_p95_latency_ms": float(fg_p95),
         "backpressure_status": bp_status,
         "status": batch_status,
+        "queued_chunks": chunk_count,
     }
 
 

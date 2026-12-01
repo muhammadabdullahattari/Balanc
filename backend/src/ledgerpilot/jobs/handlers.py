@@ -1,9 +1,9 @@
-"""Background job worker handlers for webhooks, email outbox, quickbooks import,
-and report exports.
+"""Background job worker handlers for webhooks, encrypted email outbox, QuickBooks import,
+report exports, financial audits, inbound email ingestion, and bulk document batches.
 """
 
 import logging
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -12,7 +12,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ledgerpilot.config import get_settings
-from ledgerpilot.identity.mail import deliver
+from ledgerpilot.identity.mail import (
+    decrypt_mail_payload,
+    deliver,
+    deliver_queued_workspace_email,
+    is_email_suppressed,
+)
 from ledgerpilot.provider_integrations import execute_quickbooks_import, load, process_stripe_event
 from ledgerpilot.reports.service import generate_report_export
 from ledgerpilot.shared.errors import DomainError
@@ -50,12 +55,55 @@ def handle_identity_smtp(
     created_by: UUID | None,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    recipient = payload["recipient"]
-    purpose = payload["purpose"]
-    token = payload["token"]
     settings = get_settings()
+    decrypted = decrypt_mail_payload(settings, payload)
+    expires_at_raw = decrypted.get("expires_at")
+    if expires_at_raw:
+        try:
+            exp = datetime.fromisoformat(str(expires_at_raw))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=UTC)
+            if datetime.now(UTC) > exp:
+                return {"skipped": True, "reason": "token_expired"}
+        except ValueError:
+            pass
+    recipient = str(decrypted["recipient"])
+    purpose = str(decrypted["purpose"])
+    token = str(decrypted["token"])
+    if is_email_suppressed(db, recipient):
+        return {"purpose": purpose, "delivered": False, "suppressed": True}
     deliver(settings, recipient, purpose, token)
-    return {"recipient": recipient, "purpose": purpose, "delivered": True}
+    return {"purpose": purpose, "delivered": True}
+
+
+def handle_workspace_email(
+    db: Session,
+    business_id: UUID | None,
+    created_by: UUID | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    settings = get_settings()
+    return deliver_queued_workspace_email(db, settings, business_id, payload)
+
+
+def handle_inbound_email_ingest(
+    db: Session,
+    business_id: UUID | None,
+    created_by: UUID | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    if business_id is None or created_by is None:
+        raise ValueError("Inbound email ingestion requires business_id and created_by")
+    from ledgerpilot.connectors.router import process_inbound_email_envelope
+
+    settings = get_settings()
+    return process_inbound_email_envelope(
+        db,
+        settings,
+        business_id=business_id,
+        actor_id=created_by,
+        payload=payload,
+    )
 
 
 def handle_quickbooks_import(
@@ -176,6 +224,8 @@ def register_default_handlers() -> None:
 
     register_handler("stripe_webhook", handle_stripe_webhook)
     register_handler("identity_smtp", handle_identity_smtp)
+    register_handler("workspace_email", handle_workspace_email)
+    register_handler("inbound_email_ingest", handle_inbound_email_ingest)
     register_handler("quickbooks_import", handle_quickbooks_import)
     register_handler("report_export", handle_report_export)
     register_handler("webhook_delivery", handle_webhook_delivery)

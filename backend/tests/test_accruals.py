@@ -1,4 +1,4 @@
-"""Accrual candidates are suggestions. Nothing may be called posted without a journal."""
+"""Month-end accrual staging, real double-entry GL posting, and Day-1 auto-reversals."""
 
 import os
 from decimal import Decimal
@@ -7,7 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from test_phase2_integration import accountant_context, client, database_settings  # noqa: F401
-from test_phase3_integration import command, setup
+from test_phase3_integration import create_account, setup
 
 from ledgerpilot.local_setup import FileSettings
 
@@ -62,38 +62,46 @@ async def test_scanning_stages_candidates_from_open_purchase_orders(
         assert items[0]["journal_preview"], "the suggested entry should be visible"
 
 
-async def test_approving_an_accrual_does_not_claim_a_posting_that_did_not_happen(
+async def test_approving_and_reversing_accruals_posts_real_balanced_journals(
     client: httpx.AsyncClient,  # noqa: F811
     database_settings: FileSettings,  # noqa: F811
 ) -> None:
     async with accountant_context(client, database_settings) as (bid, api):
         base, _, _ = await setup(api, bid)
+        accrued_liab = await create_account(api, base, "accrued-liab", "liability")
         await purchase_order(api, base, "800.00")
         staged = (
             await api.post(base + "/autonomous/accruals/scan", json={"period_end": PERIOD_END})
         ).json()["items"]
         candidate = staged[0]["id"]
 
-        approve = await api.post(base + f"/autonomous/accruals/{candidate}/approve", json={})
-        assert approve.status_code == 409, approve.text
-        assert approve.json()["error"]["code"] == "ERR_FEATURE_UNAVAILABLE"
+        approve = await api.post(
+            base + f"/autonomous/accruals/{candidate}/approve",
+            json={"accrued_liability_account_id": accrued_liab},
+        )
+        assert approve.status_code == 200, approve.text
+        approved = approve.json()
+        assert approved["status"] == "posted"
+        assert approved["accrual_journal_id"] is not None
+        assert approved["idempotent_replay"] is False
 
-        after = (await api.get(base + "/autonomous/accruals")).json()["items"]
-        assert after[0]["status"] == "candidate", "the candidate must not be marked posted"
+        # Replaying approval is idempotent and returns the same journal.
+        replay = await api.post(base + f"/autonomous/accruals/{candidate}/approve", json={})
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["idempotent_replay"] is True
+        assert replay.json()["accrual_journal_id"] == approved["accrual_journal_id"]
 
-
-async def test_day_one_reversal_does_not_mark_accruals_reversed_without_a_journal(
-    client: httpx.AsyncClient,  # noqa: F811
-    database_settings: FileSettings,  # noqa: F811
-) -> None:
-    async with accountant_context(client, database_settings) as (bid, api):
-        base, _, _ = await setup(api, bid)
-        await purchase_order(api, base, "500.00")
-        await api.post(base + "/autonomous/accruals/scan", json={"period_end": PERIOD_END})
-
-        reply = await api.post(
+        # Day-1 reversal posts a real balancing reversal journal.
+        rev = await api.post(
             base + "/autonomous/accruals/reverse-due", json={"as_of": "2026-11-01"}
         )
-        assert reply.status_code == 409, reply.text
-        assert reply.json()["error"]["code"] == "ERR_FEATURE_UNAVAILABLE"
-        assert await command(api, base)
+        assert rev.status_code == 200, rev.text
+        assert rev.json()["reversed_count"] == 1
+        assert len(rev.json()["journal_ids"]) == 1
+
+        after = (await api.get(base + "/autonomous/accruals")).json()["items"]
+        assert after[0]["status"] == "reversed"
+        assert after[0]["reversal_journal_id"] == rev.json()["journal_ids"][0]
+
+        controls = await api.get(base + "/reports/controls", params={"as_of": "2026-11-30"})
+        assert controls.status_code == 200 and controls.json()["balanced"], controls.text

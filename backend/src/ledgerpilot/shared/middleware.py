@@ -112,6 +112,7 @@ class FoundationMiddleware:
         signed_webhook = request.method == "POST" and (
             request.url.path == f"{settings.api_v1_prefix}/billing/stripe/webhook"
             or request.url.path == f"{settings.api_v1_prefix}/webhooks/inbound-email"
+            or request.url.path == f"{settings.api_v1_prefix}/webhooks/email-events"
             or request.url.path.startswith(f"{settings.api_v1_prefix}/public-uploads/")
             or request.url.path.startswith("/public/v1/")
         )
@@ -124,6 +125,7 @@ class FoundationMiddleware:
             )
             origin_allowed = origin in settings.allowed_origins or (
                 is_railway
+                and not settings.require_restricted_db_role
                 and bool(
                     origin
                     and origin.startswith("https://balanc")
@@ -142,7 +144,10 @@ class FoundationMiddleware:
         chunks: list[bytes] = []
         size = 0
         upload = request.method == "POST" and scope["path"].endswith("/evidence/upload")
-        maximum = settings.evidence_max_bytes if upload else 262144
+        public_upload = request.method == "POST" and scope["path"].startswith(
+            f"{settings.api_v1_prefix}/public-uploads/"
+        )
+        maximum = settings.evidence_max_bytes if (upload or public_upload) else 262144
         if upload:
             from ledgerpilot.identity.dependencies import upload_preflight
             from ledgerpilot.shared.errors import DomainError
@@ -188,10 +193,16 @@ class FoundationMiddleware:
             await reject("ERR_REQUEST_TIMEOUT", "The request body took too long to arrive.", 408)
             return
         body = b"".join(chunks)
-        if not upload and excessive_depth(body):
+        if not upload and not public_upload and excessive_depth(body):
             await reject("ERR_JSON_DEPTH", "JSON nesting exceeds ten levels.", 422)
             return
-        if scope["path"].startswith(settings.api_v1_prefix + "/auth/") and request.method == "POST":
+        rate_guarded_public = request.method == "POST" and (
+            scope["path"].startswith(settings.api_v1_prefix + "/auth/")
+            or public_upload
+            or scope["path"] == f"{settings.api_v1_prefix}/webhooks/inbound-email"
+            or scope["path"] == f"{settings.api_v1_prefix}/webhooks/email-events"
+        )
+        if rate_guarded_public:
             # Counters commit independently so failed requests cannot roll them back.
             ip = request.client.host if request.client else "unknown"
             keys = [(digest("ip:" + ip), settings.rate_auth_ip_budget)]

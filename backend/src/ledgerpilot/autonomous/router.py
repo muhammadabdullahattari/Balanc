@@ -34,7 +34,7 @@ from ledgerpilot.jobs.scheduler import (
     upsert_scheduled_job,
 )
 from ledgerpilot.reports.flux import generate_flux_report
-from ledgerpilot.shared.containment import guarded
+from ledgerpilot.shared.containment import is_hosted, operation_allowed
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.tenancy.service import authorize, get_business
 from ledgerpilot.trade.deductions import evaluate_short_pay
@@ -121,6 +121,13 @@ class AccrualScanIn(BaseModel):
     period_end: date
 
 
+class AccrualApproveIn(BaseModel):
+    expense_account_id: UUID | None = None
+    accrued_liability_account_id: UUID | None = None
+    idempotency_key: str | None = Field(default=None, min_length=16, max_length=100)
+    expected_version: int | None = Field(default=None, ge=0)
+
+
 class AccrualReverseIn(BaseModel):
     as_of: date
 
@@ -131,6 +138,8 @@ class AmortizationCreateIn(BaseModel):
     start_date: date
     end_date: date
     currency: str = Field(default="USD", min_length=3, max_length=3)
+    debit_account_id: UUID | None = None
+    credit_account_id: UUID | None = None
 
 
 class AmortizationRunIn(BaseModel):
@@ -161,6 +170,7 @@ class DocumentChaseIn(BaseModel):
 
 class PublicUploadIn(BaseModel):
     filename: str = Field(min_length=1, max_length=200)
+    file_content_b64: str | None = Field(default=None, max_length=25_000_000)
     extracted_vendor: str = Field(default="", max_length=160)
     extracted_amount: Decimal = Field(default=Decimal("0.00"))
     expected_vendor: str = Field(default="", max_length=160)
@@ -539,9 +549,20 @@ def post_approve_accrual(
     candidate_id: UUID,
     identity: Identity,
     db: DB,
+    payload: AccrualApproveIn | None = None,
 ) -> dict[str, Any]:
-    authorize(db, identity, business_id, _APPROVE_ROLES)
-    res = approve_accrual_candidate(db, business_id, candidate_id)
+    authorize(db, identity, business_id, _APPROVE_ROLES, posting=True)
+    body = payload or AccrualApproveIn()
+    res = approve_accrual_candidate(
+        db,
+        identity,
+        business_id,
+        candidate_id,
+        expense_account_id=body.expense_account_id,
+        accrued_liability_account_id=body.accrued_liability_account_id,
+        idempotency_key=body.idempotency_key,
+        expected_version=body.expected_version,
+    )
     db.commit()
     return res
 
@@ -553,8 +574,8 @@ def post_reverse_due_accruals(
     identity: Identity,
     db: DB,
 ) -> dict[str, Any]:
-    authorize(db, identity, business_id, _APPROVE_ROLES)
-    res = run_day1_auto_reversals(db, business_id, payload.as_of)
+    authorize(db, identity, business_id, _APPROVE_ROLES, posting=True)
+    res = run_day1_auto_reversals(db, identity, business_id, payload.as_of)
     db.commit()
     return res
 
@@ -581,6 +602,8 @@ def post_amortization(
         start_date=payload.start_date,
         end_date=payload.end_date,
         currency=payload.currency,
+        debit_account_id=payload.debit_account_id,
+        credit_account_id=payload.credit_account_id,
         created_by=identity.user.id,
     )
     db.commit()
@@ -594,8 +617,8 @@ def post_run_amortization(
     identity: Identity,
     db: DB,
 ) -> dict[str, Any]:
-    authorize(db, identity, business_id, _APPROVE_ROLES)
-    res = run_monthly_amortization(db, business_id, payload.as_of)
+    authorize(db, identity, business_id, _APPROVE_ROLES, posting=True)
+    res = run_monthly_amortization(db, identity, business_id, payload.as_of)
     db.commit()
     return res
 
@@ -624,6 +647,50 @@ def post_flux_analysis(
     )
 
 
+@router.get("/businesses/{business_id}/capabilities")
+def get_workspace_capabilities(
+    business_id: UUID,
+    request: Request,
+    identity: Identity,
+    db: DB,
+) -> dict[str, Any]:
+    """Return honest per-feature availability flags for the active workspace."""
+    authorize(db, identity, business_id, _ALL_ROLES)
+    settings = request.app.state.settings
+    hosted = is_hosted(settings)
+    has_stripe_fc = bool(
+        db.scalar(
+            text(
+                "SELECT 1 FROM app.connector_accounts "
+                "WHERE business_id = :bid AND connector_kind = 'stripe_fc' "
+                "AND status = 'connected' LIMIT 1"
+            ),
+            {"bid": business_id},
+        )
+    )
+    return {
+        "hosted": hosted,
+        "accruals_posting": True,
+        "amortization_posting": True,
+        "public_receipt_upload": True,
+        "supplier_payment_export": True,
+        "bulk_ingestion": True,
+        "inbound_email": bool(
+            settings.inbound_email_webhook_secret
+            and settings.inbound_email_webhook_secret.get_secret_value().strip()
+        ),
+        "async_email_outbox": bool(settings.email_async_outbox),
+        "bank_feed_sync": operation_allowed(settings, "bank_feed_sync") and has_stripe_fc,
+        "connector_bank_feed_sync": operation_allowed(settings, "connector_bank_feed_sync")
+        and has_stripe_fc,
+        "ecommerce_sync": operation_allowed(settings, "ecommerce_sync"),
+        "cloud_drive_sync": operation_allowed(settings, "cloud_drive_sync"),
+        "supplier_portal_sync": operation_allowed(settings, "supplier_portal_sync"),
+        "online_migration": operation_allowed(settings, "online_migration"),
+        "disaster_recovery_drill": operation_allowed(settings, "disaster_recovery_drill"),
+    }
+
+
 @router.get("/businesses/{business_id}/autonomous/chasing")
 def get_chases(business_id: UUID, identity: Identity, db: DB) -> dict[str, Any]:
     authorize(db, identity, business_id, _ALL_ROLES)
@@ -647,30 +714,167 @@ def post_chase(
         bank_transaction_id=payload.target_entity_id,
         channel=payload.channel,
         transaction_summary=payload.transaction_summary,
+        actor_id=identity.user.id,
     )
     db.commit()
     return res
 
 
-@router.post("/public-uploads/{token}", dependencies=guarded("public_receipt_upload"))
-def post_public_chase_upload(
+@router.post("/public-uploads/{token}")
+async def post_public_chase_upload(
     token: str,
     payload: PublicUploadIn,
     request: Request,
+    db: DB,
 ) -> dict[str, Any]:
-    """Single-use signed 7-day upload endpoint for chased receipts (no login required)."""
-    bid, cid = verify_signed_upload_token(request.app.state.settings, token)
-    match = match_chased_receipt(
-        None,
-        bid,
-        expected_amount=payload.expected_amount,
-        extracted_amount=payload.extracted_amount,
-        expected_vendor=payload.expected_vendor,
-        extracted_vendor=payload.extracted_vendor,
+    """Single-use HMAC + DB verified 7-day upload endpoint for chased receipts."""
+    import base64
+    from collections.abc import AsyncIterator
+    from uuid import uuid4
+
+    from sqlalchemy import event
+
+    from ledgerpilot.database import set_context
+    from ledgerpilot.documents import storage
+    from ledgerpilot.documents.understanding import extract_structured_document
+    from ledgerpilot.workspace.chasing import token_digest
+    from ledgerpilot.workspace.models import Evidence, EvidenceJob, EvidenceLink
+
+    settings = request.app.state.settings
+    bid, cid = verify_signed_upload_token(settings, token)
+
+    claimed = (
+        db.execute(
+            text(
+                "SELECT bank_transaction_id, actor_id, expected_amount, expected_description "
+                "FROM app.claim_public_chase_upload(:bid, :cid, :thash)"
+            ),
+            {"bid": bid, "cid": cid, "thash": token_digest(token)},
+        )
+        .mappings()
+        .first()
     )
+    if claimed is None:
+        raise DomainError(
+            "ERR_TOKEN_EXPIRED",
+            "This upload link has expired or has already been used.",
+            410,
+        )
+
+    actor_id = UUID(str(claimed["actor_id"]))
+    bank_txn_id = UUID(str(claimed["bank_transaction_id"]))
+    expected_amount = abs(Decimal(str(claimed["expected_amount"]))).quantize(Decimal("0.01"))
+    expected_vendor = str(claimed["expected_description"] or "")
+
+    set_context(db, actor_id, bid)
+
+    raw_bytes: bytes | None = None
+    if payload.file_content_b64:
+        try:
+            raw_bytes = base64.b64decode(payload.file_content_b64, validate=True)
+        except Exception as exc:
+            raise DomainError(
+                "ERR_VALIDATION", "Uploaded file payload is not valid base64.", 422
+            ) from exc
+    elif is_hosted(settings):
+        raise DomainError(
+            "ERR_VALIDATION",
+            "Attach a receipt file (PDF, PNG, JPEG, or HEIC) to complete this upload.",
+            422,
+        )
+
+    evidence_id: UUID | None = None
+    extracted_vendor = payload.extracted_vendor
+    extracted_amount = payload.extracted_amount
+
+    if raw_bytes is not None:
+        if not raw_bytes or len(raw_bytes) > settings.evidence_max_bytes:
+            raise DomainError(
+                "ERR_FILE_SIZE", "Upload is empty or exceeds the configured cap.", 413
+            )
+        clean_name = payload.filename.strip().replace("/", "_").replace("\\", "_")[:200]
+        media_type = storage.detect(raw_bytes, clean_name)
+        storage.cipher(settings)
+        eid = uuid4()
+
+        async def _chunks() -> AsyncIterator[bytes]:
+            yield raw_bytes
+
+        key, digest_hex, size = await storage.put_stream_async(
+            settings, bid, eid, _chunks(), max_bytes=settings.evidence_max_bytes
+        )
+
+        def _cleanup(*_: object) -> None:
+            storage.delete(settings, key)
+
+        event.listen(db, "after_rollback", _cleanup, once=True)
+        item = Evidence(
+            id=eid,
+            business_id=bid,
+            filename=clean_name,
+            content_hash=digest_hex,
+            media_type=media_type,
+            size=size,
+            status="quarantined",
+            scan_version=None,
+            object_key=key,
+            raw_text=None,
+            extraction={
+                "status": "queued",
+                "reason": "Uploaded via chased receipt link; awaiting scan.",
+                "fields": [],
+                "model_version": None,
+            },
+            created_by=actor_id,
+        )
+        db.add(item)
+        db.flush()
+        db.add(EvidenceJob(business_id=bid, evidence_id=eid, created_by=actor_id))
+        db.add(
+            EvidenceLink(
+                business_id=bid,
+                evidence_id=eid,
+                resource_kind="bank_row",
+                resource_id=bank_txn_id,
+                created_by=actor_id,
+            )
+        )
+        db.flush()
+        evidence_id = eid
+
+        if not extracted_vendor and media_type == "application/pdf":
+            try:
+                import re as _re
+
+                decoded = raw_bytes.decode("latin-1", errors="ignore")
+                pdf_text = " ".join(_re.findall(r"\(([^()]{2,200})\)", decoded))
+                if pdf_text:
+                    parsed = extract_structured_document(
+                        pdf_text,
+                        filename=clean_name,
+                        default_currency=get_business(db, bid).currency,
+                        settings=settings,
+                    )
+                    extracted_vendor = str(parsed.get("vendor_name") or "")
+                    if parsed.get("total_amount"):
+                        extracted_amount = Decimal(str(parsed["total_amount"]))
+            except Exception:
+                pass
+
+    match = match_chased_receipt(
+        db,
+        bid,
+        expected_amount=expected_amount,
+        extracted_amount=extracted_amount,
+        expected_vendor=expected_vendor,
+        extracted_vendor=extracted_vendor,
+    )
+    record(db, actor_id, "chase.receipt_uploaded", bid, evidence_id or cid)
+    db.commit()
     return {
         "chase_event_id": str(cid),
         "business_id": str(bid),
+        "evidence_id": str(evidence_id) if evidence_id else None,
         "filename": payload.filename,
         "status": "matched" if match["auto_linked"] else "received",
         **match,

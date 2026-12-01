@@ -1,4 +1,4 @@
-"""Amortization schedules are plans. Recognition needs a journal, so it is not claimed."""
+"""Amortization schedules and real monthly GL recognition."""
 
 import os
 from decimal import Decimal
@@ -6,7 +6,7 @@ from decimal import Decimal
 import httpx
 import pytest
 from test_phase2_integration import accountant_context, client, database_settings  # noqa: F401
-from test_phase3_integration import setup
+from test_phase3_integration import create_account, setup
 
 from ledgerpilot.local_setup import FileSettings
 
@@ -47,18 +47,44 @@ async def test_a_schedule_is_created_and_listed(
         assert items[0]["periods_total"] == 12
 
 
-async def test_running_recognition_does_not_claim_an_unposted_entry(
+async def test_running_recognition_posts_real_journals_and_completes_schedule(
     client: httpx.AsyncClient,  # noqa: F811
     database_settings: FileSettings,  # noqa: F811
 ) -> None:
     async with accountant_context(client, database_settings) as (bid, api):
         base, _, _ = await setup(api, bid)
-        assert (await api.post(base + "/autonomous/amortization", json=SCHEDULE)).status_code == 200
+        prepaid_asset = await create_account(api, base, "prepaid-ins", "asset")
+        created = await api.post(
+            base + "/autonomous/amortization",
+            json={**SCHEDULE, "credit_account_id": prepaid_asset},
+        )
+        assert created.status_code == 200, created.text
 
         reply = await api.post(base + "/autonomous/amortization/run", json={"as_of": "2026-06-30"})
-        assert reply.status_code == 409, reply.text
-        assert reply.json()["error"]["code"] == "ERR_FEATURE_UNAVAILABLE"
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["posted_count"] == 6
 
-        after = (await api.get(base + "/autonomous/amortization")).json()["items"]
-        assert Decimal(after[0]["recognized_amount"]) == Decimal("0.00")
-        assert after[0]["status"] == "ACTIVE"
+        # Re-running same cutoff posts zero duplicates.
+        repeat = await api.post(base + "/autonomous/amortization/run", json={"as_of": "2026-06-30"})
+        assert repeat.status_code == 200, repeat.text
+        assert repeat.json()["posted_count"] == 0
+
+        mid = (await api.get(base + "/autonomous/amortization")).json()["items"][0]
+        assert Decimal(mid["recognized_amount"]) == Decimal("600.00")
+        assert Decimal(mid["remaining_amount"]) == Decimal("600.00")
+        assert mid["periods_posted"] == 6
+        assert mid["status"] == "ACTIVE"
+
+        # Recognizing through year-end posts remaining 6 periods and marks COMPLETED.
+        final = await api.post(base + "/autonomous/amortization/run", json={"as_of": "2026-12-31"})
+        assert final.status_code == 200, final.text
+        assert final.json()["posted_count"] == 6
+
+        done = (await api.get(base + "/autonomous/amortization")).json()["items"][0]
+        assert Decimal(done["recognized_amount"]) == Decimal("1200.00")
+        assert Decimal(done["remaining_amount"]) == Decimal("0.00")
+        assert done["periods_posted"] == 12
+        assert done["status"] == "COMPLETED"
+
+        controls = await api.get(base + "/reports/controls", params={"as_of": "2026-12-31"})
+        assert controls.status_code == 200 and controls.json()["balanced"], controls.text

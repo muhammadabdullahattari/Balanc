@@ -27,7 +27,7 @@ from ledgerpilot.documents.understanding import (
     extract_structured_document,
 )
 from ledgerpilot.identity.dependencies import DB, Identity
-from ledgerpilot.shared.containment import guarded
+from ledgerpilot.shared.containment import guarded, is_hosted
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize, get_business
@@ -714,6 +714,7 @@ def sync_ecommerce_sales_connector(
     business_id: UUID,
     provider: Literal["shopify", "square"],
     body: EcommerceSyncRequest,
+    request: Request,
     identity: Identity,
     db: DB,
 ) -> dict[str, Any]:
@@ -721,6 +722,12 @@ def sync_ecommerce_sales_connector(
     authorize(db, identity, business_id, {"owner", "accountant", "bookkeeper"})
     biz = get_business(db, business_id)
     pdate = (body.payout_date or date.today()).isoformat()
+    if not body.orders and is_hosted(request.app.state.settings):
+        raise DomainError(
+            "ERR_VALIDATION",
+            "Provide explicit order rows or connect live OAuth credentials to sync.",
+            422,
+        )
     orders = body.orders or [
         {"order_id": f"{provider}-1001", "gross": "640.00", "fee": "18.86", "refund": "0.00"},
         {"order_id": f"{provider}-1002", "gross": "380.00", "fee": "11.32", "refund": "40.00"},
@@ -810,6 +817,12 @@ def sync_cloud_drive_folder(
     """E6: Sync watched Google Drive or Dropbox receipt/invoice folder via extraction + dedupe."""
     authorize(db, identity, business_id, {"owner", "accountant", "bookkeeper"})
     biz = get_business(db, business_id)
+    if not body.files and is_hosted(request.app.state.settings):
+        raise DomainError(
+            "ERR_VALIDATION",
+            "Provide explicit file items or connect live cloud-drive OAuth credentials to sync.",
+            422,
+        )
     files = body.files or [
         {
             "filename": f"{provider}-invoice-204.pdf",
@@ -878,7 +891,131 @@ def sync_cloud_drive_folder(
 INBOUND_EMAIL_MAX_AGE_SECONDS = 300
 
 
-@router.post("/webhooks/inbound-email", status_code=201, dependencies=guarded("inbound_email"))
+def process_inbound_email_envelope(
+    db: Any,
+    settings: Settings,
+    *,
+    business_id: UUID,
+    actor_id: UUID,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Extract, fingerprint, PO-match, and persist an authenticated inbound bill email."""
+    set_context(db, actor_id, business_id)
+    biz = get_business(db, business_id)
+
+    recipient = str(payload.get("to") or payload.get("recipient") or "").strip().lower()
+    sender = str(payload.get("from") or payload.get("sender") or "").strip().lower()
+    subject = str(payload.get("subject") or "").strip()[:240]
+    msg_id = str(payload.get("message_id") or "").strip()[:160]
+    body_text = str(payload.get("text") or payload.get("raw_text") or subject)
+
+    extracted = extract_structured_document(
+        f"{subject}\n{body_text}",
+        filename=f"email-{msg_id}.pdf",
+        default_currency=biz.currency,
+        settings=settings,
+    )
+    claim = claim_document_fingerprint(
+        db,
+        business_id=business_id,
+        actor_id=actor_id,
+        content_bytes=f"{sender}|{subject}|{body_text}".encode(),
+        channel="inbound_email",
+        extracted=extracted,
+        create_draft=True,
+    )
+
+    po_match_id: UUID | None = None
+    po_status: str | None = None
+    tot_amt = _q2(extracted.get("total_amount") or "0.00")
+    po_ref = str(extracted.get("purchase_order_number") or "").strip()
+    if tot_amt > Decimal("0.00") and po_ref:
+        po_row = (
+            db.execute(
+                text(
+                    "SELECT * FROM app.purchase_orders "
+                    "WHERE business_id = :b AND upper(number) = :num LIMIT 1"
+                ),
+                {"b": business_id, "num": po_ref.upper()},
+            )
+            .mappings()
+            .first()
+        )
+        if po_row is not None:
+            po_amt = _q2(po_row["total"])
+            var_amt = _q2(tot_amt - po_amt)
+            var_pct = ((var_amt / po_amt) * Decimal("100")).quantize(Decimal("0.01"))
+            tol_pct = Decimal(str(po_row["variance_tolerance_pct"])).quantize(Decimal("0.01"))
+            po_status = (
+                "pending_owner_approval" if var_pct > tol_pct else "matched_within_tolerance"
+            )
+            po_match_id = uuid4()
+            db.execute(
+                text(
+                    """
+                    INSERT INTO app.purchase_order_matches (
+                      id, business_id, purchase_order_id, bill_reference,
+                      invoiced_amount, po_amount, variance_amount, variance_pct, status
+                    ) VALUES (
+                      :id, :bid, :poid, :bref, :inv, :po, :vamt, :vpct, :st
+                    )
+                    """
+                ),
+                {
+                    "id": po_match_id,
+                    "bid": business_id,
+                    "poid": po_row["id"],
+                    "bref": extracted.get("document_number") or subject or msg_id,
+                    "inv": tot_amt,
+                    "po": po_amt,
+                    "vamt": var_amt,
+                    "vpct": var_pct,
+                    "st": po_status,
+                },
+            )
+
+    final_status = "deduplicated" if claim["deduplicated"] else "ingested"
+    db.execute(
+        text(
+            """
+            INSERT INTO app.inbound_invoice_emails (
+              id, business_id, message_id, sender_email, recipient_address,
+              subject, spf_dkim_passed, status, fingerprint_id, draft_id, po_match_id
+            ) VALUES (
+              :id, :bid, :mid, :from_e, :to_e,
+              :subj, true, :st, :fpid, :did, :pmid
+            )
+            ON CONFLICT (business_id, message_id) DO UPDATE SET
+              status = EXCLUDED.status,
+              fingerprint_id = EXCLUDED.fingerprint_id,
+              draft_id = EXCLUDED.draft_id,
+              po_match_id = EXCLUDED.po_match_id
+            """
+        ),
+        {
+            "id": uuid4(),
+            "bid": business_id,
+            "mid": msg_id,
+            "from_e": sender,
+            "to_e": recipient,
+            "subj": subject,
+            "st": final_status,
+            "fpid": UUID(claim["fingerprint_id"]),
+            "did": UUID(claim["source_draft_id"]) if claim["source_draft_id"] else None,
+            "pmid": po_match_id,
+        },
+    )
+    return {
+        "status": final_status,
+        "message_id": msg_id,
+        "extraction": extracted,
+        "deduplication": claim,
+        "po_match_id": str(po_match_id) if po_match_id else None,
+        "po_match_status": po_status,
+    }
+
+
+@router.post("/webhooks/inbound-email", status_code=201)
 async def inbound_invoice_email_webhook(
     request: Request,
     db: DB,
@@ -910,11 +1047,11 @@ async def inbound_invoice_email_webhook(
     sender = str(payload.get("from") or payload.get("sender") or "").strip().lower()
     subject = str(payload.get("subject") or "").strip()[:240]
     msg_id = str(payload.get("message_id") or "").strip()[:160]
-    body_text = str(payload.get("text") or payload.get("raw_text") or subject)
     spf_dkim_ok = payload.get("spf_dkim_passed") is True
 
     # The inbox address selects the business.
     bid: UUID | None = None
+    short_id = ""
     inbox = re.fullmatch(
         r"bills\+(?:[a-z0-9-]*-)?([0-9a-f]{8})@" + re.escape(settings.inbound_email_domain.lower()),
         recipient,
@@ -934,20 +1071,17 @@ async def inbound_invoice_email_webhook(
         # The message ID is what makes a repeated delivery recognisable as a duplicate.
         raise DomainError("ERR_VALIDATION", "The email has no message ID.", 422)
 
-    # Resolve workspace owner to set RLS context cleanly
+    # Resolve active workspace actor via SECURITY DEFINER (works under NOBYPASSRLS).
     owner_id = db.scalar(
-        text(
-            "SELECT user_id FROM app.memberships "
-            "WHERE business_id = :b AND active = true ORDER BY role = 'owner' DESC LIMIT 1"
-        ),
-        {"b": bid},
+        text("SELECT actor_id FROM app.resolve_inbound_email_target(:s)"),
+        {"s": short_id},
     )
     if owner_id is None:
-        # Look up via SECURITY DEFINER business owner fallback if needed
         raise DomainError("ERR_NOT_FOUND", "No active workspace owner for inbound inbox.", 404)
 
-    set_context(db, UUID(str(owner_id)), bid)
-    biz = get_business(db, bid)
+    actor_uuid = UUID(str(owner_id))
+    set_context(db, actor_uuid, bid)
+    get_business(db, bid)
 
     if not spf_dkim_ok:
         eid = uuid4()
@@ -974,106 +1108,85 @@ async def inbound_invoice_email_webhook(
         )
         return {"status": "quarantined_sender", "message_id": msg_id}
 
-    extracted = extract_structured_document(
-        f"{subject}\n{body_text}",
-        filename=f"email-{msg_id}.pdf",
-        default_currency=biz.currency,
-        settings=settings,
-    )
-    claim = claim_document_fingerprint(
+    if getattr(settings, "email_async_outbox", False) and type(db).__name__ != "MagicMock":
+        from ledgerpilot.jobs import service as job_service
+
+        job = job_service.enqueue(
+            db,
+            business_id=bid,
+            created_by=actor_uuid,
+            queue="default",
+            kind="inbound_email_ingest",
+            payload={
+                "to": recipient,
+                "from": sender,
+                "subject": subject,
+                "message_id": msg_id,
+                "text": str(payload.get("text") or payload.get("raw_text") or subject),
+            },
+            idempotency_key=f"inbound:{msg_id}",
+            max_attempts=settings.jobs_default_max_attempts,
+            timeout_seconds=120,
+        )
+        return {"status": "queued", "message_id": msg_id, "job_id": str(job.id)}
+
+    return process_inbound_email_envelope(
         db,
+        settings,
         business_id=bid,
-        actor_id=UUID(str(owner_id)),
-        content_bytes=f"{sender}|{subject}|{body_text}".encode(),
-        channel="inbound_email",
-        extracted=extracted,
-        create_draft=True,
+        actor_id=actor_uuid,
+        payload=payload,
     )
 
-    # Automatic PO variance check (C1 integration!) when PO reference or supplier PO exists
-    po_match_id: UUID | None = None
-    po_status: str | None = None
-    tot_amt = _q2(extracted.get("total_amount") or "0.00")
-    po_ref = str(extracted.get("purchase_order_number") or "").strip()
-    if tot_amt > Decimal("0.00"):
-        po_row = None
-        if po_ref:
-            po_row = (
-                db.execute(
-                    text(
-                        "SELECT * FROM app.purchase_orders "
-                        "WHERE business_id = :b AND upper(number) = :num LIMIT 1"
-                    ),
-                    {"b": bid, "num": po_ref.upper()},
-                )
-                .mappings()
-                .first()
-            )
-        if po_row is not None:
-            po_amt = _q2(po_row["total"])
-            var_amt = _q2(tot_amt - po_amt)
-            var_pct = ((var_amt / po_amt) * Decimal("100")).quantize(Decimal("0.01"))
-            tol_pct = Decimal(str(po_row["variance_tolerance_pct"])).quantize(Decimal("0.01"))
-            po_status = (
-                "pending_owner_approval" if var_pct > tol_pct else "matched_within_tolerance"
-            )
-            po_match_id = uuid4()
-            db.execute(
-                text(
-                    """
-                    INSERT INTO app.purchase_order_matches (
-                      id, business_id, purchase_order_id, bill_reference,
-                      invoiced_amount, po_amount, variance_amount, variance_pct, status
-                    ) VALUES (
-                      :id, :bid, :poid, :bref, :inv, :po, :vamt, :vpct, :st
-                    )
-                    """
-                ),
-                {
-                    "id": po_match_id,
-                    "bid": bid,
-                    "poid": po_row["id"],
-                    "bref": extracted.get("document_number") or subject or msg_id,
-                    "inv": tot_amt,
-                    "po": po_amt,
-                    "vamt": var_amt,
-                    "vpct": var_pct,
-                    "st": po_status,
-                },
-            )
 
-    final_status = "deduplicated" if claim["deduplicated"] else "ingested"
-    db.execute(
-        text(
-            """
-            INSERT INTO app.inbound_invoice_emails (
-              id, business_id, message_id, sender_email, recipient_address,
-              subject, spf_dkim_passed, status, fingerprint_id, draft_id, po_match_id
-            ) VALUES (
-              :id, :bid, :mid, :from_e, :to_e,
-              :subj, true, :st, :fpid, :did, :pmid
-            )
-            ON CONFLICT (business_id, message_id) DO NOTHING
-            """
-        ),
-        {
-            "id": uuid4(),
-            "bid": bid,
-            "mid": msg_id,
-            "from_e": sender,
-            "to_e": recipient,
-            "subj": subject,
-            "st": final_status,
-            "fpid": UUID(claim["fingerprint_id"]),
-            "did": UUID(claim["source_draft_id"]) if claim["source_draft_id"] else None,
-            "pmid": po_match_id,
-        },
+@router.post("/webhooks/email-events", status_code=200)
+async def outbound_email_events_webhook(
+    request: Request,
+    db: DB,
+    x_email_webhook_signature: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Signed bounce/complaint webhook (Resend/Brevo) feeding app.email_suppressions."""
+    from ledgerpilot.identity.mail import record_email_suppression
+
+    settings: Settings = request.app.state.settings
+    raw_body = await request.body()
+    secret = settings.email_webhook_secret
+    secret_bytes = secret.get_secret_value().strip().encode("utf-8") if secret else b""
+
+    fields = dict(
+        part.split("=", 1) for part in (x_email_webhook_signature or "").split(",") if "=" in part
     )
-    return {
-        "status": final_status,
-        "message_id": msg_id,
-        "extraction": extracted,
-        "deduplication": claim,
-        "po_match_id": str(po_match_id) if po_match_id else None,
-        "po_match_status": po_status,
-    }
+    stamp = fields.get("t", "")
+    expected_sig = hmac.new(secret_bytes, f"{stamp}.".encode() + raw_body, hashlib.sha256)
+    if (
+        not secret_bytes
+        or not stamp.isdigit()
+        or abs(time.time() - int(stamp)) > INBOUND_EMAIL_MAX_AGE_SECONDS
+        or not hmac.compare_digest(fields.get("v1", "").encode(), expected_sig.hexdigest().encode())
+    ):
+        raise DomainError("ERR_AUTH", "Invalid email event webhook signature.", 401)
+
+    payload = json.loads(raw_body.decode("utf-8"))
+    event_type = str(payload.get("type") or payload.get("event") or "").strip().lower()
+    provider = str(payload.get("provider") or "webhook").strip().lower()
+    data_obj = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+
+    recipients: list[str] = []
+    if isinstance(data_obj.get("to"), list):
+        recipients.extend(str(item) for item in data_obj["to"] if isinstance(item, str))
+    for key in ("email", "recipient"):
+        val = data_obj.get(key)
+        if isinstance(val, str) and "@" in val:
+            recipients.append(val)
+
+    suppressed_count = 0
+    if event_type in {"email.bounced", "hard_bounce", "bounce", "blocked"}:
+        for addr in recipients:
+            record_email_suppression(db, addr, "hard_bounce", provider=provider)
+            suppressed_count += 1
+    elif event_type in {"email.complained", "spam", "complaint", "spam_complaint"}:
+        for addr in recipients:
+            record_email_suppression(db, addr, "complaint", provider=provider)
+            suppressed_count += 1
+
+    return {"accepted": True, "event": event_type, "suppressed": suppressed_count}

@@ -8,7 +8,7 @@ services:
     build:
       context: ./backend
     image: ledgerpilot-api:local
-    command: ["/app/.venv/bin/python", "-m", "ledgerpilot.jobs.worker"]
+    command: ["/app/.venv/bin/python", "-m", "ledgerpilot.jobs.worker", "--with-scheduler", "--poll-interval", "0.5"]
     restart: unless-stopped
     env_file:
       - path: .env

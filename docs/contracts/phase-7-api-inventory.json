@@ -1,7 +1,7 @@
 {
   "scope": "Static frontend call-site/contract inventory; not runtime acceptance",
-  "call_sites": 353,
-  "distinct_operations": 303,
+  "call_sites": 363,
+  "distinct_operations": 312,
   "operations": [
     {
       "file": "App.tsx",
@@ -337,6 +337,36 @@
       "file": "features/autonomous-ops.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/autonomous/accruals"
+    },
+    {
+      "file": "features/autonomous-ops.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/autonomous/amortization"
+    },
+    {
+      "file": "features/autonomous-ops.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/autonomous/accruals/scan"
+    },
+    {
+      "file": "features/autonomous-ops.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/autonomous/accruals/{candidate_id}/approve"
+    },
+    {
+      "file": "features/autonomous-ops.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/autonomous/accruals/reverse-due"
+    },
+    {
+      "file": "features/autonomous-ops.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/autonomous/amortization"
+    },
+    {
+      "file": "features/autonomous-ops.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/autonomous/amortization/run"
     },
     {
       "file": "features/autonomous-ops.tsx",
@@ -1121,6 +1151,11 @@
     {
       "file": "features/p3-automation.tsx",
       "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/export-file"
+    },
+    {
+      "file": "features/p3-automation.tsx",
+      "method": "GET",
       "path": "/api/v1/businesses/{business_id}/p3/reconciliation-sla"
     },
     {
@@ -1241,6 +1276,11 @@
     {
       "file": "features/p3-automation.tsx",
       "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/capabilities"
+    },
+    {
+      "file": "features/p3-automation.tsx",
+      "method": "GET",
       "path": "/api/v1/businesses/{business_id}/p4/bulk-ingestion"
     },
     {
@@ -1262,6 +1302,11 @@
       "file": "features/p3-automation.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/p4/disaster-recovery/drill"
+    },
+    {
+      "file": "features/p3-automation.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/capabilities"
     },
     {
       "file": "features/p3-automation.tsx",
@@ -1387,6 +1432,11 @@
       "file": "features/projects.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/projects/billable-drafts"
+    },
+    {
+      "file": "features/public-upload.tsx",
+      "method": "POST",
+      "path": "/api/v1/public-uploads/{token}"
     },
     {
       "file": "features/purchase-orders.tsx",

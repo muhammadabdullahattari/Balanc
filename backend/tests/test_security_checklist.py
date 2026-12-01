@@ -121,6 +121,7 @@ def test_every_private_api_operation_declares_owned_authentication() -> None:
         ("/public/v1/openapi.json", "get"),
         ("/api/v1/billing/stripe/webhook", "post"),
         ("/api/v1/webhooks/inbound-email", "post"),
+        ("/api/v1/webhooks/email-events", "post"),
         ("/api/v1/public-uploads/{token}", "post"),
         ("/api/v1/auth/csrf", "get"),
         ("/api/v1/public/plans", "get"),
@@ -166,6 +167,7 @@ def test_every_private_api_operation_declares_owned_authentication() -> None:
     assert {p for p in spec["paths"] if "webhook" in p} == {
         "/api/v1/billing/stripe/webhook",
         "/api/v1/webhooks/inbound-email",
+        "/api/v1/webhooks/email-events",
         "/api/v1/businesses/{business_id}/developer/webhooks",
         "/api/v1/businesses/{business_id}/developer/webhooks/{endpoint_id}/test",
     }

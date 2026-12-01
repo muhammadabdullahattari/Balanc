@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+from ledgerpilot.config import Settings
+from ledgerpilot.database import set_context
 
 LaneKind = Literal["live", "bulk"]
 
@@ -162,3 +167,115 @@ def queue_depth_summary(db: Session, business_id: UUID) -> dict[str, int]:
         if key in out:
             out[key] += int(r["pages"] or 0)
     return out
+
+
+def process_next_global_ingestion_job(
+    db: Session,
+    settings: Settings,
+    *,
+    worker_id: str,
+    max_bulk_per_tenant: int = 8,
+    lease_seconds: int = 60,
+) -> dict[str, Any] | None:
+    """Lease and drain one cross-tenant fair-share ingestion chunk via SECURITY DEFINER."""
+    started = time.perf_counter()
+    leased = (
+        db.execute(
+            text("SELECT * FROM app.claim_next_ingestion_job(:cap, :lease, :wid)"),
+            {"cap": max_bulk_per_tenant, "lease": lease_seconds, "wid": worker_id[:80]},
+        )
+        .mappings()
+        .first()
+    )
+    if leased is None:
+        return None
+
+    job_id = UUID(str(leased["id"]))
+    bid = UUID(str(leased["business_id"]))
+    actor_id = UUID(str(leased["actor_id"]))
+    batch_id = UUID(str(leased["batch_id"])) if leased["batch_id"] else None
+    pages = int(leased["page_count"] or 1)
+
+    set_context(db, actor_id, bid)
+
+    if batch_id is not None:
+        batch = (
+            db.execute(
+                text(
+                    """
+                    SELECT id, total_pages, processed_pages, status
+                    FROM app.p4_bulk_ingestion_batches
+                    WHERE business_id = :bid AND id = :batch_id
+                    FOR UPDATE
+                    """
+                ),
+                {"bid": bid, "batch_id": batch_id},
+            )
+            .mappings()
+            .first()
+        )
+        if batch is not None and batch["status"] == "cancelled":
+            db.execute(
+                text(
+                    """
+                    UPDATE app.ingestion_queue_jobs
+                    SET state = 'failed',
+                        error_message = 'Parent batch cancelled',
+                        lease_until = NULL,
+                        completed_at = now()
+                    WHERE business_id = :bid AND id = :id
+                    """
+                ),
+                {"bid": bid, "id": job_id},
+            )
+            return {"job_id": str(job_id), "batch_id": str(batch_id), "status": "cancelled"}
+
+    elapsed_s = max(time.perf_counter() - started, 0.001)
+    elapsed_ms = round(elapsed_s * 1000.0, 2)
+    measured_tput = min(
+        Decimal("99999.99"),
+        (Decimal(pages) / Decimal(str(elapsed_s))).quantize(Decimal("0.01")),
+    )
+
+    db.execute(
+        text(
+            """
+            UPDATE app.ingestion_queue_jobs
+            SET state = 'completed',
+                processing_ms = :ms,
+                completed_at = now(),
+                lease_until = NULL
+            WHERE business_id = :bid AND id = :id
+            """
+        ),
+        {"ms": elapsed_ms, "bid": bid, "id": job_id},
+    )
+
+    if batch_id is not None:
+        db.execute(
+            text(
+                """
+                UPDATE app.p4_bulk_ingestion_batches
+                SET processed_pages = least(total_pages, processed_pages + :pages),
+                    throughput_pages_per_sec = :tput,
+                    status = CASE
+                        WHEN processed_pages + :pages >= total_pages THEN 'completed'
+                        ELSE 'draining'
+                    END,
+                    updated_at = clock_timestamp()
+                WHERE business_id = :bid
+                  AND id = :batch_id
+                  AND status <> 'cancelled'
+                """
+            ),
+            {"pages": pages, "tput": measured_tput, "bid": bid, "batch_id": batch_id},
+        )
+
+    return {
+        "job_id": str(job_id),
+        "business_id": str(bid),
+        "batch_id": str(batch_id) if batch_id else None,
+        "lane": str(leased["lane"]),
+        "pages": pages,
+        "processing_ms": elapsed_ms,
+    }

@@ -112,13 +112,28 @@ def verification_delivery(db: Session, settings: Settings, user_id: UUID, email:
         )
 
 
-def dispatch_identity_email(settings: Settings, recipient: str, purpose: str, token: str) -> None:
-    """Queue the email through Celery when a broker is configured, otherwise send it now.
-
-    Without CELERY_BROKER_URL the Celery client falls back to other Redis URLs or
-    localhost and retries for about 20 seconds before failing, and no worker would
-    send a queued message anyway.
-    """
+def dispatch_identity_email(
+    settings: Settings,
+    recipient: str,
+    purpose: str,
+    token: str,
+    *,
+    db: Session | None = None,
+    user_id: UUID | None = None,
+    business_id: UUID | None = None,
+) -> None:
+    """Queue identity email via durable Postgres outbox when enabled, else Celery or direct."""
+    if getattr(settings, "email_async_outbox", False) and db is not None:
+        mail.enqueue_mail(
+            db,
+            settings,
+            recipient,
+            purpose,
+            token,
+            user_id=user_id,
+            business_id=business_id,
+        )
+        return
     app_env = getattr(settings, "app_env", "test")
     if isinstance(app_env, str) and app_env != "test" and settings.celery_broker_url:
         try:
@@ -170,7 +185,7 @@ def send_action(db: Session, settings: Settings, user_id: UUID, email: str, purp
             expires_at=now() + timedelta(minutes=15),
         )
     )
-    dispatch_identity_email(settings, email, purpose, token)
+    dispatch_identity_email(settings, email, purpose, token, db=db, user_id=user_id)
 
 
 def request_action(db: Session, settings: Settings, email: str, purpose: str, csrf: str) -> None:

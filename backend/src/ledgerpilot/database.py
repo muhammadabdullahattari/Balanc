@@ -1,5 +1,6 @@
 """Bounded application/counter pools; transaction-local identity cannot leak on reuse."""
 
+import logging
 import os
 from collections.abc import Iterator
 from typing import Any
@@ -11,6 +12,9 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import UserDefinedType
 
 from ledgerpilot.config import Settings
+
+logger = logging.getLogger("ledgerpilot.database")
+_SUPERUSER_WARNED = False
 
 
 class Base(DeclarativeBase):
@@ -60,7 +64,17 @@ def build_engine(settings: Settings, *, rate_limits: bool = False) -> Engine:
                 )
             )
         )
-        if settings.app_db_user == "postgres" or (is_railway and url.username == "postgres"):
+        if not settings.require_restricted_db_role and (
+            settings.app_db_user == "postgres" or (is_railway and url.username == "postgres")
+        ):
+            global _SUPERUSER_WARNED
+            if is_railway and url.username == "postgres" and not _SUPERUSER_WARNED:
+                _SUPERUSER_WARNED = True
+                logger.warning(
+                    "Hosted database is connected as superuser 'postgres'; complete "
+                    "docs/runbooks/move-to-restricted-database-roles.md and set "
+                    "REQUIRE_RESTRICTED_DB_ROLE=1."
+                )
             return
         with connection.cursor() as cursor:
             cursor.execute(

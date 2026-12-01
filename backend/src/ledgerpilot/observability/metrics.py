@@ -130,29 +130,60 @@ def format_prometheus_metrics(engine: Engine | None = None) -> str:
         )
         lines.append(f"ledgerpilot_db_pool_overflow {getattr(pool, 'overflow', lambda: 0)()}")
 
-    # 2. Background job queue metrics
+    # 2. Background job queue & cross-container worker heartbeat metrics
+    db_heartbeats: dict[str, float] = {}
     if engine is not None:
         try:
             with engine.connect() as conn:
                 if conn.dialect.name == "postgresql":
-                    job_stats = (
-                        conn.execute(
-                            text("""
-                        SELECT
-                            queue,
-                            count(*) FILTER (WHERE state IN ('queued', 'running')) AS active_depth,
-                            count(*) FILTER (WHERE state = 'dead_letter') AS dead_letters,
-                            coalesce(
-                                extract(epoch FROM (now() - min(created_at))),
-                                0
-                            ) AS oldest_age
-                        FROM app.background_jobs
-                        GROUP BY queue
-                    """)
+                    try:
+                        job_stats = (
+                            conn.execute(text("SELECT * FROM app.background_job_queue_metrics()"))
+                            .mappings()
+                            .all()
                         )
-                        .mappings()
-                        .all()
-                    )
+                    except Exception:
+                        conn.rollback()
+                        job_stats = (
+                            conn.execute(
+                                text("""
+                            SELECT
+                                queue,
+                                count(*) FILTER (
+                                    WHERE state IN ('queued', 'running')
+                                ) AS active_depth,
+                                count(*) FILTER (
+                                    WHERE state = 'dead_letter'
+                                ) AS dead_letters,
+                                coalesce(
+                                    extract(epoch FROM (now() - min(created_at))),
+                                    0
+                                ) AS oldest_age
+                            FROM app.background_jobs
+                            GROUP BY queue
+                        """)
+                            )
+                            .mappings()
+                            .all()
+                        )
+
+                    try:
+                        hb_rows = (
+                            conn.execute(
+                                text("""
+                            SELECT worker_id, extract(epoch FROM last_heartbeat_at) AS ts
+                            FROM app.worker_heartbeats
+                            WHERE status = 'running'
+                              AND last_heartbeat_at >= now() - interval '1 hour'
+                        """)
+                            )
+                            .mappings()
+                            .all()
+                        )
+                        for hb in hb_rows:
+                            db_heartbeats[str(hb["worker_id"])] = float(hb["ts"])
+                    except Exception:
+                        conn.rollback()
 
                     add_comment(
                         "ledgerpilot_job_queue_depth",
@@ -257,7 +288,7 @@ def format_prometheus_metrics(engine: Engine | None = None) -> str:
 
     # 6. Background worker heartbeat metrics
     with _lock:
-        heartbeats = dict(_worker_heartbeats)
+        heartbeats = {**db_heartbeats, **_worker_heartbeats}
         redis_states = dict(_redis_up)
         redis_errs = dict(_redis_errors_total)
         lag_samples = list(_event_loop_lag_samples)

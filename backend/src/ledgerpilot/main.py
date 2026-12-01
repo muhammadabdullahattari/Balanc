@@ -93,16 +93,35 @@ def validate_connection_budget(settings: Settings, engine: Engine) -> None:
         pass
 
 
-def startup_migrations_enabled(environ: Mapping[str, str]) -> bool:
-    """Migrate at start-up when AUTO_MIGRATE says so, or on Railway unless it says not to."""
+def startup_migrations_enabled(
+    environ: Mapping[str, str],
+    configured: Settings | None = None,
+) -> bool:
+    """Migrate at start-up when AUTO_MIGRATE says so, or on legacy Railway superuser setups.
+
+    When running under a restricted application role (e.g. ledgerpilot_app) or when
+    REQUIRE_RESTRICTED_DB_ROLE=1, startup migrations default to off because DDL must run
+    through the separate migration identity (MIGRATION_DATABASE_URL / deploy.yml).
+    """
     setting = environ.get("AUTO_MIGRATE", "").strip().lower()
     if setting in {"0", "false", "off", "no"}:
         return False
+    if setting in {"1", "true", "on", "yes"}:
+        return True
+    if configured is not None:
+        if configured.require_restricted_db_role:
+            return False
+        try:
+            db_user = make_url(configured.database_url.get_secret_value()).username or ""
+            if db_user and db_user.lower() != "postgres":
+                return False
+        except Exception:
+            pass
     on_railway = any(
         environ.get(name)
         for name in ("RAILWAY_PROJECT_ID", "RAILWAY_ENVIRONMENT", "RAILWAY_SERVICE_ID")
     )
-    return on_railway or setting in {"1", "true", "on", "yes"}
+    return on_railway
 
 
 def migration_head() -> int:
@@ -171,7 +190,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.warning("Startup disposal reconciliation skipped.")
 
-        if startup_migrations_enabled(os.environ):
+        if startup_migrations_enabled(os.environ, configured):
             import threading
 
             def run_migrations() -> None:
@@ -280,7 +299,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.add_middleware(
         CORSMiddleware,
         allow_origins=configured.allowed_origins,
-        allow_origin_regex=r"^https://balanc(-[a-z0-9-]+)?\.vercel\.app$" if is_railway else None,
+        allow_origin_regex=(
+            r"^https://balanc(-[a-z0-9-]+)?\.vercel\.app$"
+            if is_railway and not configured.require_restricted_db_role
+            else None
+        ),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH"],
         allow_headers=[

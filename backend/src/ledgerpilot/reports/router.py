@@ -11,7 +11,7 @@ from pydantic import Field
 
 from ledgerpilot.config import Settings
 from ledgerpilot.identity.dependencies import DB, Identity
-from ledgerpilot.identity.mail import deliver_workspace_email, format_mail_error_for_user
+from ledgerpilot.identity.mail import enqueue_workspace_email, format_mail_error_for_user
 from ledgerpilot.reports import cache, service, visuals
 from ledgerpilot.reports.schemas import ReportExportRequest, ReportExportResponse
 from ledgerpilot.reports.uncertainty import CashInterval, interval
@@ -547,11 +547,15 @@ def email_visual_report(
             "recipient": body.recipient_email.strip(),
             "visual_source": built["visual_source"],
         }
-    ok, provider, errors = deliver_workspace_email(
+    report_title = body.report_type.replace("-", " ").title()
+    ok, provider, errors, job_id = enqueue_workspace_email(
+        db,
         settings,
-        body.recipient_email.strip(),
-        f"{biz.name} — Visual {body.report_type.replace('-', ' ').title()} ({end_dt.isoformat()})",
-        plain_text,
+        business_id=business_id,
+        actor_id=identity.user.id,
+        recipient=body.recipient_email.strip(),
+        subject=f"{biz.name} — Visual {report_title} ({end_dt.isoformat()})",
+        body_text=plain_text,
         tag="visual_report",
         html_body=html_body,
     )
@@ -563,10 +567,11 @@ def email_visual_report(
             502,
         )
     return {
-        "status": "sent",
+        "status": "queued" if provider == "queued" else "sent",
         "provider": provider,
         "recipient": body.recipient_email.strip(),
         "visual_source": built["visual_source"],
+        **({"job_id": str(job_id)} if job_id else {}),
     }
 
 

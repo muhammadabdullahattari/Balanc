@@ -106,17 +106,49 @@ def _send(settings: Settings, delivery: Delivery) -> tuple[Outcome, str | None]:
         if delivery.kind == "overdue_invoices"
         else "Overdue invoices missing supporting evidence"
     )
-    message = EmailMessage()
-    message["From"] = settings.smtp_from
-    message["To"] = delivery.recipient
-    message["Subject"] = f"LedgerPilot | {subject}"
-    message["Message-ID"] = f"<{delivery.job_id}@ledgerpilot.local>"
-    message.set_content(
+    full_subject = f"LedgerPilot | {subject}"
+    body_text = (
         f"{subject}\n\n"
         f"Items to review: {delivery.count}\n"
         "Open your LedgerPilot workspace to review the records.\n"
         "Manage workspace email under Activity and notifications.\n"
     )
+
+    import os
+
+    has_https_provider = bool(
+        (os.environ.get("RESEND_API_KEY") or "").strip()
+        or (os.environ.get("BREVO_API_KEY") or "").strip()
+        or (os.environ.get("SENDGRID_API_KEY") or "").strip()
+    )
+    if has_https_provider:
+        from ledgerpilot.identity.mail import _deliver_raw
+
+        errors = _deliver_raw(
+            settings,
+            delivery.recipient,
+            full_subject,
+            body_text,
+            tag=f"p2_{delivery.kind}",
+        )
+        if not errors:
+            return "sent", None
+        joined = " | ".join(errors).lower()
+        if any(code in joined for code in ("(400)", "(401)", "(403)", "(422)")):
+            return "failed", "ERR_PROVIDER_REJECTED"
+        return "retry", "ERR_PROVIDER_TEMP"
+
+    sender_domain = (
+        settings.smtp_from.split("@", 1)[1].strip(" >")
+        if "@" in settings.smtp_from
+        else "ledgerpilot.local"
+    )
+    message = EmailMessage()
+    message["From"] = settings.smtp_from
+    message["To"] = delivery.recipient
+    message["Subject"] = full_subject
+    message["Message-ID"] = f"<{delivery.job_id}@{sender_domain}>"
+    message.set_content(body_text)
     try:
         client = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=5)
         if settings.smtp_starttls:

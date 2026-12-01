@@ -20,16 +20,12 @@ from ledgerpilot.workspace.p3_automation import router as p3_router
 BASE = "/businesses/{business_id}/"
 GUARDED: dict[str, UnverifiedOperation] = {
     BASE + "p3/payout-reconciliation/sync-bank-feed": "bank_feed_sync",
-    BASE + "p3/supplier-payments/{payment_id}/approve": "supplier_payment_execution",
     BASE + "p3/supplier-portals/{connection_id}/sync": "supplier_portal_sync",
     BASE + "p4/disaster-recovery/drill": "disaster_recovery_drill",
     BASE + "p4/online-migrations/run": "online_migration",
-    BASE + "p4/bulk-ingestion/submit": "bulk_ingestion",
     BASE + "connectors/bank-feeds/{connector_id}/sync": "connector_bank_feed_sync",
     BASE + "connectors/ecommerce/{provider}/sync": "ecommerce_sync",
     BASE + "connectors/cloud-drive/{provider}/sync": "cloud_drive_sync",
-    "/webhooks/inbound-email": "inbound_email",
-    "/public-uploads/{token}": "public_receipt_upload",
 }
 # Gates behavior inside a handler rather than a whole route.
 NOT_A_ROUTE = {"shared_messaging_credentials", "quickbooks_sample_import"}

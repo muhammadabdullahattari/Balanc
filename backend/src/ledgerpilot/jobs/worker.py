@@ -1,4 +1,4 @@
-"""Separate worker process entrypoint for background jobs with graceful shutdown."""
+"""Separate worker process entrypoint for background jobs, scheduler, and auxiliary pumps."""
 
 import argparse
 import logging
@@ -9,7 +9,8 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy.orm import Session
+from sqlalchemy import text
+from sqlalchemy.orm import Session, sessionmaker
 
 from ledgerpilot.config import Settings, get_settings
 from ledgerpilot.database import build_engine, set_context
@@ -19,6 +20,8 @@ logger = logging.getLogger("ledgerpilot.jobs.worker")
 
 JobHandler = Callable[[Session, UUID | None, UUID | None, dict[str, Any]], dict[str, Any] | None]
 _REGISTRY: dict[str, JobHandler] = {}
+
+DEFAULT_QUEUES = ["email", "webhook", "default", "ingestion", "quickbooks", "reports", "disposal"]
 
 
 def register_handler(kind: str, handler: JobHandler) -> None:
@@ -32,7 +35,7 @@ def get_handler(kind: str) -> JobHandler | None:
 
 
 class BackgroundWorker:
-    """Worker engine that polls configured queues, claims jobs, and executes handlers."""
+    """Unified worker engine polling background queues plus optional scheduler & auxiliary pumps."""
 
     def __init__(
         self,
@@ -41,15 +44,20 @@ class BackgroundWorker:
         queues: list[str] | None = None,
         concurrency: int = 4,
         poll_interval: float = 1.0,
+        with_scheduler: bool = False,
         engine: Any = None,
     ) -> None:
         self.settings = settings
-        self.queues = queues or ["default", "webhook", "email", "quickbooks", "reports", "disposal"]
+        self.queues = queues or list(DEFAULT_QUEUES)
         self.concurrency = concurrency
         self.poll_interval = poll_interval
+        self.with_scheduler = with_scheduler
         self.worker_token = uuid4()
         self.engine = engine if engine is not None else build_engine(settings)
+        self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         self.running = True
+        self.jobs_processed = 0
+        self.last_error = ""
         self._executor = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="JobWorker")
         from ledgerpilot.jobs.handlers import register_default_handlers
 
@@ -58,6 +66,23 @@ class BackgroundWorker:
     def stop(self) -> None:
         """Signal the worker to shut down gracefully."""
         self.running = False
+
+    def _write_heartbeat(self, status: str = "running") -> None:
+        from ledgerpilot.observability.metrics import record_worker_heartbeat
+
+        record_worker_heartbeat(str(self.worker_token))
+        try:
+            with self.sessions.begin() as hb_db:
+                service.record_worker_heartbeat_db(
+                    hb_db,
+                    str(self.worker_token),
+                    self.queues,
+                    self.jobs_processed,
+                    status=status,
+                    last_error=self.last_error,
+                )
+        except Exception as exc:
+            logger.debug("Worker DB heartbeat skipped: %s", exc)
 
     def process_one(self, queue: str) -> bool:
         """Claim and execute at most one job from the queue. Returns True if a job was handled."""
@@ -75,8 +100,8 @@ class BackgroundWorker:
             return False
 
         job_id: UUID = job_data["id"]
-        business_id: UUID = job_data["business_id"]
-        created_by: UUID = job_data["created_by"]
+        business_id: UUID | None = job_data["business_id"]
+        created_by: UUID | None = job_data["created_by"]
         kind: str = job_data["kind"]
         payload: dict[str, Any] = job_data.get("payload") or {}
         attempts: int = job_data.get("attempts", 1)
@@ -96,6 +121,8 @@ class BackgroundWorker:
                 fail_db.commit()
             return True
 
+        scrub = kind == "identity_smtp"
+
         def _execute() -> dict[str, Any] | None:
             with Session(self.engine) as exec_db:
                 if business_id is not None and created_by is not None:
@@ -103,14 +130,23 @@ class BackgroundWorker:
                 elif created_by is not None:
                     set_context(exec_db, created_by)
                 res = handler(exec_db, business_id, created_by, payload)
-                service.finish_job(exec_db, job_id, self.worker_token, res)
+                service.finish_job(
+                    exec_db,
+                    job_id,
+                    self.worker_token,
+                    res,
+                    scrub_payload=scrub,
+                )
                 exec_db.commit()
                 return res
 
         future = self._executor.submit(_execute)
         try:
             future.result(timeout=timeout_sec)
+            self.jobs_processed += 1
+            self.last_error = ""
         except TimeoutError:
+            self.last_error = f"{kind}:ERR_JOB_TIMEOUT"
             with Session(self.engine) as fail_db:
                 service.fail_job(
                     fail_db,
@@ -124,6 +160,7 @@ class BackgroundWorker:
         except Exception as exc:
             err_code = getattr(exc, "code", "ERR_JOB_EXECUTION")
             err_msg = getattr(exc, "message", str(exc))
+            self.last_error = f"{kind}:{err_code}"
             with Session(self.engine) as fail_db:
                 service.fail_job(
                     fail_db,
@@ -137,13 +174,113 @@ class BackgroundWorker:
 
         return True
 
+    def _pump_evidence_once(self) -> bool:
+        """Peek next pending evidence job across tenants and execute via documents.worker."""
+        try:
+            with self.sessions.begin() as db:
+                row = (
+                    db.execute(
+                        text("SELECT business_id, actor_id FROM app.peek_next_evidence_target()")
+                    )
+                    .mappings()
+                    .first()
+                )
+            if row is None:
+                return False
+            from ledgerpilot.documents.worker import run_once as run_evidence_once
+
+            outcome = run_evidence_once(
+                self.settings,
+                UUID(str(row["actor_id"])),
+                UUID(str(row["business_id"])),
+            )
+            if outcome.get("processed"):
+                self.jobs_processed += 1
+                return True
+        except Exception as exc:
+            logger.warning("Evidence pump step failed: %s", exc)
+            self.last_error = f"evidence:{type(exc).__name__}"
+        return False
+
+    def _pump_business_email_once(self) -> bool:
+        """Peek next due P2 business email reminder and execute via notifications.worker."""
+        try:
+            with self.sessions.begin() as db:
+                row = (
+                    db.execute(
+                        text(
+                            "SELECT business_id, actor_id "
+                            "FROM app.peek_next_business_email_target()"
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+            if row is None:
+                return False
+            from ledgerpilot.notifications.worker import run_once as run_notif_once
+
+            outcome = run_notif_once(
+                self.settings,
+                UUID(str(row["actor_id"])),
+                UUID(str(row["business_id"])),
+            )
+            if outcome.get("processed"):
+                self.jobs_processed += 1
+                return True
+        except Exception as exc:
+            logger.warning("Business email pump step failed: %s", exc)
+            self.last_error = f"business_email:{type(exc).__name__}"
+        return False
+
+    def _pump_ingestion_once(self) -> bool:
+        """Lease and process one fair-share ingestion queue item across tenants."""
+        try:
+            from ledgerpilot.documents.fair_share_queue import process_next_global_ingestion_job
+
+            with self.sessions.begin() as db:
+                result = process_next_global_ingestion_job(
+                    db,
+                    self.settings,
+                    worker_id=str(self.worker_token),
+                )
+            if result is not None:
+                self.jobs_processed += 1
+                return True
+        except Exception as exc:
+            logger.warning("Fair-share ingestion pump step failed: %s", exc)
+            self.last_error = f"ingestion:{type(exc).__name__}"
+        return False
+
+    def _pump_scheduler_once(self) -> int:
+        try:
+            from ledgerpilot.jobs.scheduler import run_due_scheduled_jobs_once
+
+            ran = run_due_scheduled_jobs_once(self.sessions, self.settings, max_jobs=20)
+            self.jobs_processed += ran
+            return ran
+        except Exception as exc:
+            logger.warning("Scheduler pump step failed: %s", exc)
+            self.last_error = f"scheduler:{type(exc).__name__}"
+            return 0
+
+    def _pump_janitor_once(self) -> None:
+        try:
+            from ledgerpilot.observability.janitor import prune_expired_rate_limit_buckets
+
+            with self.sessions.begin() as db:
+                prune_expired_rate_limit_buckets(db, window_seconds=3600)
+        except Exception as exc:
+            logger.warning("Rate limit janitor failed: %s", exc)
+
     def run(self) -> None:
-        """Main worker loop with graceful termination handling."""
+        """Main worker loop with graceful termination handling and auxiliary pumps."""
         logger.info(
-            "Worker %s started on queues=%s concurrency=%d",
+            "Worker %s started on queues=%s concurrency=%d with_scheduler=%s",
             self.worker_token,
             self.queues,
             self.concurrency,
+            self.with_scheduler,
         )
 
         def _handle_signal(signum: int, frame: Any) -> None:
@@ -153,20 +290,53 @@ class BackgroundWorker:
         signal.signal(signal.SIGINT, _handle_signal)
         signal.signal(signal.SIGTERM, _handle_signal)
 
-        try:
-            from ledgerpilot.observability.metrics import record_worker_heartbeat
+        last_heartbeat = 0.0
+        last_scheduler = 0.0
+        last_evidence = 0.0
+        last_business_email = 0.0
+        last_ingestion = 0.0
+        last_janitor = 0.0
 
+        try:
             while self.running:
-                record_worker_heartbeat(str(self.worker_token))
+                now_mono = time.monotonic()
+                if now_mono - last_heartbeat >= 15.0:
+                    self._write_heartbeat("running")
+                    last_heartbeat = now_mono
+
                 acted = False
                 for q in self.queues:
                     if not self.running:
                         break
                     while self.running and self.process_one(q):
                         acted = True
+
+                if self.with_scheduler and self.running:
+                    now_mono = time.monotonic()
+                    if now_mono - last_ingestion >= 2.0:
+                        if self._pump_ingestion_once():
+                            acted = True
+                        last_ingestion = now_mono
+                    if now_mono - last_evidence >= 5.0:
+                        if self._pump_evidence_once():
+                            acted = True
+                        last_evidence = now_mono
+                    if now_mono - last_scheduler >= 30.0:
+                        if self._pump_scheduler_once() > 0:
+                            acted = True
+                        last_scheduler = now_mono
+                    if now_mono - last_business_email >= 60.0:
+                        if self._pump_business_email_once():
+                            acted = True
+                        last_business_email = now_mono
+                    if now_mono - last_janitor >= 3600.0:
+                        self._pump_janitor_once()
+                        last_janitor = now_mono
+
                 if not acted and self.running:
                     time.sleep(self.poll_interval)
         finally:
+            self._write_heartbeat("stopped")
             logger.info("Shutting down worker thread pool...")
             self._executor.shutdown(wait=True, cancel_futures=False)
             self.engine.dispose()
@@ -178,7 +348,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="LedgerPilot Background Job Worker")
     parser.add_argument(
         "--queues",
-        default="default,webhook,email,quickbooks,reports,disposal",
+        default=",".join(DEFAULT_QUEUES),
         help="Comma-separated queue names to poll",
     )
     parser.add_argument(
@@ -193,6 +363,11 @@ def main() -> None:
         default=1.0,
         help="Seconds to sleep when queues are empty",
     )
+    parser.add_argument(
+        "--with-scheduler",
+        action="store_true",
+        help="Also run multi-tenant scheduler, evidence, fair-share ingestion, and janitor pumps",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -204,6 +379,7 @@ def main() -> None:
         queues=queues,
         concurrency=args.concurrency,
         poll_interval=args.poll_interval,
+        with_scheduler=args.with_scheduler,
     )
     worker.run()
 

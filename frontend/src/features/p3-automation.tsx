@@ -2192,6 +2192,35 @@ export function HumanApprovedSupplierPayments() {
                         Record bank confirmation
                       </Button>
                     )}
+                    {(p.state === "approved" || p.state === "settled_posted") &&
+                      canApprove && (
+                        <Button
+                          variant="secondary"
+                          onClick={async () => {
+                            const { data, response } = await api.GET(
+                              "/api/v1/businesses/{business_id}/p3/supplier-payments/{payment_id}/export-file",
+                              {
+                                params: {
+                                  path: {
+                                    business_id: b.id,
+                                    payment_id: p.id,
+                                  },
+                                },
+                                parseAs: "blob",
+                              },
+                            );
+                            if (!response.ok || !(data instanceof Blob)) return;
+                            const url = URL.createObjectURL(data);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `${p.provider_reference || p.id}.csv`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                        >
+                          Download bank file
+                        </Button>
+                      )}
                     {p.remittance_advice && (
                       <Button
                         variant="secondary"
@@ -4648,6 +4677,22 @@ export function P4OnlineLedgerMigrationsHub() {
     },
   });
 
+  const capabilitiesQuery = useQuery({
+    queryKey: [...keys.business(b.id), "workspace-capabilities"],
+    queryFn: async ({ signal }) =>
+      (await result(
+        api.GET("/api/v1/businesses/{business_id}/capabilities", {
+          signal,
+          params: { path },
+        }),
+      )) as unknown as {
+        online_migration: boolean;
+        disaster_recovery_drill: boolean;
+      },
+  });
+  const canRunOnlineMigration =
+    capabilitiesQuery.data?.online_migration ?? true;
+
   const inv = query.data?.live_ledger_invariants;
 
   return (
@@ -4759,11 +4804,18 @@ export function P4OnlineLedgerMigrationsHub() {
         <div className="p3-actions-row">
           <Button
             busy={runMutation.isPending}
+            disabled={!canRunOnlineMigration}
             onClick={() => runMutation.mutate()}
           >
             Start update &amp; verify balances
           </Button>
         </div>
+        {!canRunOnlineMigration && (
+          <p className="muted" style={{ marginTop: "8px" }}>
+            Schema updates are managed automatically during deployments in this
+            hosted environment.
+          </p>
+        )}
         {migNotice && (
           <p
             role="status"
@@ -5244,6 +5296,21 @@ export function P4RegionalDisasterRecoveryHub() {
     },
   });
 
+  const drCapabilitiesQuery = useQuery({
+    queryKey: [...keys.business(b.id), "workspace-capabilities"],
+    queryFn: async ({ signal }) =>
+      (await result(
+        api.GET("/api/v1/businesses/{business_id}/capabilities", {
+          signal,
+          params: { path },
+        }),
+      )) as unknown as {
+        disaster_recovery_drill: boolean;
+      },
+  });
+  const canRunDrDrill =
+    drCapabilitiesQuery.data?.disaster_recovery_drill ?? true;
+
   const topo = query.data?.topology;
 
   return (
@@ -5336,6 +5403,7 @@ export function P4RegionalDisasterRecoveryHub() {
         <div className="p3-actions-row">
           <Button
             busy={drillMutation.isPending}
+            disabled={!canRunDrDrill}
             onClick={() => drillMutation.mutate(undefined)}
           >
             Run recovery test
@@ -5343,11 +5411,18 @@ export function P4RegionalDisasterRecoveryHub() {
           <Button
             variant="secondary"
             busy={drillMutation.isPending}
+            disabled={!canRunDrDrill}
             onClick={() => drillMutation.mutate("failback_to_primary")}
           >
             Switch back to primary
           </Button>
         </div>
+        {!canRunDrDrill && (
+          <p className="muted" style={{ marginTop: "8px" }}>
+            Multi-region failover drills require a secondary standby database
+            region to be configured.
+          </p>
+        )}
         {drNotice && (
           <p
             role="status"

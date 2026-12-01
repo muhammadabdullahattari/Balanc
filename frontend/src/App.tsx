@@ -175,6 +175,11 @@ const AutonomousOffice = lazy(() =>
     default: m.AutonomousOffice,
   })),
 );
+const PublicReceiptUpload = lazy(() =>
+  import("./features/public-upload").then((m) => ({
+    default: m.PublicReceiptUpload,
+  })),
+);
 const navigation = [
   { to: "/review", label: "Quick review", icon: ListChecks },
   { to: "/autonomous-office", label: "Autonomous office", icon: CheckSquare },
@@ -502,16 +507,25 @@ function Workspace() {
   useEffect(() => {
     if (session.data) rememberReturningDevice();
   }, [session.data]);
-  const pageTitle = !session.data
-    ? "Account access"
-    : location.pathname === "/audit-access"
-      ? "Audit access"
-      : !businessId
-        ? "Choose a workspace"
-        : pageLabel(location.pathname);
+  const isPublicUpload = location.pathname.startsWith("/upload/");
+  const pageTitle = isPublicUpload
+    ? "Upload receipt"
+    : !session.data
+      ? "Account access"
+      : location.pathname === "/audit-access"
+        ? "Audit access"
+        : !businessId
+          ? "Choose a workspace"
+          : pageLabel(location.pathname);
   useEffect(() => {
     document.title = pageTitle + " · LedgerPilot";
   }, [pageTitle]);
+  if (isPublicUpload) {
+    const token = decodeURIComponent(
+      location.pathname.slice("/upload/".length),
+    );
+    return <PublicReceiptUpload token={token} />;
+  }
   if (session.isPending)
     return (
       <div className="boot">
