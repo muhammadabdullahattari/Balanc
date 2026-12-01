@@ -28,6 +28,7 @@ const account = {
   control: null,
   active: true,
   version: 1,
+  in_use: true,
 } satisfies components["schemas"]["AccountRead"];
 const identity = {
   id,

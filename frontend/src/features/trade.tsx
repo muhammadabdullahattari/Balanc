@@ -1,4 +1,5 @@
 import { LookupMore } from "./lookup-more";
+import { AiDraftPanel } from "../components/ai-draft";
 import { useState, useRef } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -458,165 +459,209 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
             </div>
           </>
         ) : (
-          <form onSubmit={form.handleSubmit((v) => preview.mutate(v))}>
-            <div className="form-grid">
-              <Field label="Document type">
-                <select {...form.register("subtype")}>
-                  <option value={kind}>
-                    {kind === "invoice" ? "Invoice" : "Bill"}
-                  </option>
-                  {kind === "invoice" ? (
-                    <>
-                      <option value="sales_receipt">
-                        Immediate sales receipt
-                      </option>
-                      <option value="customer_credit">
-                        Customer credit note
-                      </option>
-                    </>
-                  ) : (
-                    <option value="vendor_credit">Supplier credit note</option>
-                  )}
-                </select>
-              </Field>
-              <Field label="Bank account (sales receipt)">
-                <select {...form.register("bank_account_id")}>
-                  <option value="">Not applicable</option>
-                  {accounts.data?.items
-                    .filter((a) => a.active && a.kind === "asset" && !a.control)
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                </select>
-              </Field>
-              <Field label="Original document (credit note)">
-                <select {...form.register("original_id")}>
-                  <option value="">Not applicable</option>
-                  {docs.data?.items.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.number}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Document number">
-                <input required {...form.register("number")} />
-              </Field>
-              <Field label={kind === "invoice" ? "Customer" : "Supplier"}>
-                <select required {...form.register("party_id")}>
-                  <option value="">Choose a contact</option>
-                  {parties.data?.items
-                    .filter((p) =>
-                      p.roles.includes(
-                        kind === "invoice" ? "customer" : "supplier",
-                      ),
-                    )
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                </select>
-              </Field>
-              <Field label="Accounting date">
-                <input
-                  type="date"
-                  required
-                  {...form.register("accounting_date")}
-                />
-              </Field>
-              <Field label="Due date">
-                <input type="date" required {...form.register("due_date")} />
-              </Field>
-            </div>
-            <Field
-              label={
+          <>
+            <AiDraftPanel
+              businessId={b.id}
+              form={kind}
+              placeholder={
                 kind === "invoice"
-                  ? "Receivables control account"
-                  : "Payables control account"
+                  ? "e.g. Invoice Acme for 3 days of consulting at 25,000 each, due in 15 days"
+                  : "e.g. Add a photo of the supplier's bill, or: Electricity bill from K-Electric, 18,400 plus 3,128 tax"
               }
-            >
-              <select required {...form.register("control_account_id")}>
-                <option value="">Choose control account</option>
-                {accountOptions(kind === "invoice" ? "ar" : "ap")}
-              </select>
-            </Field>
-            <fieldset>
-              <legend>Line items</legend>
-              {lines.fields.map((line, i) => (
-                <div className="line-item" key={line.id}>
-                  <Field label="Description">
-                    <input
-                      required
-                      {...form.register(`lines.${i}.description`)}
-                    />
-                  </Field>
-                  <Field label="Account">
-                    <select
-                      required
-                      {...form.register(`lines.${i}.account_id`)}
-                    >
-                      <option value="">Choose account</option>
-                      {accountOptions()}
-                    </select>
-                  </Field>
-                  <Field label="Amount">
-                    <input
-                      required
-                      inputMode="decimal"
-                      pattern="[0-9]+(\.[0-9]{1,6})?"
-                      {...form.register(`lines.${i}.amount`)}
-                    />
-                  </Field>
-                  <Field label="Tax amount">
-                    <input
-                      inputMode="decimal"
-                      required
-                      {...form.register(`lines.${i}.tax_amount`)}
-                    />
-                  </Field>
-                  <Field label="Tax control account">
-                    <select {...form.register(`lines.${i}.tax_account_id`)}>
-                      <option value="">No tax</option>
-                      {accountOptions("tax")}
-                    </select>
-                  </Field>
-                  <Field label="Tax code">
-                    <input {...form.register(`lines.${i}.tax_code`)} />
-                  </Field>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    aria-label={`Remove line ${i + 1}`}
-                    disabled={lines.fields.length === 1}
-                    onClick={() => lines.remove(i)}
-                  >
-                    <Trash2 size={16} />
-                  </Button>
-                </div>
-              ))}
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() =>
-                  lines.append({
-                    tax_amount: "0",
-                    tax_account_id: "",
-                    tax_code: "",
-                    account_id: "",
-                    description: "",
-                    amount: "",
-                  })
+              onDraft={(draft) => {
+                preview.reset();
+                const current = form.getValues();
+                const rows = Array.isArray(draft.lines)
+                  ? (draft.lines as Record<string, unknown>[])
+                  : [];
+                form.reset({
+                  ...current,
+                  party_id: String(draft.party_id || current.party_id),
+                  number: String(draft.number || current.number),
+                  accounting_date: String(
+                    draft.accounting_date || current.accounting_date,
+                  ),
+                  due_date: String(draft.due_date || current.due_date),
+                  control_account_id: String(
+                    draft.control_account_id || current.control_account_id,
+                  ),
+                  lines: rows.length
+                    ? rows.map((row) => ({
+                        account_id: String(row.account_id ?? ""),
+                        description: String(row.description ?? ""),
+                        amount: String(row.amount ?? ""),
+                        tax_amount: String(row.tax_amount ?? "0"),
+                        tax_account_id: "",
+                        tax_code: "",
+                      }))
+                    : current.lines,
+                });
+              }}
+            />
+            <form onSubmit={form.handleSubmit((v) => preview.mutate(v))}>
+              <div className="form-grid">
+                <Field label="Document type">
+                  <select {...form.register("subtype")}>
+                    <option value={kind}>
+                      {kind === "invoice" ? "Invoice" : "Bill"}
+                    </option>
+                    {kind === "invoice" ? (
+                      <>
+                        <option value="sales_receipt">
+                          Immediate sales receipt
+                        </option>
+                        <option value="customer_credit">
+                          Customer credit note
+                        </option>
+                      </>
+                    ) : (
+                      <option value="vendor_credit">
+                        Supplier credit note
+                      </option>
+                    )}
+                  </select>
+                </Field>
+                <Field label="Bank account (sales receipt)">
+                  <select {...form.register("bank_account_id")}>
+                    <option value="">Not applicable</option>
+                    {accounts.data?.items
+                      .filter(
+                        (a) => a.active && a.kind === "asset" && !a.control,
+                      )
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+                <Field label="Original document (credit note)">
+                  <select {...form.register("original_id")}>
+                    <option value="">Not applicable</option>
+                    {docs.data?.items.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.number}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Document number">
+                  <input required {...form.register("number")} />
+                </Field>
+                <Field label={kind === "invoice" ? "Customer" : "Supplier"}>
+                  <select required {...form.register("party_id")}>
+                    <option value="">Choose a contact</option>
+                    {parties.data?.items
+                      .filter((p) =>
+                        p.roles.includes(
+                          kind === "invoice" ? "customer" : "supplier",
+                        ),
+                      )
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+                <Field label="Accounting date">
+                  <input
+                    type="date"
+                    required
+                    {...form.register("accounting_date")}
+                  />
+                </Field>
+                <Field label="Due date">
+                  <input type="date" required {...form.register("due_date")} />
+                </Field>
+              </div>
+              <Field
+                label={
+                  kind === "invoice"
+                    ? "Receivables control account"
+                    : "Payables control account"
                 }
               >
-                <Plus size={14} />
-                Add line
-              </Button>
-            </fieldset>
-            <Button busy={preview.isPending}>Review before posting</Button>
-          </form>
+                <select required {...form.register("control_account_id")}>
+                  <option value="">Choose control account</option>
+                  {accountOptions(kind === "invoice" ? "ar" : "ap")}
+                </select>
+              </Field>
+              <fieldset>
+                <legend>Line items</legend>
+                {lines.fields.map((line, i) => (
+                  <div className="line-item" key={line.id}>
+                    <Field label="Description">
+                      <input
+                        required
+                        {...form.register(`lines.${i}.description`)}
+                      />
+                    </Field>
+                    <Field label="Account">
+                      <select
+                        required
+                        {...form.register(`lines.${i}.account_id`)}
+                      >
+                        <option value="">Choose account</option>
+                        {accountOptions()}
+                      </select>
+                    </Field>
+                    <Field label="Amount">
+                      <input
+                        required
+                        inputMode="decimal"
+                        pattern="[0-9]+(\.[0-9]{1,6})?"
+                        {...form.register(`lines.${i}.amount`)}
+                      />
+                    </Field>
+                    <Field label="Tax amount">
+                      <input
+                        inputMode="decimal"
+                        required
+                        {...form.register(`lines.${i}.tax_amount`)}
+                      />
+                    </Field>
+                    <Field label="Tax control account">
+                      <select {...form.register(`lines.${i}.tax_account_id`)}>
+                        <option value="">No tax</option>
+                        {accountOptions("tax")}
+                      </select>
+                    </Field>
+                    <Field label="Tax code">
+                      <input {...form.register(`lines.${i}.tax_code`)} />
+                    </Field>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      aria-label={`Remove line ${i + 1}`}
+                      disabled={lines.fields.length === 1}
+                      onClick={() => lines.remove(i)}
+                    >
+                      <Trash2 size={16} />
+                    </Button>
+                  </div>
+                ))}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() =>
+                    lines.append({
+                      tax_amount: "0",
+                      tax_account_id: "",
+                      tax_code: "",
+                      account_id: "",
+                      description: "",
+                      amount: "",
+                    })
+                  }
+                >
+                  <Plus size={14} />
+                  Add line
+                </Button>
+              </fieldset>
+              <Button busy={preview.isPending}>Review before posting</Button>
+            </form>
+          </>
         )}
       </Modal>
       <Modal
