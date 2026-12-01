@@ -5007,3 +5007,64 @@ tbody tr:has(:focus-visible) {
 .text-button svg {
   flex-shrink: 0;
 }
+
+/* Date fields open their picker from anywhere in the field. */
+input[type="date"],
+input[type="month"],
+input[type="week"],
+input[type="time"],
+input[type="datetime-local"] {
+  cursor: pointer;
+}
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="month"]::-webkit-calendar-picker-indicator,
+input[type="time"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.65;
+}
+/* Shared row for previous/next buttons under tables. */
+.pagination-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0 4px;
+}
+.approval-wait {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+}
+.approval-wait small {
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+.copy-reference {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-sunken);
+  color: var(--muted);
+  font-size: inherit;
+  vertical-align: middle;
+}
+.copy-reference code {
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.copy-reference span {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.copy-reference:hover span {
+  background: var(--accent-soft);
+}

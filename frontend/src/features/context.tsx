@@ -19,6 +19,7 @@ export function today(timezone?: string) {
 }
 
 export const AccessContext = createContext<{
+  user_id?: string;
   role: string;
   can_post: boolean;
   can_invite: boolean;
