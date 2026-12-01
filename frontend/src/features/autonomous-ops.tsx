@@ -1,7 +1,16 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, result } from "../api/runtime";
-import { Badge, Button, ErrorNotice } from "../components/ui";
+import { BellRing, Mail, ShieldCheck, Wand2 } from "lucide-react";
+import {
+  Badge,
+  Button,
+  ErrorNotice,
+  Field,
+  PageHeading,
+  SectionTabs,
+  humanize,
+} from "../components/ui";
 import { useBusiness } from "./context";
 
 type TabId = "schedules" | "close" | "chasing" | "connectors" | "controls";
@@ -179,273 +188,252 @@ export function AutonomousOffice() {
     },
   });
 
-  const tabs: Array<{ id: TabId; label: string }> = [
-    { id: "schedules", label: "Schedules & Auto-Post" },
-    { id: "close", label: "Accruals & Amortization" },
-    { id: "chasing", label: "Receipt Chasing" },
-    { id: "connectors", label: "Merchant Cleanup" },
-    { id: "controls", label: "Fraud & Owner Alerts" },
+  const tabs: ReadonlyArray<readonly [TabId, string]> = [
+    ["schedules", "Schedules & Auto-Post"],
+    ["close", "Accruals & Amortization"],
+    ["chasing", "Receipt Chasing"],
+    ["connectors", "Merchant Cleanup"],
+    ["controls", "Fraud & Owner Alerts"],
   ];
+  const schedules = schedulesQuery.data?.items ?? [];
+  const policies = policiesQuery.data?.items ?? [];
+  const accruals = accrualsQuery.data?.items ?? [];
+  const chaseTargets = reviewQueueQuery.data?.items ?? [];
+  const chaseTarget = chaseEntityId || chaseTargets[0]?.bank_row_id || "";
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Autonomous Finance Office</h1>
-        <p className="text-sm text-stone-600">
-          Manage scheduled close routines, approval caps, email receipt chasing,
-          and fraud alerts.
-        </p>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${
-              tab === t.id
-                ? "border-stone-900 bg-stone-900 text-white"
-                : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {tab === "schedules" ? (
-        <div className="grid gap-4 md:grid-cols-2">
-          <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-            <h2 className="text-base font-semibold">Scheduled Jobs</h2>
-            <p className="mb-3 text-xs text-stone-500">
-              Recurring close and monitoring tasks
-            </p>
-            <ul className="space-y-2 text-sm">
-              {(schedulesQuery.data?.items ?? []).length === 0 ? (
-                <li className="text-stone-500">No schedules configured yet.</li>
+    <>
+      <PageHeading
+        eyebrow="AUTOMATION"
+        title="Autonomous Finance Office"
+        description="Manage scheduled close routines, approval caps, email receipt chasing and fraud alerts."
+      />
+      <SectionTabs
+        id="autonomous"
+        label="Autonomous office areas"
+        items={tabs}
+        value={tab}
+        onChange={(next) => setTab(next as TabId)}
+      />
+      <div
+        id="autonomous-panel"
+        role="tabpanel"
+        aria-labelledby={`autonomous-${tab}`}
+        className="tab-panel"
+      >
+        {tab === "schedules" ? (
+          <div className="card-grid">
+            <section className="panel panel-pad">
+              <h2>Scheduled jobs</h2>
+              <p className="muted">Recurring close and monitoring tasks.</p>
+              {schedules.length === 0 ? (
+                <p className="empty-line">No schedules configured yet.</p>
               ) : (
-                (schedulesQuery.data?.items ?? []).map((j) => (
-                  <li key={j.id} className="flex items-center justify-between">
-                    <span>{j.job_kind.replace(/_/g, " ")}</span>
-                    <Badge tone={j.enabled ? "good" : "warning"}>
-                      {j.enabled ? "Active" : "Paused"}
-                    </Badge>
-                  </li>
-                ))
+                <ul className="item-list">
+                  {schedules.map((j) => (
+                    <li key={j.id}>
+                      <span>{humanize(j.job_kind)}</span>
+                      <Badge tone={j.enabled ? "good" : "warning"}>
+                        {j.enabled ? "Active" : "Paused"}
+                      </Badge>
+                    </li>
+                  ))}
+                </ul>
               )}
-            </ul>
-          </section>
-
-          <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-            <h2 className="text-base font-semibold">Auto-Post Safeguards</h2>
-            <p className="mb-3 text-xs text-stone-500">
-              Off by default; owner approval required
-            </p>
-            <ul className="space-y-2 text-sm">
-              {(policiesQuery.data?.items ?? []).length === 0 ? (
-                <li className="text-stone-500">
+            </section>
+            <section className="panel panel-pad">
+              <h2>Auto-post safeguards</h2>
+              <p className="muted">
+                Off by default; owner approval is required.
+              </p>
+              {policies.length === 0 ? (
+                <p className="empty-line">
                   All automated postings currently require human approval.
-                </li>
+                </p>
               ) : (
-                (policiesQuery.data?.items ?? []).map((p) => (
-                  <li
-                    key={p.job_kind}
-                    className="flex items-center justify-between"
-                  >
-                    <span>{p.job_kind.replace(/_/g, " ")}</span>
-                    <span>Cap: {p.max_amount}</span>
-                  </li>
-                ))
+                <ul className="item-list">
+                  {policies.map((p) => (
+                    <li key={p.job_kind}>
+                      <span>{humanize(p.job_kind)}</span>
+                      <span className="mono">Cap: {p.max_amount}</span>
+                    </li>
+                  ))}
+                </ul>
               )}
-            </ul>
-          </section>
-        </div>
-      ) : null}
+            </section>
+          </div>
+        ) : null}
 
-      {tab === "close" ? (
-        <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-3 text-base font-semibold">
-            Month-End Accrual Candidates
-          </h2>
-          <ul className="space-y-2 text-sm">
-            {(accrualsQuery.data?.items ?? []).length === 0 ? (
-              <li className="text-stone-500">
-                No pending month-end accruals found.
-              </li>
+        {tab === "close" ? (
+          <section className="panel panel-pad">
+            <h2>Month-end accrual candidates</h2>
+            {accruals.length === 0 ? (
+              <p className="empty-line">No pending month-end accruals found.</p>
             ) : (
-              (accrualsQuery.data?.items ?? []).map((a) => (
-                <li
-                  key={a.id}
-                  className="flex items-center justify-between border-b pb-2"
-                >
-                  <span>{a.description}</span>
-                  <span className="font-medium">{a.amount}</span>
-                </li>
-              ))
+              <ul className="item-list">
+                {accruals.map((a) => (
+                  <li key={a.id}>
+                    <span>{a.description}</span>
+                    <strong className="mono">{a.amount}</strong>
+                  </li>
+                ))}
+              </ul>
             )}
-          </ul>
-        </section>
-      ) : null}
+          </section>
+        ) : null}
 
-      {tab === "chasing" ? (
-        <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-3 text-base font-semibold">
-            Email Receipt Chasing
-          </h2>
-          <div className="space-y-3">
-            <p className="text-sm text-stone-600">
+        {tab === "chasing" ? (
+          <section className="panel panel-pad narrow-panel">
+            <h2>Email receipt chasing</h2>
+            <p className="muted">
               Send an email reminder asking your teammate to reply with the
               missing receipt attached.
             </p>
-            <select
-              aria-label="Bank transaction to chase"
-              value={
-                chaseEntityId ||
-                reviewQueueQuery.data?.items?.[0]?.bank_row_id ||
-                ""
-              }
-              onChange={(e) => setChaseEntityId(e.target.value)}
-              className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
-            >
-              {(reviewQueueQuery.data?.items ?? []).length === 0 ? (
-                <option value="">
-                  No unmatched bank transactions available
-                </option>
-              ) : (
-                (reviewQueueQuery.data?.items ?? []).map((row) => (
-                  <option key={row.bank_row_id} value={row.bank_row_id}>
-                    {row.posted_date} — {row.merchant_name} ({row.amount})
+            <Field label="Bank transaction to chase">
+              <select
+                value={chaseTarget}
+                onChange={(e) => setChaseEntityId(e.target.value)}
+              >
+                {chaseTargets.length === 0 ? (
+                  <option value="">
+                    No unmatched bank transactions available
                   </option>
-                ))
-              )}
-            </select>
-            <input
-              type="email"
-              value={chaseEmail}
-              onChange={(e) => setChaseEmail(e.target.value)}
-              placeholder="teammate@company.com"
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
-            <input
-              type="text"
-              value={chaseSummary}
-              onChange={(e) => setChaseSummary(e.target.value)}
-              placeholder="Transaction summary"
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
-            {sendChaseMut.error ? (
-              <ErrorNotice error={sendChaseMut.error} />
-            ) : null}
+                ) : (
+                  chaseTargets.map((row) => (
+                    <option key={row.bank_row_id} value={row.bank_row_id}>
+                      {row.posted_date} — {row.merchant_name} ({row.amount})
+                    </option>
+                  ))
+                )}
+              </select>
+            </Field>
+            <div className="form-grid">
+              <Field label="Teammate’s email">
+                <input
+                  type="email"
+                  value={chaseEmail}
+                  onChange={(e) => setChaseEmail(e.target.value)}
+                  placeholder="teammate@company.com"
+                />
+              </Field>
+              <Field label="What the charge was">
+                <input
+                  type="text"
+                  value={chaseSummary}
+                  onChange={(e) => setChaseSummary(e.target.value)}
+                  placeholder="Transaction summary"
+                />
+              </Field>
+            </div>
+            <ErrorNotice error={sendChaseMut.error} />
             {chaseOutput ? (
-              <p className="text-sm text-emerald-700">{chaseOutput}</p>
+              <p className="success-text" role="status">
+                {chaseOutput}
+              </p>
             ) : null}
-            <Button
-              type="button"
-              disabled={
-                sendChaseMut.isPending ||
-                !chaseEmail.includes("@") ||
-                !(
-                  chaseEntityId ||
-                  reviewQueueQuery.data?.items?.[0]?.bank_row_id
-                )
-              }
-              onClick={() => sendChaseMut.mutate()}
-            >
-              Send Email Reminder
-            </Button>
-          </div>
-        </section>
-      ) : null}
+            <div className="actions">
+              <Button
+                type="button"
+                busy={sendChaseMut.isPending}
+                disabled={!chaseEmail.includes("@") || !chaseTarget}
+                onClick={() => sendChaseMut.mutate()}
+              >
+                <Mail size={16} />
+                Send email reminder
+              </Button>
+            </div>
+          </section>
+        ) : null}
 
-      {tab === "connectors" ? (
-        <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-3 text-base font-semibold">
-            Merchant Name & Category Cleanup
-          </h2>
-          <div className="space-y-3">
-            <input
-              type="text"
-              value={merchantInput}
-              onChange={(e) => setMerchantInput(e.target.value)}
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
-            {normalizeMerchantMut.error ? (
-              <ErrorNotice error={normalizeMerchantMut.error} />
-            ) : null}
+        {tab === "connectors" ? (
+          <section className="panel panel-pad narrow-panel">
+            <h2>Merchant name & category cleanup</h2>
+            <p className="muted">
+              Turn a raw bank descriptor into a clean merchant name and a
+              suggested category.
+            </p>
+            <Field label="Bank descriptor">
+              <input
+                type="text"
+                className="mono"
+                value={merchantInput}
+                onChange={(e) => setMerchantInput(e.target.value)}
+              />
+            </Field>
+            <ErrorNotice error={normalizeMerchantMut.error} />
             {merchantOutput ? (
-              <p className="text-sm font-medium text-emerald-800">
+              <p className="success-text" role="status">
                 {merchantOutput}
               </p>
             ) : null}
-            <Button
-              type="button"
-              disabled={normalizeMerchantMut.isPending}
-              onClick={() => normalizeMerchantMut.mutate()}
-            >
-              Normalize Merchant
-            </Button>
-          </div>
-        </section>
-      ) : null}
+            <div className="actions">
+              <Button
+                type="button"
+                busy={normalizeMerchantMut.isPending}
+                onClick={() => normalizeMerchantMut.mutate()}
+              >
+                <Wand2 size={16} />
+                Clean up merchant
+              </Button>
+            </div>
+          </section>
+        ) : null}
 
-      {tab === "controls" ? (
-        <div className="grid gap-4 md:grid-cols-2">
-          <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-            <h2 className="mb-3 text-base font-semibold">Owner Phone Alerts</h2>
-            <div className="space-y-3">
-              <p className="text-sm text-stone-600">
-                Generate local browser push keys for instant high-risk vendor
-                payment alerts.
+        {tab === "controls" ? (
+          <div className="card-grid">
+            <section className="panel panel-pad">
+              <h2>Owner phone alerts</h2>
+              <p className="muted">
+                Generate browser push keys for instant alerts about high-risk
+                supplier payments.
               </p>
-              {generateAlertKeysMut.error ? (
-                <ErrorNotice error={generateAlertKeysMut.error} />
-              ) : null}
+              <ErrorNotice error={generateAlertKeysMut.error} />
               {vapidPublicKey ? (
-                <p className="break-all rounded bg-stone-100 p-2 font-mono text-xs">
-                  Push public key ready: {vapidPublicKey.slice(0, 32)}...
+                <p className="code-block">
+                  Push public key ready: {vapidPublicKey.slice(0, 32)}…
                 </p>
               ) : null}
-              <Button
-                type="button"
-                disabled={generateAlertKeysMut.isPending}
-                onClick={() => generateAlertKeysMut.mutate()}
-              >
-                Generate Local Alert Keys
-              </Button>
-            </div>
-          </section>
-
-          <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-            <h2 className="mb-3 text-base font-semibold">
-              Vendor Tax ID Check
-            </h2>
-            <div className="space-y-3">
-              <input
-                type="text"
-                value={taxIdInput}
-                onChange={(e) => setTaxIdInput(e.target.value)}
-                placeholder="12-3456789"
-                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              />
-              {validateTaxMut.error ? (
-                <ErrorNotice error={validateTaxMut.error} />
-              ) : null}
-              {taxIdOutput ? (
-                <p className="text-sm text-stone-800">{taxIdOutput}</p>
-              ) : null}
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={validateTaxMut.isPending}
-                onClick={() => validateTaxMut.mutate()}
-              >
-                Verify Tax ID
-              </Button>
-            </div>
-          </section>
-        </div>
-      ) : null}
-    </div>
+              <div className="actions">
+                <Button
+                  type="button"
+                  busy={generateAlertKeysMut.isPending}
+                  onClick={() => generateAlertKeysMut.mutate()}
+                >
+                  <BellRing size={16} />
+                  Generate alert keys
+                </Button>
+              </div>
+            </section>
+            <section className="panel panel-pad">
+              <h2>Supplier tax ID check</h2>
+              <p className="muted">
+                Check a supplier’s tax ID format before you pay them.
+              </p>
+              <Field label="Tax ID">
+                <input
+                  type="text"
+                  value={taxIdInput}
+                  onChange={(e) => setTaxIdInput(e.target.value)}
+                  placeholder="12-3456789"
+                />
+              </Field>
+              <ErrorNotice error={validateTaxMut.error} />
+              {taxIdOutput ? <p role="status">{taxIdOutput}</p> : null}
+              <div className="actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  busy={validateTaxMut.isPending}
+                  onClick={() => validateTaxMut.mutate()}
+                >
+                  <ShieldCheck size={16} />
+                  Verify tax ID
+                </Button>
+              </div>
+            </section>
+          </div>
+        ) : null}
+      </div>
+    </>
   );
 }
