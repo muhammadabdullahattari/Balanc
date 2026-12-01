@@ -1,4 +1,11 @@
-import { Component, type ReactNode, useState } from "react";
+import {
+  Component,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Badge, Button, Field, money } from "./ui";
 
 export class ChartErrorBoundary extends Component<
@@ -60,12 +67,13 @@ export interface GrafanaStatusInfo {
   embed_urls?: Record<string, string>;
 }
 
+// One palette for every chart, readable on light and dark surfaces.
 const CHART_COLORS = {
-  navy: "#274b7a",
-  emerald: "#1f7a5c",
-  copper: "#b86b2b",
-  slate: "#4c638a",
-  crimson: "#b3353e",
+  navy: "#2f5fa7",
+  emerald: "#11896f",
+  copper: "#c7772f",
+  slate: "#6a7fa3",
+  crimson: "#c23a45",
 };
 
 function num(v: string | number | undefined): number {
@@ -178,6 +186,255 @@ export function GrafanaIframePanel({
   );
 }
 
+type Line = {
+  name: string;
+  color: string;
+  values: number[];
+  raw: string[];
+  dashed?: boolean;
+  area?: boolean;
+};
+
+const compact = new Intl.NumberFormat("en", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+/** Round tick spacing to 1, 2, 2.5 or 5 times a power of ten. */
+function niceTicks(min: number, max: number, count = 4): number[] {
+  const span = Math.max(1, max - min);
+  const raw = span / count;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step =
+    [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= raw) ||
+    10 * power;
+  const start = Math.floor(min / step) * step;
+  const ticks: number[] = [];
+  for (let v = start; v <= max + step * 0.001; v += step) ticks.push(v);
+  if (ticks[ticks.length - 1] < max) ticks.push(ticks[ticks.length - 1] + step);
+  return ticks;
+}
+
+/** Width of the element in CSS pixels, so chart text keeps its real size. */
+function useWidth(fallback: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(fallback);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = Math.round(entry.contentRect.width);
+      if (next > 0) setWidth(next);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+function TimeSeriesChart({
+  title,
+  labels,
+  lines,
+  currency,
+  height = 240,
+}: {
+  title: string;
+  labels: string[];
+  lines: Line[];
+  currency: string;
+  height?: number;
+}) {
+  const [frame, width] = useWidth(540);
+  const [active, setActive] = useState<number | null>(null);
+  const gradientId = useId().replace(/:/g, "");
+  const all = lines.flatMap((l) => l.values);
+  const ticks = niceTicks(Math.min(0, ...all), Math.max(1, ...all));
+  const minVal = ticks[0];
+  const maxVal = ticks[ticks.length - 1];
+  const span = Math.max(1, maxVal - minVal);
+  const padL = 48;
+  const padR = 16;
+  const padT = 14;
+  const padB = 30;
+  const plotW = Math.max(40, width - padL - padR);
+  const plotH = height - padT - padB;
+  const count = labels.length;
+  const xAt = (i: number) =>
+    count === 1 ? padL + plotW / 2 : padL + (i / (count - 1)) * plotW;
+  const yAt = (v: number) => padT + ((maxVal - v) / span) * plotH;
+  const zeroY = yAt(0);
+  const path = (values: number[]) =>
+    values
+      .map(
+        (v, i) =>
+          `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`,
+      )
+      .join(" ");
+  const every = Math.max(1, Math.ceil(count / Math.max(2, plotW / 90)));
+  const pick = (clientX: number, box: DOMRect) => {
+    const x = clientX - box.left;
+    const index =
+      count === 1 ? 0 : Math.round(((x - padL) / plotW) * (count - 1));
+    setActive(Math.min(count - 1, Math.max(0, index)));
+  };
+  const tipLeft =
+    active === null ? 0 : Math.min(Math.max(xAt(active), 90), width - 90);
+  return (
+    <div className="ts-chart" ref={frame}>
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        className="visual-svg"
+        role="img"
+        tabIndex={0}
+        aria-label={`${title} in ${currency}. Use the left and right arrow keys to read each period.`}
+        onPointerMove={(e) =>
+          pick(e.clientX, e.currentTarget.getBoundingClientRect())
+        }
+        onPointerLeave={() => setActive(null)}
+        onBlur={() => setActive(null)}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          e.preventDefault();
+          const step = e.key === "ArrowLeft" ? -1 : 1;
+          setActive((i) =>
+            Math.min(
+              count - 1,
+              Math.max(0, (i ?? (step > 0 ? -1 : count)) + step),
+            ),
+          );
+        }}
+      >
+        <defs>
+          {lines.map((l, i) => (
+            <linearGradient
+              key={l.name}
+              id={`${gradientId}-${i}`}
+              x1="0"
+              x2="0"
+              y1="0"
+              y2="1"
+            >
+              <stop offset="0%" stopColor={l.color} stopOpacity="0.24" />
+              <stop offset="100%" stopColor={l.color} stopOpacity="0" />
+            </linearGradient>
+          ))}
+        </defs>
+        {ticks.map((t) => (
+          <g key={t}>
+            <line
+              x1={padL}
+              x2={width - padR}
+              y1={yAt(t)}
+              y2={yAt(t)}
+              className="visual-grid-line"
+            />
+            <text
+              x={padL - 8}
+              y={yAt(t) + 4}
+              textAnchor="end"
+              className="visual-axis-text"
+            >
+              {compact.format(t)}
+            </text>
+          </g>
+        ))}
+        {minVal < 0 && (
+          <line
+            x1={padL}
+            x2={width - padR}
+            y1={zeroY}
+            y2={zeroY}
+            className="visual-zero-line"
+          />
+        )}
+        {count > 1 &&
+          lines.map((l, i) => (
+            <g key={l.name}>
+              {l.area && (
+                <path
+                  d={`${path(l.values)} L${xAt(count - 1).toFixed(1)},${zeroY.toFixed(1)} L${xAt(0).toFixed(1)},${zeroY.toFixed(1)} Z`}
+                  fill={`url(#${gradientId}-${i})`}
+                />
+              )}
+              <path
+                d={path(l.values)}
+                fill="none"
+                stroke={l.color}
+                strokeWidth={l.dashed ? 2 : 2.5}
+                strokeDasharray={l.dashed ? "5 4" : undefined}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                className="ts-line"
+              />
+            </g>
+          ))}
+        {active !== null && (
+          <line
+            x1={xAt(active)}
+            x2={xAt(active)}
+            y1={padT}
+            y2={padT + plotH}
+            className="ts-guide"
+          />
+        )}
+        {lines.map((l) =>
+          l.values.map((v, i) =>
+            count <= 24 || i === active ? (
+              <circle
+                key={`${l.name}-${i}`}
+                cx={xAt(i)}
+                cy={yAt(v)}
+                r={i === active ? 5 : 3.2}
+                fill={i === active ? "var(--surface)" : l.color}
+                stroke={l.color}
+                strokeWidth={i === active ? 2.5 : 0}
+              />
+            ) : null,
+          ),
+        )}
+        {labels.map((label, i) =>
+          i % every === 0 || i === count - 1 ? (
+            <text
+              key={`${label}-${i}`}
+              x={xAt(i)}
+              y={height - 8}
+              textAnchor={
+                count > 1 && i === 0
+                  ? "start"
+                  : count > 1 && i === count - 1
+                    ? "end"
+                    : "middle"
+              }
+              className="visual-axis-text"
+            >
+              {label}
+            </text>
+          ) : null,
+        )}
+      </svg>
+      {active !== null && (
+        <div
+          className="ts-tooltip"
+          role="status"
+          style={{ left: tipLeft, top: padT }}
+        >
+          <strong>{labels[active]}</strong>
+          {lines.map((l) => (
+            <span key={l.name}>
+              <i style={{ background: l.color }} />
+              {l.name}
+              <b>{money(l.raw[active], currency)}</b>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function IncomeExpenseLineChart({
   title = "Income vs. expenses over time",
   series,
@@ -195,173 +452,46 @@ export function IncomeExpenseLineChart({
       </div>
     );
   }
-
-  const allVals = series.flatMap((s) => [
-    num(s.income),
-    num(s.expense),
-    num(s.net_profit),
-    0,
-  ]);
-  const minVal = Math.min(0, ...allVals);
-  const maxVal = Math.max(1, ...allVals);
-  const span = Math.max(1, maxVal - minVal);
-
-  const width = 540;
-  const height = 210;
-  const padL = 52;
-  const padR = 18;
-  const padT = 16;
-  const padB = 34;
-  const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
-
-  const xAt = (idx: number) =>
-    series.length === 1
-      ? padL + plotW / 2
-      : padL + (idx / (series.length - 1)) * plotW;
-  const yAt = (val: number) => padT + ((maxVal - val) / span) * plotH;
-  const zeroY = yAt(0);
-
-  const buildPath = (getter: (pt: SeriesPoint) => number) =>
-    series
-      .map(
-        (pt, idx) =>
-          `${idx === 0 ? "M" : "L"}${xAt(idx).toFixed(1)},${yAt(getter(pt)).toFixed(1)}`,
-      )
-      .join(" ");
-
-  const incPath = buildPath((p) => num(p.income));
-  const expPath = buildPath((p) => num(p.expense));
-  const netPath = buildPath((p) => num(p.net_profit));
-
+  const lines: Line[] = [
+    {
+      name: "Income",
+      color: CHART_COLORS.emerald,
+      values: series.map((s) => num(s.income)),
+      raw: series.map((s) => String(s.income)),
+      area: true,
+    },
+    {
+      name: "Expenses",
+      color: CHART_COLORS.copper,
+      values: series.map((s) => num(s.expense)),
+      raw: series.map((s) => String(s.expense)),
+    },
+    {
+      name: "Net balance",
+      color: CHART_COLORS.navy,
+      values: series.map((s) => num(s.net_profit)),
+      raw: series.map((s) => String(s.net_profit)),
+      dashed: true,
+    },
+  ];
   return (
-    <div className="visual-card">
+    <div className="visual-card wide">
       <div className="visual-card-head">
         <h3>{title}</h3>
         <span className="muted">{currency}</span>
       </div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="visual-svg"
-        role="img"
-        aria-label={`${title} in ${currency}`}
-      >
-        {[0, 0.5, 1].map((t) => {
-          const v = minVal + (1 - t) * span;
-          const y = padT + t * plotH;
-          return (
-            <g key={t}>
-              <line
-                x1={padL}
-                x2={width - padR}
-                y1={y}
-                y2={y}
-                className="visual-grid-line"
-              />
-              <text
-                x={padL - 6}
-                y={y + 4}
-                textAnchor="end"
-                className="visual-axis-text"
-              >
-                {Math.round(v).toLocaleString()}
-              </text>
-            </g>
-          );
-        })}
-        <line
-          x1={padL}
-          x2={width - padR}
-          y1={zeroY}
-          y2={zeroY}
-          stroke={CHART_COLORS.crimson}
-          strokeDasharray="3 3"
-          strokeWidth="0.9"
-        />
-        {series.length > 1 && (
-          <>
-            <path
-              d={incPath}
-              fill="none"
-              stroke={CHART_COLORS.emerald}
-              strokeWidth="2.4"
-            />
-            <path
-              d={expPath}
-              fill="none"
-              stroke={CHART_COLORS.copper}
-              strokeWidth="2.4"
-            />
-            <path
-              d={netPath}
-              fill="none"
-              stroke={CHART_COLORS.navy}
-              strokeWidth="2"
-              strokeDasharray="4 3"
-            />
-          </>
-        )}
-        {series.map((pt, idx) => {
-          const cx = xAt(idx);
-          const showLabel =
-            series.length <= 6 ||
-            idx === 0 ||
-            idx === series.length - 1 ||
-            idx % Math.ceil(series.length / 5) === 0;
-          return (
-            <g key={pt.period_label}>
-              <circle
-                cx={cx}
-                cy={yAt(num(pt.income))}
-                r="3.8"
-                fill={CHART_COLORS.emerald}
-              >
-                <title>{`${pt.period_label} Income: ${money(pt.income, currency)}`}</title>
-              </circle>
-              <circle
-                cx={cx}
-                cy={yAt(num(pt.expense))}
-                r="3.8"
-                fill={CHART_COLORS.copper}
-              >
-                <title>{`${pt.period_label} Expenses: ${money(pt.expense, currency)}`}</title>
-              </circle>
-              <circle
-                cx={cx}
-                cy={yAt(num(pt.net_profit))}
-                r="3.2"
-                fill={
-                  num(pt.net_profit) < 0
-                    ? CHART_COLORS.crimson
-                    : CHART_COLORS.navy
-                }
-              >
-                <title>{`${pt.period_label} Net: ${money(pt.net_profit, currency)}`}</title>
-              </circle>
-              {showLabel && (
-                <text
-                  x={cx}
-                  y={height - 8}
-                  textAnchor="middle"
-                  className="visual-axis-text"
-                >
-                  {pt.period_label}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
+      <TimeSeriesChart
+        title={title}
+        labels={series.map((s) => s.period_label)}
+        lines={lines}
+        currency={currency}
+      />
       <div className="visual-legend">
-        <span>
-          <i style={{ background: CHART_COLORS.emerald }} /> Income
-        </span>
-        <span>
-          <i style={{ background: CHART_COLORS.copper }} /> Expenses
-        </span>
-        <span>
-          <i style={{ background: CHART_COLORS.navy }} /> Net balance
-        </span>
+        {lines.map((l) => (
+          <span key={l.name}>
+            <i style={{ background: l.color }} /> {l.name}
+          </span>
+        ))}
       </div>
     </div>
   );
@@ -532,103 +662,31 @@ export function CashBalanceTrendChart({
       </div>
     );
   }
-  const vals = points.map((p) => num(p.balance));
-  const minVal = Math.min(0, ...vals);
-  const maxVal = Math.max(1, ...vals);
-  const span = Math.max(1, maxVal - minVal);
-  const hasDeficit = vals.some((v) => v < 0);
-  const strokeColor = hasDeficit ? CHART_COLORS.crimson : CHART_COLORS.navy;
-
-  const width = 540;
-  const height = 200;
-  const padL = 54;
-  const padR = 18;
-  const padT = 16;
-  const padB = 32;
-  const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
-
-  const xAt = (idx: number) =>
-    points.length === 1
-      ? padL + plotW / 2
-      : padL + (idx / (points.length - 1)) * plotW;
-  const yAt = (v: number) => padT + ((maxVal - v) / span) * plotH;
-  const zeroY = yAt(0);
-
-  const linePath = points
-    .map(
-      (p, i) =>
-        `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(num(p.balance)).toFixed(1)}`,
-    )
-    .join(" ");
-  const areaPath =
-    points.length > 1
-      ? `${linePath} L${xAt(points.length - 1).toFixed(1)},${zeroY.toFixed(1)} L${xAt(0).toFixed(1)},${zeroY.toFixed(1)} Z`
-      : "";
-
+  const values = points.map((p) => num(p.balance));
+  const hasDeficit = values.some((v) => v < 0);
   return (
-    <div className="visual-card">
+    <div className="visual-card wide">
       <div className="visual-card-head">
         <h3>{title}</h3>
         <Badge tone={hasDeficit ? "warning" : "good"}>
           {hasDeficit ? "Deficit detected" : "Positive trajectory"}
         </Badge>
       </div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="visual-svg"
-        role="img"
-        aria-label={title}
-      >
-        <line
-          x1={padL}
-          x2={width - padR}
-          y1={zeroY}
-          y2={zeroY}
-          stroke={CHART_COLORS.crimson}
-          strokeDasharray="3 3"
-          strokeWidth="1"
-        />
-        {areaPath && <path d={areaPath} fill={strokeColor} opacity="0.14" />}
-        {points.length > 1 && (
-          <path
-            d={linePath}
-            fill="none"
-            stroke={strokeColor}
-            strokeWidth="2.4"
-          />
-        )}
-        {points.map((pt, idx) => {
-          const v = num(pt.balance);
-          const showLbl =
-            points.length <= 6 ||
-            idx === 0 ||
-            idx === points.length - 1 ||
-            idx % Math.ceil(points.length / 5) === 0;
-          return (
-            <g key={`${pt.label}-${idx}`}>
-              <circle
-                cx={xAt(idx)}
-                cy={yAt(v)}
-                r="3.8"
-                fill={v < 0 ? CHART_COLORS.crimson : CHART_COLORS.navy}
-              >
-                <title>{`${pt.label}: ${money(pt.balance, currency)}`}</title>
-              </circle>
-              {showLbl && (
-                <text
-                  x={xAt(idx)}
-                  y={height - 8}
-                  textAnchor="middle"
-                  className="visual-axis-text"
-                >
-                  {pt.label}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
+      <TimeSeriesChart
+        title={title}
+        labels={points.map((p) => p.label)}
+        currency={currency}
+        height={220}
+        lines={[
+          {
+            name: "Balance",
+            color: hasDeficit ? CHART_COLORS.crimson : CHART_COLORS.navy,
+            values,
+            raw: points.map((p) => p.balance),
+            area: true,
+          },
+        ]}
+      />
     </div>
   );
 }

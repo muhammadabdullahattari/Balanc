@@ -2,7 +2,17 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, result } from "../api/runtime";
-import { Badge, Button, ErrorNotice, Loading } from "../components/ui";
+import { Camera, CheckCircle2, Upload } from "lucide-react";
+import {
+  Badge,
+  Button,
+  Empty,
+  ErrorNotice,
+  Field,
+  Loading,
+  PageHeading,
+  money,
+} from "../components/ui";
 import { useBusiness } from "./context";
 
 const QUICK_CATEGORIES = [
@@ -109,7 +119,8 @@ export function SwipeReview() {
       )) as { imported_count: number },
     onSuccess: (data) => {
       setOfxResult(
-        `Imported ${data.imported_count} bank transactions with clean merchant names.`,
+        `Read ${data.imported_count} transactions and cleaned their merchant names. ` +
+          "To add them to your books, import the statement from Banking.",
       );
       setOfxText("");
       void queueQuery.refetch();
@@ -123,183 +134,180 @@ export function SwipeReview() {
   const items = queueQuery.data?.items ?? [];
   const current = items[cursor] ?? null;
 
+  const remaining = Math.max(0, items.length - cursor);
+  const confidence = current ? Math.round(Number(current.confidence) * 100) : 0;
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Quick Transaction Review</h1>
-          <p className="text-sm text-stone-600">
-            Approve clean merchant categories and double-entry previews in one
-            tap.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Badge tone="good">
-            {Math.max(0, items.length - cursor)} remaining
-          </Badge>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => navigate("/capture")}
-          >
-            Snap receipt
-          </Button>
-        </div>
-      </div>
+    <>
+      <PageHeading
+        eyebrow="BANKING & REVIEW"
+        title="Quick transaction review"
+        description="Approve suggested categories one transaction at a time, with the double-entry preview beside each one."
+        actions={
+          <>
+            <Badge tone={remaining ? "warning" : "good"}>
+              {remaining} remaining
+            </Badge>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => navigate("/capture")}
+            >
+              <Camera size={16} />
+              Snap receipt
+            </Button>
+          </>
+        }
+      />
 
-      {queueQuery.error ? <ErrorNotice error={queueQuery.error} /> : null}
-      {decide.error ? <ErrorNotice error={decide.error} /> : null}
+      <ErrorNotice error={queueQuery.error || decide.error} />
       {statusMessage ? (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+        <p className="notice success" role="status">
+          <CheckCircle2 size={16} aria-hidden="true" />
           {statusMessage}
-        </div>
+        </p>
       ) : null}
 
       {current ? (
-        <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-          <h2 className="text-lg font-semibold">{current.merchant_name}</h2>
-          <p className="mb-3 text-xs text-stone-500">
-            Posted {current.posted_date}
-          </p>
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="text-2xl font-bold">
-                {current.currency} {current.amount}
-              </span>
-              <Badge tone="good">
-                Suggested: {current.suggested_category} (
-                {Math.round(Number(current.confidence) * 100)}%)
+        <section
+          className="panel review-card"
+          aria-labelledby="review-card-title"
+          key={current.bank_row_id}
+        >
+          <header className="review-card-head">
+            <div>
+              <h2 id="review-card-title">{current.merchant_name}</h2>
+              <p className="muted">
+                Posted {current.posted_date} · {current.raw_description}
+              </p>
+            </div>
+            <div className="review-card-amount">
+              <strong className="mono">
+                {money(current.amount, current.currency)}
+              </strong>
+              <Badge tone={confidence >= 80 ? "good" : "warning"}>
+                Suggested: {current.suggested_category} ({confidence}%)
               </Badge>
             </div>
-            <p className="text-xs text-stone-500">
-              Statement line: {current.raw_description}
-            </p>
+          </header>
 
-            {current.journal_preview ? (
-              <div className="rounded-lg border border-stone-200 bg-stone-50 p-3 text-sm">
-                <p className="mb-2 font-medium">
-                  Balanced Double-Entry Preview
-                </p>
-                <div className="space-y-1">
-                  {current.journal_preview.lines.map((ln, idx) => (
-                    <div key={idx} className="flex justify-between gap-2">
-                      <span>{ln.account_name}</span>
-                      <span className="font-mono text-xs">
-                        Dr {ln.debit} / Cr {ln.credit}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <div>
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-stone-500">
-                Or pick another category
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {QUICK_CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`rounded-full border px-3 py-1 text-xs font-medium ${
-                      selectedCategory === cat
-                        ? "border-stone-900 bg-stone-900 text-white"
-                        : "border-stone-300 bg-white text-stone-800 hover:bg-stone-100"
-                    }`}
-                  >
-                    {cat}
-                  </button>
+          {current.journal_preview ? (
+            <div className="review-entry">
+              <p className="eyebrow">DOUBLE-ENTRY PREVIEW</p>
+              <dl>
+                {current.journal_preview.lines.map((ln, idx) => (
+                  <div key={idx}>
+                    <dt>{ln.account_name}</dt>
+                    <dd className="mono">
+                      {Number(ln.debit) ? `Dr ${ln.debit}` : `Cr ${ln.credit}`}
+                    </dd>
+                  </div>
                 ))}
-              </div>
+              </dl>
             </div>
+          ) : null}
 
-            <label className="block text-sm">
-              <span className="mb-1 block text-xs font-medium text-stone-600">
-                Optional note for your accountant
-              </span>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="e.g. Client lunch in Austin"
-                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              />
-            </label>
-
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                onClick={() =>
-                  decide.mutate({
-                    bankRowId: current.bank_row_id,
-                    action: selectedCategory ? "reclassify" : "approve",
-                    category: selectedCategory || current.suggested_category,
-                  })
-                }
-                disabled={decide.isPending}
-              >
-                {selectedCategory
-                  ? `Save as ${selectedCategory}`
-                  : "Approve & Categorize"}
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() =>
-                  decide.mutate({
-                    bankRowId: current.bank_row_id,
-                    action: "skip",
-                  })
-                }
-                disabled={decide.isPending}
-              >
-                Skip for later
-              </Button>
+          <fieldset className="review-categories">
+            <legend>Or pick another category</legend>
+            <div className="choice-chips">
+              {QUICK_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  aria-pressed={selectedCategory === cat}
+                  className="choice-chip"
+                  onClick={() =>
+                    setSelectedCategory(selectedCategory === cat ? "" : cat)
+                  }
+                >
+                  {cat}
+                </button>
+              ))}
             </div>
+          </fieldset>
+
+          <Field label="Optional note for your accountant">
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="e.g. Client lunch in Lahore"
+            />
+          </Field>
+
+          <div className="actions">
+            <Button
+              type="button"
+              busy={decide.isPending}
+              onClick={() =>
+                decide.mutate({
+                  bankRowId: current.bank_row_id,
+                  action: selectedCategory ? "reclassify" : "approve",
+                  category: selectedCategory || current.suggested_category,
+                })
+              }
+            >
+              {selectedCategory
+                ? `Save as ${selectedCategory}`
+                : "Approve & categorize"}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() =>
+                decide.mutate({
+                  bankRowId: current.bank_row_id,
+                  action: "skip",
+                })
+              }
+              disabled={decide.isPending}
+            >
+              Skip for later
+            </Button>
           </div>
         </section>
       ) : (
-        <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-1 text-base font-semibold">All caught up</h2>
-          <p className="text-sm text-stone-600">
+        <section className="panel">
+          <Empty title="All caught up">
             There are no uncategorized bank transactions waiting for your
             review.
-          </p>
+          </Empty>
         </section>
       )}
 
-      <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-        <h2 className="mb-2 text-base font-semibold">
-          Import Bank Statement (OFX / QFX)
-        </h2>
-        <div className="space-y-3">
-          <p className="text-sm text-stone-600">
-            Paste or drop bank statement content in OFX or QFX format to parse
-            transactions and clean merchant names automatically.
-          </p>
+      <section className="panel panel-pad" aria-labelledby="ofx-title">
+        <h2 id="ofx-title">Import bank statement (OFX / QFX)</h2>
+        <p className="muted">
+          Paste OFX or QFX statement content to read its transactions and clean
+          up merchant names.
+        </p>
+        <Field label="Statement content">
           <textarea
-            rows={4}
+            className="mono"
+            rows={5}
             value={ofxText}
             onChange={(e) => setOfxText(e.target.value)}
-            placeholder="Paste OFX or QFX statement content..."
-            className="w-full rounded-lg border border-stone-300 p-2 font-mono text-xs"
+            placeholder="Paste OFX or QFX statement content…"
           />
-          {importOfx.error ? <ErrorNotice error={importOfx.error} /> : null}
-          {ofxResult ? (
-            <p className="text-sm text-emerald-700">{ofxResult}</p>
-          ) : null}
+        </Field>
+        <ErrorNotice error={importOfx.error} />
+        {ofxResult ? (
+          <p className="success-text" role="status">
+            {ofxResult}
+          </p>
+        ) : null}
+        <div className="actions">
           <Button
             type="button"
             variant="secondary"
-            disabled={importOfx.isPending || ofxText.trim().length < 10}
+            busy={importOfx.isPending}
+            disabled={ofxText.trim().length < 10}
             onClick={() => importOfx.mutate()}
           >
-            Import OFX Statement
+            <Upload size={16} />
+            Read statement
           </Button>
         </div>
       </section>
-    </div>
+    </>
   );
 }

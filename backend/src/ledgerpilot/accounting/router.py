@@ -6,11 +6,13 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query
-from sqlalchemy import select, text, tuple_
+from pydantic import ValidationError
+from sqlalchemy import func, select, text, tuple_
 
-from ledgerpilot.accounting import drafts, repository, service, tax
+from ledgerpilot.accounting import drafts, repository, service, tax, usage
 from ledgerpilot.accounting.models import Account, Journal, JournalLine, Period
 from ledgerpilot.accounting.schemas import (
+    AccountBatchCreate,
     AccountCreate,
     AccountUpdate,
     DraftCreate,
@@ -91,11 +93,60 @@ def create_account(
 ) -> dict[str, str]:
     authorize(db, identity, business_id, {"owner", "accountant"})
     get_business(db, business_id, lock=True)
+    _require_free_codes(db, business_id, [data.code])
     account = Account(business_id=business_id, **data.model_dump())
     db.add(account)
     db.flush()
     record(db, identity.user.id, "account.created", business_id, account.id)
     return {"id": str(account.id)}
+
+
+def _require_free_codes(
+    db: DB, business_id: UUID, codes: list[str], keep: UUID | None = None
+) -> None:
+    """Account codes are unique per business, compared without regard to case."""
+    wanted = [c.lower() for c in codes]
+    repeated = sorted({c for c in wanted if wanted.count(c) > 1})
+    if repeated:
+        raise DomainError(
+            "ERR_ACCOUNT_CODE_TAKEN",
+            "Each account needs its own code. Repeated: " + ", ".join(repeated) + ".",
+            409,
+        )
+    query = select(Account.code).where(
+        Account.business_id == business_id, func.lower(Account.code).in_(wanted)
+    )
+    if keep:
+        query = query.where(Account.id != keep)
+    taken = sorted(db.scalars(query))
+    if taken:
+        raise DomainError(
+            "ERR_ACCOUNT_CODE_TAKEN",
+            "These codes are already used by other accounts: " + ", ".join(taken) + ".",
+            409,
+        )
+
+
+@router.post(
+    "/accounts/batch",
+    status_code=201,
+    response_model=contracts.responses["accounting.create_accounts"],
+)
+def create_accounts(
+    business_id: UUID, data: AccountBatchCreate, identity: Identity, db: DB
+) -> dict[str, object]:
+    """Create several reviewed accounts at once; either all are created or none."""
+    authorize(db, identity, business_id, {"owner", "accountant"})
+    get_business(db, business_id, lock=True)
+    _require_free_codes(db, business_id, [a.code for a in data.accounts])
+    created = []
+    for item in data.accounts:
+        account = Account(business_id=business_id, **item.model_dump())
+        db.add(account)
+        db.flush()
+        record(db, identity.user.id, "account.created", business_id, account.id)
+        created.append(str(account.id))
+    return {"ids": created}
 
 
 @router.get("/accounts", response_model=Page[AccountRead])
@@ -116,6 +167,7 @@ def accounts(
     if cursor:
         query = query.where(Account.id > cursor)
     rows = list(db.scalars(query))
+    used = usage.used_accounts(db, business_id, [a.id for a in rows[:limit]])
     return {
         "items": [
             {
@@ -126,6 +178,7 @@ def accounts(
                 "control": a.control,
                 "active": a.active,
                 "version": a.version,
+                "in_use": a.id in used,
             }
             for a in rows[:limit]
         ],
@@ -148,10 +201,63 @@ def update_account(
         raise DomainError("ERR_NOT_FOUND", "Record not found.", 404)
     if account.version != data.expected_version:
         raise DomainError("ERR_VERSION", "Refresh the account before updating.", 409)
-    account.active = data.active
+    sent = data.model_fields_set - {"expected_version"}
+    definition = {
+        field: getattr(data, field)
+        for field in ("code", "name", "kind", "control")
+        if field in sent and getattr(data, field) != getattr(account, field)
+    }
+    if definition:
+        if usage.in_use(db, business_id, account.id):
+            raise DomainError(
+                "ERR_ACCOUNT_IN_USE",
+                "This account is already used in your books, so its code, name and type "
+                "can no longer change. You can still make it inactive.",
+                409,
+            )
+        merged = {
+            "code": account.code,
+            "name": account.name,
+            "kind": account.kind,
+            "control": account.control,
+        } | definition
+        if "kind" in definition and "control" not in sent and merged["control"]:
+            # A new type drops a purpose that no longer fits it.
+            fits = {
+                "ar": {"asset"},
+                "ap": {"liability"},
+                "loan_receivable": {"asset"},
+                "loan_payable": {"liability"},
+                "tax": {"asset", "liability"},
+                "clearing": {"asset"},
+            }
+            if merged["kind"] not in fits[str(merged["control"])]:
+                merged["control"] = None
+        try:
+            checked = AccountCreate.model_validate(merged)
+        except ValidationError:
+            raise DomainError(
+                "ERR_VALIDATION",
+                "Choose a control purpose that matches the classification.",
+                422,
+            ) from None
+        if "code" in definition:
+            _require_free_codes(db, business_id, [checked.code], keep=account.id)
+        for field, value in checked.model_dump().items():
+            setattr(account, field, value)
+    if data.active is not None:
+        account.active = data.active
     account.version += 1
     record(db, identity.user.id, "account.updated", business_id, account.id)
-    return {"id": str(account.id), "version": account.version, "active": account.active}
+    return {
+        "id": str(account.id),
+        "version": account.version,
+        "active": account.active,
+        "code": account.code,
+        "name": account.name,
+        "kind": account.kind,
+        "control": account.control,
+    }
 
 
 @router.post("/periods", status_code=201, response_model=Identifier)

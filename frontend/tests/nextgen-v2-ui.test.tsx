@@ -46,8 +46,8 @@ function wrap(ui: React.ReactElement) {
 describe("Next-Gen v2.0 UI (Swipe Review & Autonomous Office)", () => {
   it("renders Quick Transaction Review with OFX import panel", async () => {
     wrap(<SwipeReview />);
-    expect(await screen.findByText("Quick Transaction Review")).toBeTruthy();
-    expect(screen.getByText("Import Bank Statement (OFX / QFX)")).toBeTruthy();
+    expect(await screen.findByText("Quick transaction review")).toBeTruthy();
+    expect(screen.getByText("Import bank statement (OFX / QFX)")).toBeTruthy();
   });
 
   it("renders Autonomous Finance Office with plain-language tabs", async () => {

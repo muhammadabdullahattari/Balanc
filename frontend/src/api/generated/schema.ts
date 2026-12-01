@@ -662,6 +662,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/businesses/{business_id}/accounts/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Accounts
+         * @description Create several reviewed accounts at once; either all are created or none.
+         */
+        post: operations["create_accounts_api_v1_businesses__business_id__accounts_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/businesses/{business_id}/accounts/{account_id}": {
         parameters: {
             query?: never;
@@ -868,6 +888,26 @@ export interface paths {
          * @description W0 Item 5 & 8: Record dataset evaluation separating synthetic vs de-identified cohorts.
          */
         post: operations["evaluate_ai_dataset_registry_api_v1_businesses__business_id__ai_datasets_evaluate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/businesses/{business_id}/ai/form-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft Form
+         * @description Read a request or picture into a draft for one form. Nothing is saved.
+         */
+        post: operations["draft_form_api_v1_businesses__business_id__ai_form_drafts_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6502,6 +6542,11 @@ export interface components {
              */
             business_id: string;
         };
+        /** AccountBatchCreate */
+        AccountBatchCreate: {
+            /** Accounts */
+            accounts: components["schemas"]["AccountCreate"][];
+        };
         /** AccountCreate */
         AccountCreate: {
             /** Code */
@@ -6529,6 +6574,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * In Use
+             * @default false
+             */
+            in_use: boolean;
             /** Kind */
             kind: string;
             /** Name */
@@ -6536,12 +6586,43 @@ export interface components {
             /** Version */
             version: number;
         };
-        /** AccountUpdate */
+        /**
+         * AccountUpdate
+         * @description Any field left out stays as it is. Only ``active`` may change once an account is used.
+         */
         AccountUpdate: {
             /** Active */
-            active: boolean;
+            active?: boolean | null;
+            /** Code */
+            code?: string | null;
+            /** Control */
+            control?: ("ar" | "ap" | "loan_receivable" | "loan_payable" | "tax" | "clearing") | null;
             /** Expected Version */
             expected_version: number;
+            /** Kind */
+            kind?: ("asset" | "liability" | "equity" | "income" | "expense") | null;
+            /** Name */
+            name?: string | null;
+        };
+        /** AccountUpdated */
+        AccountUpdated: {
+            /** Active */
+            active: boolean;
+            /** Code */
+            code: string;
+            /** Control */
+            control: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string;
+            /** Version */
+            version: number;
         };
         /** AccountingExpansionExecuteInput */
         AccountingExpansionExecuteInput: {
@@ -6679,6 +6760,11 @@ export interface components {
              * @default
              */
             reason: string;
+        };
+        /** AccountsCreated */
+        AccountsCreated: {
+            /** Ids */
+            ids: string[];
         };
         /** Accrual */
         Accrual: {
@@ -9822,6 +9908,34 @@ export interface components {
             start_date: string;
             /** Week */
             week: number;
+        };
+        /** FormDraft */
+        FormDraft: {
+            /** Draft */
+            draft: {
+                [key: string]: unknown;
+            };
+            /** Form */
+            form: string;
+            /** Notes */
+            notes: string[];
+        };
+        /** FormDraftRequest */
+        FormDraftRequest: {
+            /**
+             * Form
+             * @enum {string}
+             */
+            form: "accounts" | "contact" | "invoice" | "bill";
+            /** Image Base64 */
+            image_base64?: string | null;
+            /**
+             * Instruction
+             * @default
+             */
+            instruction: string;
+            /** Media Type */
+            media_type?: ("image/png" | "image/jpeg" | "image/webp") | null;
         };
         /** FraudCheckIn */
         FraudCheckIn: {
@@ -20838,6 +20952,158 @@ export interface operations {
             };
         };
     };
+    create_accounts_api_v1_businesses__business_id__accounts_batch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                business_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountBatchCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountsCreated"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Method Not Allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     update_account_api_v1_businesses__business_id__accounts__account_id__patch: {
         parameters: {
             query?: never;
@@ -20860,7 +21126,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IdActive"];
+                    "application/json": components["schemas"]["AccountUpdated"];
                 };
             };
             /** @description Bad Request */
@@ -22547,6 +22813,158 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Method Not Allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    draft_form_api_v1_businesses__business_id__ai_form_drafts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                business_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FormDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FormDraft"];
                 };
             };
             /** @description Bad Request */

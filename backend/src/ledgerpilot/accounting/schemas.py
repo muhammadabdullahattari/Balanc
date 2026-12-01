@@ -37,8 +37,20 @@ class AccountCreate(Schema):
 
 
 class AccountUpdate(Schema):
-    active: bool
+    """Any field left out stays as it is. Only ``active`` may change once an account is used."""
+
+    active: bool | None = None
+    code: str | None = Field(
+        default=None, min_length=1, max_length=30, pattern=r"^[A-Za-z0-9_.-]+$"
+    )
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    kind: Literal["asset", "liability", "equity", "income", "expense"] | None = None
+    control: Literal["ar", "ap", "loan_receivable", "loan_payable", "tax", "clearing"] | None = None
     expected_version: int = Field(ge=0)
+
+
+class AccountBatchCreate(Schema):
+    accounts: list[AccountCreate] = Field(min_length=1, max_length=200)
 
 
 class PeriodCreate(Schema):

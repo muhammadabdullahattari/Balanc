@@ -1,5 +1,7 @@
 {
-  "annotations": { "list": [] },
+  "annotations": {
+    "list": []
+  },
   "editable": false,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -7,34 +9,61 @@
   "links": [],
   "panels": [
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
-          "color": { "fixedColor": "#1f7a5c", "mode": "fixed" },
+          "color": {
+            "fixedColor": "#11896f",
+            "mode": "fixed"
+          },
           "decimals": 2,
           "mappings": [],
           "noValue": "No data for this period",
           "thresholds": {
             "mode": "absolute",
-            "steps": [{ "color": "#1f7a5c", "value": null }]
+            "steps": [
+              {
+                "color": "#11896f",
+                "value": null
+              }
+            ]
           },
           "unit": "currencyUSD"
         },
         "overrides": []
       },
-      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
       "id": 1,
       "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
         "orientation": "auto",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "/^total_income$/", "values": false },
-        "textMode": "auto"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^total_income$/",
+          "values": false
+        },
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
@@ -43,33 +72,63 @@
         }
       ],
       "title": "Total Income ($currency)",
-      "type": "stat"
+      "type": "stat",
+      "description": "All income posted in the selected period."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
-          "color": { "fixedColor": "#b86b2b", "mode": "fixed" },
+          "color": {
+            "fixedColor": "#c7772f",
+            "mode": "fixed"
+          },
           "decimals": 2,
           "noValue": "No data for this period",
           "thresholds": {
             "mode": "absolute",
-            "steps": [{ "color": "#b86b2b", "value": null }]
+            "steps": [
+              {
+                "color": "#c7772f",
+                "value": null
+              }
+            ]
           },
           "unit": "currencyUSD"
         },
         "overrides": []
       },
-      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
       "id": 2,
       "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "/^total_expense$/", "values": false }
+        "colorMode": "background",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^total_expense$/",
+          "values": false
+        },
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
@@ -78,36 +137,66 @@
         }
       ],
       "title": "Total Expenses ($currency)",
-      "type": "stat"
+      "type": "stat",
+      "description": "All expenses posted in the selected period."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "thresholds" },
+          "color": {
+            "mode": "thresholds"
+          },
           "decimals": 2,
           "noValue": "No data for this period",
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "#b3353e", "value": null },
-              { "color": "#1f7a5c", "value": 0 }
+              {
+                "color": "#c23a45",
+                "value": null
+              },
+              {
+                "color": "#11896f",
+                "value": 0
+              }
             ]
           },
           "unit": "currencyUSD"
         },
         "overrides": []
       },
-      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
       "id": 3,
       "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "/^net_balance$/", "values": false }
+        "colorMode": "background",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^net_balance$/",
+          "values": false
+        },
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
@@ -116,36 +205,66 @@
         }
       ],
       "title": "Net Profit / Deficit ($currency)",
-      "type": "stat"
+      "type": "stat",
+      "description": "Income less expenses. Red means the period ran at a deficit."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "thresholds" },
+          "color": {
+            "mode": "thresholds"
+          },
           "decimals": 2,
           "noValue": "No data for this period",
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "#b3353e", "value": null },
-              { "color": "#274b7a", "value": 0 }
+              {
+                "color": "#c23a45",
+                "value": null
+              },
+              {
+                "color": "#2f5fa7",
+                "value": 0
+              }
             ]
           },
           "unit": "currencyUSD"
         },
         "overrides": []
       },
-      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
       "id": 4,
       "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "/^cash_balance$/", "values": false }
+        "colorMode": "background",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^cash_balance$/",
+          "values": false
+        },
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
@@ -154,18 +273,28 @@
         }
       ],
       "title": "Cash Balance ($currency)",
-      "type": "stat"
+      "type": "stat",
+      "description": "Closing balance of your bank and cash accounts."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
           "custom": {
             "drawStyle": "line",
-            "fillOpacity": 16,
-            "lineInterpolation": "linear",
+            "fillOpacity": 22,
+            "lineInterpolation": "smooth",
             "lineWidth": 2,
-            "showPoints": "always"
+            "showPoints": "auto",
+            "gradientMode": "opacity",
+            "pointSize": 6,
+            "axisBorderShow": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "barAlignment": 0
           },
           "decimals": 2,
           "noValue": "No data for this period",
@@ -173,37 +302,92 @@
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "income" },
+            "matcher": {
+              "id": "byName",
+              "options": "income"
+            },
             "properties": [
-              { "id": "displayName", "value": "Income" },
-              { "id": "color", "value": { "fixedColor": "#1f7a5c", "mode": "fixed" } }
+              {
+                "id": "displayName",
+                "value": "Income"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#11896f",
+                  "mode": "fixed"
+                }
+              }
             ]
           },
           {
-            "matcher": { "id": "byName", "options": "expense" },
+            "matcher": {
+              "id": "byName",
+              "options": "expense"
+            },
             "properties": [
-              { "id": "displayName", "value": "Expenses" },
-              { "id": "color", "value": { "fixedColor": "#b86b2b", "mode": "fixed" } }
+              {
+                "id": "displayName",
+                "value": "Expenses"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#c7772f",
+                  "mode": "fixed"
+                }
+              }
             ]
           },
           {
-            "matcher": { "id": "byName", "options": "net_profit" },
+            "matcher": {
+              "id": "byName",
+              "options": "net_profit"
+            },
             "properties": [
-              { "id": "displayName", "value": "Net Profit" },
-              { "id": "color", "value": { "fixedColor": "#274b7a", "mode": "fixed" } }
+              {
+                "id": "displayName",
+                "value": "Net Profit"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#2f5fa7",
+                  "mode": "fixed"
+                }
+              }
             ]
           }
         ]
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "gridPos": {
+        "h": 9,
+        "w": 16,
+        "x": 0,
+        "y": 5
+      },
       "id": 5,
       "options": {
-        "legend": { "calcs": ["sum"], "displayMode": "table", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "sum",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
@@ -212,33 +396,67 @@
         }
       ],
       "title": "Income vs. Expenses Over Time ($currency)",
-      "type": "timeseries"
+      "type": "timeseries",
+      "description": "Income and expenses per period, with the net result as a dashed line. Hover to compare periods."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
-          "color": { "fixedColor": "#274b7a", "mode": "fixed" },
+          "color": {
+            "fixedColor": "#2f5fa7",
+            "mode": "fixed"
+          },
           "decimals": 2,
           "min": 0,
           "noValue": "No data for this period",
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 88,
+            "gradientMode": "hue",
+            "lineWidth": 0,
+            "axisBorderShow": false
+          }
         },
         "overrides": []
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 5
+      },
       "id": 6,
       "options": {
         "barWidth": 0.72,
         "groupWidth": 0.7,
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
         "orientation": "horizontal",
-        "showValue": "always",
-        "xField": "category_label"
+        "showValue": "auto",
+        "xField": "category_label",
+        "barRadius": 0.12,
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xTickLabelRotation": -30,
+        "xTickLabelMaxLength": 22,
+        "xTickLabelSpacing": 0,
+        "fullHighlight": false
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
@@ -247,48 +465,103 @@
         }
       ],
       "title": "Category Breakdown — $account_kind ($currency)",
-      "type": "barchart"
+      "type": "barchart",
+      "description": "Where money went, by account, for the chosen account type."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
           "decimals": 2,
           "min": 0,
           "noValue": "No data for this period",
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 88,
+            "gradientMode": "hue",
+            "lineWidth": 0,
+            "axisBorderShow": false
+          }
         },
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "income" },
+            "matcher": {
+              "id": "byName",
+              "options": "income"
+            },
             "properties": [
-              { "id": "displayName", "value": "Income" },
-              { "id": "color", "value": { "fixedColor": "#1f7a5c", "mode": "fixed" } }
+              {
+                "id": "displayName",
+                "value": "Income"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#11896f",
+                  "mode": "fixed"
+                }
+              }
             ]
           },
           {
-            "matcher": { "id": "byName", "options": "expense" },
+            "matcher": {
+              "id": "byName",
+              "options": "expense"
+            },
             "properties": [
-              { "id": "displayName", "value": "Expenses" },
-              { "id": "color", "value": { "fixedColor": "#b86b2b", "mode": "fixed" } }
+              {
+                "id": "displayName",
+                "value": "Expenses"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#c7772f",
+                  "mode": "fixed"
+                }
+              }
             ]
           }
         ]
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
       "id": 7,
       "options": {
         "barWidth": 0.8,
         "groupWidth": 0.72,
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
         "orientation": "vertical",
         "showValue": "auto",
         "stacking": "none",
-        "xField": "period_label"
+        "xField": "period_label",
+        "barRadius": 0.12,
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xTickLabelRotation": 0,
+        "xTickLabelMaxLength": 22,
+        "xTickLabelSpacing": 0,
+        "fullHighlight": false
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
@@ -297,41 +570,83 @@
         }
       ],
       "title": "Period Comparison ($period_mode, $currency)",
-      "type": "barchart"
+      "type": "barchart",
+      "description": "Income beside expenses for each period."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "thresholds" },
+          "color": {
+            "mode": "thresholds"
+          },
           "custom": {
             "drawStyle": "line",
             "fillOpacity": 22,
             "lineWidth": 2,
-            "thresholdsStyle": { "mode": "area" }
+            "thresholdsStyle": {
+              "mode": "area"
+            },
+            "lineInterpolation": "smooth",
+            "gradientMode": "opacity",
+            "showPoints": "auto",
+            "pointSize": 6,
+            "axisBorderShow": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "barAlignment": 0
           },
           "decimals": 2,
           "noValue": "No data for this period",
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "#b3353e", "value": null },
-              { "color": "#274b7a", "value": 0 }
+              {
+                "color": "#c23a45",
+                "value": null
+              },
+              {
+                "color": "#2f5fa7",
+                "value": 0
+              }
             ]
           },
           "unit": "currencyUSD"
         },
         "overrides": []
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
       "id": 8,
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "single", "sort": "none" }
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
@@ -340,32 +655,66 @@
         }
       ],
       "title": "Cash Flow & Running Balance Trend ($currency)",
-      "type": "timeseries"
+      "type": "timeseries",
+      "description": "How your cash moved over time. Below zero means more went out than came in."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
-          "color": { "fixedColor": "#274b7a", "mode": "fixed" },
+          "color": {
+            "fixedColor": "#2f5fa7",
+            "mode": "fixed"
+          },
           "decimals": 2,
           "min": 0,
           "noValue": "No data for this period",
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 88,
+            "gradientMode": "hue",
+            "lineWidth": 0,
+            "axisBorderShow": false
+          }
         },
         "overrides": []
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 23
+      },
       "id": 9,
       "options": {
         "barWidth": 0.65,
-        "legend": { "displayMode": "hidden", "placement": "bottom", "showLegend": false },
+        "legend": {
+          "displayMode": "hidden",
+          "placement": "bottom",
+          "showLegend": false
+        },
         "orientation": "vertical",
-        "showValue": "always",
-        "xField": "section"
+        "showValue": "auto",
+        "xField": "section",
+        "barRadius": 0.12,
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xTickLabelRotation": 0,
+        "xTickLabelMaxLength": 22,
+        "xTickLabelSpacing": 0,
+        "fullHighlight": false
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
@@ -374,32 +723,66 @@
         }
       ],
       "title": "Balance Sheet: Assets vs. Liabilities vs. Equity ($currency)",
-      "type": "barchart"
+      "type": "barchart",
+      "description": "What the business owns, owes, and the owners' stake."
     },
     {
-      "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+      "datasource": {
+        "type": "postgres",
+        "uid": "ledgerpilot-postgres-ro"
+      },
       "fieldConfig": {
         "defaults": {
-          "color": { "fixedColor": "#4c638a", "mode": "fixed" },
+          "color": {
+            "fixedColor": "#6a7fa3",
+            "mode": "fixed"
+          },
           "decimals": 2,
           "min": 0,
           "noValue": "No data for this period",
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 88,
+            "gradientMode": "hue",
+            "lineWidth": 0,
+            "axisBorderShow": false
+          }
         },
         "overrides": []
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 23
+      },
       "id": 10,
       "options": {
         "barWidth": 0.7,
-        "legend": { "displayMode": "hidden", "placement": "bottom", "showLegend": false },
+        "legend": {
+          "displayMode": "hidden",
+          "placement": "bottom",
+          "showLegend": false
+        },
         "orientation": "horizontal",
-        "showValue": "always",
-        "xField": "item_label"
+        "showValue": "auto",
+        "xField": "item_label",
+        "barRadius": 0.12,
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xTickLabelRotation": -30,
+        "xTickLabelMaxLength": 22,
+        "xTickLabelSpacing": 0,
+        "fullHighlight": false
       },
       "targets": [
         {
-          "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+          "datasource": {
+            "type": "postgres",
+            "uid": "ledgerpilot-postgres-ro"
+          },
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
@@ -408,16 +791,23 @@
         }
       ],
       "title": "Top Accounts & Transactions by Amount ($currency)",
-      "type": "barchart"
+      "type": "barchart",
+      "description": "The accounts with the largest totals in the period."
     }
   ],
   "refresh": "",
   "schemaVersion": 39,
-  "tags": ["ledgerpilot", "financial-reports"],
+  "tags": [
+    "ledgerpilot",
+    "financial-reports"
+  ],
   "templating": {
     "list": [
       {
-        "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+        "datasource": {
+          "type": "postgres",
+          "uid": "ledgerpilot-postgres-ro"
+        },
         "definition": "SELECT id::text AS __value, name AS __text FROM app.grafana_businesses();",
         "hide": 0,
         "includeAll": false,
@@ -431,39 +821,82 @@
         "type": "query"
       },
       {
-        "current": { "selected": true, "text": "monthly", "value": "monthly" },
+        "current": {
+          "selected": true,
+          "text": "monthly",
+          "value": "monthly"
+        },
         "hide": 0,
         "includeAll": false,
         "label": "Period Mode",
         "multi": false,
         "name": "period_mode",
         "options": [
-          { "selected": true, "text": "monthly", "value": "monthly" },
-          { "selected": false, "text": "yearly", "value": "yearly" },
-          { "selected": false, "text": "custom", "value": "custom" }
+          {
+            "selected": true,
+            "text": "monthly",
+            "value": "monthly"
+          },
+          {
+            "selected": false,
+            "text": "yearly",
+            "value": "yearly"
+          },
+          {
+            "selected": false,
+            "text": "custom",
+            "value": "custom"
+          }
         ],
         "query": "monthly,yearly,custom",
         "type": "custom"
       },
       {
-        "current": { "selected": true, "text": "expense", "value": "expense" },
+        "current": {
+          "selected": true,
+          "text": "expense",
+          "value": "expense"
+        },
         "hide": 0,
         "includeAll": false,
         "label": "Account Category",
         "multi": false,
         "name": "account_kind",
         "options": [
-          { "selected": true, "text": "expense", "value": "expense" },
-          { "selected": false, "text": "income", "value": "income" },
-          { "selected": false, "text": "asset", "value": "asset" },
-          { "selected": false, "text": "liability", "value": "liability" },
-          { "selected": false, "text": "equity", "value": "equity" }
+          {
+            "selected": true,
+            "text": "expense",
+            "value": "expense"
+          },
+          {
+            "selected": false,
+            "text": "income",
+            "value": "income"
+          },
+          {
+            "selected": false,
+            "text": "asset",
+            "value": "asset"
+          },
+          {
+            "selected": false,
+            "text": "liability",
+            "value": "liability"
+          },
+          {
+            "selected": false,
+            "text": "equity",
+            "value": "equity"
+          }
         ],
         "query": "expense,income,asset,liability,equity",
         "type": "custom"
       },
       {
-        "datasource": { "type": "postgres", "uid": "ledgerpilot-postgres-ro" },
+        "datasource": {
+          "type": "postgres",
+          "uid": "ledgerpilot-postgres-ro"
+        },
         "definition": "SELECT currency FROM app.grafana_businesses() WHERE id = '$business_id'::uuid;",
         "hide": 0,
         "includeAll": false,
@@ -477,9 +910,13 @@
       }
     ]
   },
-  "time": { "from": "now-1y", "to": "now" },
+  "time": {
+    "from": "now-1y",
+    "to": "now"
+  },
   "timezone": "browser",
   "title": "LedgerPilot Financial Reports",
   "uid": "lp-financial-reports",
-  "version": 1
+  "version": 1,
+  "liveNow": false
 }

@@ -365,6 +365,12 @@ export function SectionTabs({
     </div>
   );
 }
+/** Money and count columns line up on the right, like a ledger. */
+const NUMERIC_LABEL =
+  /^(amount|balance|total|debit|credit|outstanding|open balance|net|tax|due amount|value|price|quantity|count)/i;
+function numericColumn(label: string) {
+  return NUMERIC_LABEL.test(label.trim());
+}
 export function Table<T>({
   rows,
   columns,
@@ -390,7 +396,11 @@ export function Table<T>({
         <thead>
           <tr>
             {columns.map((c) => (
-              <th scope="col" key={c.label}>
+              <th
+                scope="col"
+                key={c.label}
+                className={numericColumn(c.label) ? "num" : undefined}
+              >
                 {c.label}
               </th>
             ))}
@@ -407,7 +417,12 @@ export function Table<T>({
             rows.map((row, index) => (
               <tr key={rowKey(row, index)}>
                 {columns.map((c) => (
-                  <td key={c.label}>{c.render(row)}</td>
+                  <td
+                    key={c.label}
+                    className={numericColumn(c.label) ? "num" : undefined}
+                  >
+                    {c.render(row)}
+                  </td>
                 ))}
               </tr>
             ))

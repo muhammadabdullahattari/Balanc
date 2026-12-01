@@ -397,6 +397,113 @@ class GroqModelAdapter:
             fallback_reason=last_error_code,
         )
 
+    def draft_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        image_data_url: str | None = None,
+    ) -> tuple[dict[str, Any], ModelGenerationResult]:
+        """Ask the model to read a request (and optionally a picture) into a JSON draft.
+
+        Unlike ``generate_structured`` the whole answer is returned, because it is only a
+        draft: the caller validates every field and a person reviews it before anything
+        is saved. Raises ``AIModelError`` when no answer could be obtained.
+        """
+        api_key = self._resolve_api_key()
+        if not api_key or (self.settings.app_env == "test" and not self._force_live_in_test):
+            raise AIModelError(
+                "ERR_AI_UNAVAILABLE",
+                "AI drafting is not set up on this server. Fill in the form by hand.",
+                status_code=503,
+            )
+        started = time.monotonic()
+        model_name = (
+            self.settings.groq_vision_model if image_data_url else self.settings.groq_llm_model
+        )
+        content: Any = user_prompt
+        if image_data_url:
+            content = [
+                {"type": "text", "text": user_prompt},
+                {"type": "image_url", "image_url": {"url": image_data_url}},
+            ]
+        body = {
+            "model": model_name,
+            "temperature": 0.1,
+            "max_tokens": max(self.settings.ai_max_tokens, 4096),
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content},
+            ],
+        }
+        encoded = json.dumps(body).encode("utf-8")
+        timeout = max(float(self.settings.ai_request_timeout_seconds), 45.0)
+        max_retries = max(0, int(self.settings.ai_max_retries))
+        error = "ERR_AI_UPSTREAM"
+        for attempt in range(max_retries + 1):
+            req = urllib.request.Request(
+                f"{self.settings.groq_base_url.rstrip('/')}/chat/completions",
+                data=encoded,
+                method="POST",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "User-Agent": "LedgerPilot-AI/1.0",
+                },
+            )
+            try:
+                status, _headers, raw_bytes = self._http_sender(req, timeout)
+                if status == 429 or status >= 500:
+                    error = "ERR_AI_RATE_LIMIT" if status == 429 else "ERR_AI_UPSTREAM"
+                    if attempt < max_retries:
+                        self._sleep(min(2.0, 0.25 * (2**attempt)))
+                        continue
+                    break
+                payload = json.loads(raw_bytes.decode("utf-8"))
+                choices = payload.get("choices") or []
+                message = (choices[0].get("message") if choices else {}) or {}
+                raw_content = str(message.get("content") or "{}")
+                parsed = json.loads(raw_content)
+                if not isinstance(parsed, dict):
+                    raise ValueError("Draft is not an object")
+                usage = payload.get("usage") or {}
+                p_tok = int(usage.get("prompt_tokens") or max(10, len(user_prompt.split())))
+                c_tok = int(usage.get("completion_tokens") or max(10, len(raw_content.split())))
+                return parsed, ModelGenerationResult(
+                    provider="groq",
+                    model_name=str(payload.get("model") or model_name),
+                    content=raw_content,
+                    structured=parsed,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    total_tokens=int(usage.get("total_tokens") or (p_tok + c_tok)),
+                    latency_ms=max(1, int((time.monotonic() - started) * 1000)),
+                    estimated_cost_usd=_estimate_token_cost_usd(p_tok, c_tok),
+                    fallback_used=False,
+                )
+            except urllib.error.HTTPError as exc:
+                status = int(getattr(exc, "code", 502) or 502)
+                error = "ERR_AI_RATE_LIMIT" if status == 429 else f"ERR_AI_HTTP_{status}"
+                if (status == 429 or status >= 500) and attempt < max_retries:
+                    self._sleep(min(2.0, 0.25 * (2**attempt)))
+                    continue
+                break
+            except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+                error = "ERR_AI_TIMEOUT_OR_PARSE"
+                if attempt < max_retries:
+                    self._sleep(min(1.5, 0.2 * (2**attempt)))
+                    continue
+                break
+        logger.warning(json.dumps({"event": "ai.draft_failed", "reason": error}))
+        raise AIModelError(
+            "ERR_AI_DRAFT_FAILED",
+            "The AI could not prepare a draft just now. Try again, or fill in the form by hand.",
+            status_code=502,
+            retryable=True,
+        )
+
     def transcribe_audio(
         self,
         *,
