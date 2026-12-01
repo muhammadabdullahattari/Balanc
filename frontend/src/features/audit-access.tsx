@@ -28,6 +28,10 @@ export function AuditShares() {
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: key });
   };
+  const [problems, setProblems] = useState<{
+    recipient?: string;
+    reports?: string;
+  }>({});
   const create = useMutation({
     mutationFn: (form: HTMLFormElement) => {
       const data = new FormData(form);
@@ -71,15 +75,51 @@ export function AuditShares() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          const found = checkShare(
+            String(data.get("recipient_id")),
+            String(data.get("report_ids")),
+          );
+          setProblems(found);
+          if (found.recipient || found.reports) return;
           create.mutate(e.currentTarget);
         }}
       >
-        <Field label="Recipient account reference">
-          <input name="recipient_id" required />
+        <Field
+          label="Recipient account reference"
+          hint="Not an email. Ask the recipient to sign in and open Audit access; it shows their account reference to send you."
+        >
+          <input
+            name="recipient_id"
+            required
+            aria-invalid={!!problems.recipient}
+            placeholder="e.g. 3f2b8c1e-4a6d-4c1f-9b2e-7d5a1c0e9f84"
+            onChange={() =>
+              setProblems((p) => ({ ...p, recipient: undefined }))
+            }
+          />
         </Field>
-        <Field label="Saved report references (one per line, maximum 20)">
-          <textarea name="report_ids" required />
+        {problems.recipient && (
+          <p className="form-problem" role="alert">
+            {problems.recipient}
+          </p>
+        )}
+        <Field
+          label="Saved report references (one per line, maximum 20)"
+          hint="Open a report in Reports and use Copy reference at the bottom of it."
+        >
+          <textarea
+            name="report_ids"
+            required
+            aria-invalid={!!problems.reports}
+            onChange={() => setProblems((p) => ({ ...p, reports: undefined }))}
+          />
         </Field>
+        {problems.reports && (
+          <p className="form-problem" role="alert">
+            {problems.reports}
+          </p>
+        )}
         <Field label="Access duration in hours">
           <input
             name="hours"
@@ -238,4 +278,32 @@ export function AuditRecipient({ accountId }: { accountId: string }) {
       )}
     </main>
   );
+}
+
+const REFERENCE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Check the two reference fields before sending, with guidance a person can act on. */
+export function checkShare(recipient: string, reports: string) {
+  const problems: { recipient?: string; reports?: string } = {};
+  const who = recipient.trim();
+  if (who.includes("@"))
+    problems.recipient =
+      "Enter the recipient's account reference, not their email. They can find it on their Audit access page after signing in.";
+  else if (!REFERENCE.test(who))
+    problems.recipient =
+      "That isn't an account reference. It is a 36-character code like 3f2b8c1e-4a6d-4c1f-9b2e-7d5a1c0e9f84.";
+  const items = reports
+    .trim()
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  const wrong = items.filter((item) => !REFERENCE.test(item));
+  if (!items.length) problems.reports = "Add at least one report reference.";
+  else if (items.length > 20)
+    problems.reports = "Share at most 20 reports at a time.";
+  else if (wrong.length)
+    problems.reports = `These aren't report references: ${wrong
+      .slice(0, 3)
+      .join(", ")}. Copy the reference shown at the bottom of a report.`;
+  return problems;
 }

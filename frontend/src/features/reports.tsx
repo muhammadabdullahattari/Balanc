@@ -17,6 +17,7 @@ import {
   VisualKpiRow,
 } from "../components/report-charts";
 import {
+  CopyReference,
   Button,
   Badge,
   Empty,
@@ -959,7 +960,8 @@ export function Reports() {
                   />
                 )}
                 <p className="report-footnote">
-                  {financial.data.timezone} · Report {financial.data.report_id}
+                  {financial.data.timezone} · Report{" "}
+                  <CopyReference value={financial.data.report_id} />
                 </p>
               </>
             )}
@@ -1011,8 +1013,9 @@ export function Reports() {
                   ]}
                 />
                 <p className="report-footnote">
-                  {tax.data.policy} · Source report {tax.data.report_id}.
-                  Accountant review is required for statutory treatment.
+                  {tax.data.policy} · Source report{" "}
+                  <CopyReference value={tax.data.report_id} />. Accountant
+                  review is required for statutory treatment.
                 </p>
               </>
             )}
@@ -1111,7 +1114,8 @@ export function Reports() {
                 </div>
                 <ReportRecords rows={aging.data.items} currency={b.currency} />
                 <p className="report-footnote">
-                  As of {aging.data.as_of} · Report {aging.data.report_id}
+                  As of {aging.data.as_of} · Report{" "}
+                  <CopyReference value={aging.data.report_id} />
                 </p>
               </>
             )}
@@ -1211,7 +1215,7 @@ export function Reports() {
                   />
                 )}
                 <p className="report-footnote">
-                  Report {forecast.data.report_id}
+                  Report <CopyReference value={forecast.data.report_id} />
                 </p>
               </>
             )}
@@ -1421,7 +1425,9 @@ function ForecastEvaluation({ reportId }: { reportId: string }) {
               ]}
             />
           )}
-          <p className="report-footnote">Baseline report {data.report_id}</p>
+          <p className="report-footnote">
+            Baseline report <CopyReference value={data.report_id} />
+          </p>
         </>
       )}
     </details>

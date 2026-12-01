@@ -1,7 +1,15 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, result } from "../api/runtime";
-import { Button, ErrorNotice, Field, Table, humanize } from "../components/ui";
+import {
+  Badge,
+  Button,
+  ErrorNotice,
+  Field,
+  Table,
+  formatWhen,
+  humanize,
+} from "../components/ui";
 import { useAccess, useBusiness } from "./context";
 import type { components } from "../api/generated/schema";
 
@@ -93,7 +101,6 @@ export function CleanupControls() {
           policies.error ||
           requests.error ||
           createPolicy.error ||
-          approvePolicy.error ||
           createRequest.error
         }
       />
@@ -169,12 +176,34 @@ export function CleanupControls() {
             label: "Approval",
             render: (r) =>
               r.approved_at ? (
-                `Approved by ${r.approved_by}`
+                <Badge tone="good">
+                  Approved {r.approved_by === access?.user_id ? "by you" : ""}{" "}
+                  {formatWhen(r.approved_at)}
+                </Badge>
+              ) : r.created_by === access?.user_id ? (
+                <span className="approval-wait">
+                  <Badge tone="warning">Waiting for a second reviewer</Badge>
+                  <small>
+                    You created this policy, so another{" "}
+                    {humanize(r.approval_role).toLowerCase()} must approve it.
+                  </small>
+                </span>
+              ) : access?.role !== r.approval_role ? (
+                <span className="approval-wait">
+                  <Badge tone="warning">
+                    Needs {humanize(r.approval_role)}
+                  </Badge>
+                  <small>
+                    Only a {humanize(r.approval_role).toLowerCase()} can approve
+                    this policy.
+                  </small>
+                </span>
               ) : (
                 <Button
-                  disabled={
-                    access?.role !== r.approval_role || approvePolicy.isPending
+                  busy={
+                    approvePolicy.isPending && approvePolicy.variables === r.id
                   }
+                  disabled={approvePolicy.isPending}
                   onClick={() => approvePolicy.mutate(r.id)}
                 >
                   Approve policy
@@ -183,20 +212,29 @@ export function CleanupControls() {
           },
         ]}
       />
-      <Button
-        variant="secondary"
-        disabled={policyOffset === 0}
-        onClick={() => setPolicyOffset((v) => Math.max(0, v - 100))}
-      >
-        Previous policies
-      </Button>
-      <Button
-        variant="secondary"
-        disabled={policies.data?.length !== 100}
-        onClick={() => setPolicyOffset((v) => v + 100)}
-      >
-        More policies
-      </Button>
+      {/* Shown beside the table so a refused approval is never silent. */}
+      <ErrorNotice error={approvePolicy.error} />
+      {approvePolicy.isSuccess && (
+        <p className="success-text" role="status">
+          Policy approved.
+        </p>
+      )}
+      <div className="pagination-row">
+        <Button
+          variant="secondary"
+          disabled={policyOffset === 0}
+          onClick={() => setPolicyOffset((v) => Math.max(0, v - 100))}
+        >
+          Previous policies
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={policies.data?.length !== 100}
+          onClick={() => setPolicyOffset((v) => v + 100)}
+        >
+          More policies
+        </Button>
+      </div>
       <details>
         <summary>Request cleanup</summary>
         <form
@@ -264,20 +302,22 @@ export function CleanupControls() {
           },
         ]}
       />
-      <Button
-        variant="secondary"
-        disabled={offset === 0}
-        onClick={() => setOffset((v) => Math.max(0, v - 100))}
-      >
-        Previous requests
-      </Button>
-      <Button
-        variant="secondary"
-        disabled={requests.data?.length !== 100}
-        onClick={() => setOffset((v) => v + 100)}
-      >
-        More requests
-      </Button>
+      <div className="pagination-row">
+        <Button
+          variant="secondary"
+          disabled={offset === 0}
+          onClick={() => setOffset((v) => Math.max(0, v - 100))}
+        >
+          Previous requests
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={requests.data?.length !== 100}
+          onClick={() => setOffset((v) => v + 100)}
+        >
+          More requests
+        </Button>
+      </div>
       {selected && (
         <CleanupReview
           key={selected}
@@ -402,13 +442,29 @@ function CleanupReview({
           )}
         </div>
       )}
-      <Button
-        disabled={busy || !preview.data?.eligible || !!item?.approved_at}
-        onClick={() => approve.mutate()}
-      >
-        Approve reviewed request
-      </Button>
-      {approve.isSuccess && <p role="status">Independent approval recorded.</p>}
+      <div className="actions">
+        <Button
+          disabled={
+            busy ||
+            !preview.data?.eligible ||
+            !!item?.approved_at ||
+            item?.created_by === access?.user_id
+          }
+          onClick={() => approve.mutate()}
+        >
+          Approve reviewed request
+        </Button>
+        {item?.created_by === access?.user_id && !item?.approved_at && (
+          <small className="muted">
+            You requested this cleanup, so a different reviewer must approve it.
+          </small>
+        )}
+      </div>
+      {approve.isSuccess && (
+        <p className="success-text" role="status">
+          Independent approval recorded.
+        </p>
+      )}
       <label>
         <input
           type="checkbox"
@@ -474,20 +530,22 @@ function CleanupReview({
           { label: "Detail", render: (r) => r.detail.reason },
         ]}
       />
-      <Button
-        variant="secondary"
-        disabled={eventOffset === 0}
-        onClick={() => setEventOffset((v) => Math.max(0, v - 100))}
-      >
-        Previous events
-      </Button>
-      <Button
-        variant="secondary"
-        disabled={events.data?.length !== 100}
-        onClick={() => setEventOffset((v) => v + 100)}
-      >
-        More events
-      </Button>
+      <div className="pagination-row">
+        <Button
+          variant="secondary"
+          disabled={eventOffset === 0}
+          onClick={() => setEventOffset((v) => Math.max(0, v - 100))}
+        >
+          Previous events
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={events.data?.length !== 100}
+          onClick={() => setEventOffset((v) => v + 100)}
+        >
+          More events
+        </Button>
+      </div>
     </section>
   );
 }

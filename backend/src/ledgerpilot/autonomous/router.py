@@ -380,10 +380,15 @@ def get_review_queue(
         db.execute(
             text(
                 """
-                SELECT id, accounting_date, description, amount
-                FROM app.bank_rows
-                WHERE business_id = :bid AND state = 'for_review'
-                ORDER BY accounting_date DESC, id
+                SELECT r.id, r.accounting_date, r.description, r.amount,
+                       d.action = 'skip' AS skipped
+                FROM app.bank_rows r
+                LEFT JOIN app.review_decisions d
+                  ON d.business_id = r.business_id AND d.bank_row_id = r.id
+                WHERE r.business_id = :bid AND r.state = 'for_review'
+                  AND (d.action IS NULL OR d.action = 'skip')
+                ORDER BY (d.action = 'skip') NULLS FIRST, d.decided_at NULLS FIRST,
+                         r.accounting_date DESC, r.id
                 LIMIT 50
                 """
             ),
@@ -391,6 +396,19 @@ def get_review_queue(
         )
         .mappings()
         .all()
+    )
+    waiting = db.scalar(
+        text(
+            """
+            SELECT count(*)
+            FROM app.bank_rows r
+            LEFT JOIN app.review_decisions d
+              ON d.business_id = r.business_id AND d.bank_row_id = r.id
+            WHERE r.business_id = :bid AND r.state = 'for_review'
+              AND (d.action IS NULL OR d.action = 'skip')
+            """
+        ),
+        {"bid": business_id},
     )
     currency = get_business(db, business_id).currency
     amounts = [Decimal(str(r["amount"])).quantize(Decimal("0.01")) for r in rows]
@@ -411,10 +429,12 @@ def get_review_queue(
             "confidence": norm["confidence"],
             "logo_url": norm["logo_url"],
             "journal_preview": norm["journal_preview"],
+            "skipped": bool(r["skipped"]),
         }
         for r, amt, norm in zip(rows, amounts, suggestions, strict=True)
     ]
-    return {"items": items, "count": len(items)}
+    # count is everything still waiting, which can be more than the 50 shown.
+    return {"items": items, "count": int(waiting or 0)}
 
 
 @router.post("/businesses/{business_id}/review-queue/{bank_row_id}/decision")
@@ -446,6 +466,31 @@ def decide_review_item(
     if category:
         learn_merchant_category(db, business_id, str(row["description"]), category)
 
+    # Remembered per transaction, so the queue keeps its place across refreshes,
+    # devices and teammates. A later decision replaces an earlier one.
+    db.execute(
+        text(
+            """
+            INSERT INTO app.review_decisions
+              (business_id, bank_row_id, action, category, note, decided_by)
+            VALUES (:bid, :rid, :action, :category, :note, :uid)
+            ON CONFLICT (business_id, bank_row_id) DO UPDATE SET
+              action = EXCLUDED.action,
+              category = EXCLUDED.category,
+              note = EXCLUDED.note,
+              decided_by = EXCLUDED.decided_by,
+              decided_at = now()
+            """
+        ),
+        {
+            "bid": business_id,
+            "rid": bank_row_id,
+            "action": payload.action,
+            "category": category or None,
+            "note": payload.note.strip()[:1000],
+            "uid": identity.user.id,
+        },
+    )
     record(
         db,
         identity.user.id,

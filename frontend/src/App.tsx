@@ -33,6 +33,7 @@ import {
   Settings as SettingsIcon,
   BookOpen,
   CheckSquare,
+  ListChecks,
   Sun,
   Moon,
   Menu,
@@ -175,7 +176,7 @@ const AutonomousOffice = lazy(() =>
   })),
 );
 const navigation = [
-  { to: "/review", label: "Quick review", icon: CheckSquare },
+  { to: "/review", label: "Quick review", icon: ListChecks },
   { to: "/autonomous-office", label: "Autonomous office", icon: CheckSquare },
   { to: "/ai-assistant", label: "AI assistant", icon: CheckSquare },
   { to: "/financial-audit", label: "Financial audit", icon: CheckSquare },
@@ -231,6 +232,21 @@ class ErrorBoundary extends Component<
       this.props.children
     );
   }
+}
+const OTHER_PAGES: Record<string, string> = {
+  "/settings": "Settings",
+  "/capture": "Receipt capture",
+  "/portfolio": "Client portfolio",
+};
+/** The name shown in the header and the browser tab for a page. */
+function pageLabel(path: string) {
+  return (
+    navigation.find((n) => n.to === path)?.label ||
+    OTHER_PAGES[path] ||
+    Object.values(AUTOMATION_PAGE_CONFIG).find((m) => m.route === path)
+      ?.title ||
+    "Workspace"
+  );
 }
 /** Keeps navigation usable when one view fails; changing page starts it afresh. */
 class ViewErrorBoundary extends Component<
@@ -492,8 +508,7 @@ function Workspace() {
       ? "Audit access"
       : !businessId
         ? "Choose a workspace"
-        : navigation.find((item) => item.to === location.pathname)?.label ||
-          (location.pathname === "/settings" ? "Settings" : "Workspace");
+        : pageLabel(location.pathname);
   useEffect(() => {
     document.title = pageTitle + " · LedgerPilot";
   }, [pageTitle]);
@@ -627,6 +642,7 @@ function Workspace() {
                   title: "Workspace",
                   paths: [
                     "/",
+                    "/review",
                     "/banking",
                     "/sales",
                     "/purchases",
@@ -659,6 +675,7 @@ function Workspace() {
                   title: "Manage",
                   paths: [
                     "/ai-assistant",
+                    "/autonomous-office",
                     "/rules",
                     "/openings",
                     "/reminders",
@@ -750,13 +767,7 @@ function Workspace() {
                 </button>
                 <span>Workspace</span>
                 <span className="divider">/</span>
-                <strong>
-                  {navigation.find((n) => n.to === location.pathname)?.label ||
-                    Object.values(AUTOMATION_PAGE_CONFIG).find(
-                      (m) => m.route === location.pathname,
-                    )?.title ||
-                    "Settings"}
-                </strong>
+                <strong>{pageLabel(location.pathname)}</strong>
               </div>
               <div className="header-actions">
                 <button

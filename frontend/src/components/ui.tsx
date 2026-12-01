@@ -513,3 +513,23 @@ export function ConfirmDialog({
     </Modal>
   );
 }
+
+/** A reference people need to paste elsewhere, with a one-click copy. */
+export function CopyReference({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="copy-reference"
+      onClick={() => {
+        void navigator.clipboard?.writeText(value).then(() => {
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1800);
+        });
+      }}
+    >
+      <code>{value}</code>
+      <span aria-live="polite">{copied ? "Copied" : "Copy reference"}</span>
+    </button>
+  );
+}

@@ -1,6 +1,13 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Camera, Upload } from "lucide-react";
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  FileCheck2,
+  Upload,
+} from "lucide-react";
+import { readPicture } from "../components/ai-draft";
 import { api, keys, queryClient, result } from "../api/runtime";
 import {
   Badge,
@@ -9,6 +16,7 @@ import {
   Field,
   PageHeading,
   Table,
+  humanize,
   money,
 } from "../components/ui";
 import { useBusiness } from "./context";
@@ -107,15 +115,16 @@ export function ReceiptCapture() {
       let fname = "mobile-receipt.jpg";
       if (selectedFile) {
         fname = selectedFile.name;
-        const buf = await selectedFile.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let bin = "";
-        for (let i = 0; i < Math.min(bytes.length, 512_000); i += 1) {
-          bin += String.fromCharCode(bytes[i]);
-        }
-        b64 = btoa(bin);
+        const picture =
+          /^image\/(jpeg|png|webp)$/.test(selectedFile.type) ||
+          /\.(jpe?g|png|webp)$/i.test(selectedFile.name);
+        // Photos are shrunk in the browser so the whole picture arrives; other
+        // files (PDF, HEIC) are sent as they are.
+        b64 = picture
+          ? (await readPicture(selectedFile)).data
+          : await wholeFile(selectedFile);
       }
-      return result(
+      return (await result(
         api.POST("/api/v1/businesses/{business_id}/documents/ingest", {
           params: { path },
           body: {
@@ -127,9 +136,10 @@ export function ReceiptCapture() {
             create_draft: true,
           } as never,
         }),
-      );
+      )) as CaptureResult;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
+      if (data.status && data.status !== "extracted") return;
       setSelectedFile(null);
       setNotesText("");
       void queryClient.invalidateQueries({
@@ -138,30 +148,19 @@ export function ReceiptCapture() {
     },
   });
 
-  const lastResult = captureMutation.data as
-    | {
-        extraction?: {
-          vendor_name?: string;
-          document_type?: string;
-          issue_date?: string;
-          total_amount?: string;
-          currency?: string;
-          overall_confidence?: string;
-        };
-        deduplication?: {
-          deduplicated?: boolean;
-          channels?: string[];
-          source_draft_id?: string | null;
-        };
-      }
-    | undefined;
+  const lastResult = captureMutation.data;
+  const documents = Array.isArray(
+    (fingerprints.data as { items?: unknown[] } | undefined)?.items,
+  )
+    ? ((fingerprints.data as { items: CapturedDocument[] }).items ?? [])
+    : [];
 
   return (
     <>
       <PageHeading
-        eyebrow="MOBILE RECEIPT CAPTURE"
+        eyebrow="RECEIPT CAPTURE"
         title="Snap a receipt or invoice"
-        description="Take a photo from your phone or upload a scan. LedgerPilot reads the vendor, date, tax, and total, prevents duplicates across channels, and prepares a reviewable expense draft."
+        description="Take a photo or upload a scan. LedgerPilot reads the vendor, date, tax and total, stops duplicates across channels, and prepares an expense draft for you to review."
       />
 
       {cameraError && (
@@ -171,177 +170,246 @@ export function ReceiptCapture() {
       )}
       <ErrorNotice error={captureMutation.error} />
 
-      <div className="dashboard-grid">
-        <section className="panel settings-section">
-          <h2>Capture receipt</h2>
-          <div
-            className="p4-inline-actions"
-            style={{ marginBottom: "0.75rem" }}
-          >
-            {!streamActive ? (
-              <Button type="button" variant="secondary" onClick={startCamera}>
-                <Camera size={16} /> Open rear camera
-              </Button>
-            ) : (
-              <>
-                <Button type="button" onClick={captureFrame}>
-                  Snap photo
-                </Button>
-                <Button type="button" variant="ghost" onClick={stopCamera}>
-                  Close camera
-                </Button>
-              </>
-            )}
+      <section className="panel panel-pad capture-panel">
+        <div className="capture-head">
+          <div>
+            <h2>Capture a receipt</h2>
+            <p className="muted">
+              Photos are read for you. Anything that isn&apos;t a receipt is
+              refused instead of guessed.
+            </p>
           </div>
-
-          {streamActive && (
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              style={{
-                width: "100%",
-                maxHeight: "300px",
-                borderRadius: "8px",
-                marginBottom: "0.75rem",
-                background: "#000",
-              }}
-            />
+          {!streamActive ? (
+            <Button type="button" variant="secondary" onClick={startCamera}>
+              <Camera size={16} /> Use camera
+            </Button>
+          ) : (
+            <div className="actions">
+              <Button type="button" onClick={captureFrame}>
+                <Camera size={16} /> Take photo
+              </Button>
+              <Button type="button" variant="ghost" onClick={stopCamera}>
+                Close camera
+              </Button>
+            </div>
           )}
+        </div>
 
-          <form
-            onSubmit={(e) => {
+        {streamActive && (
+          <video
+            ref={videoRef}
+            className="capture-video"
+            autoPlay
+            playsInline
+            muted
+          />
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            captureMutation.mutate();
+          }}
+        >
+          <label
+            className={`upload-zone${selectedFile ? " has-file" : ""}`}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
               e.preventDefault();
-              captureMutation.mutate();
+              const file = e.dataTransfer.files?.[0];
+              if (file) {
+                captureMutation.reset();
+                setSelectedFile(file);
+              }
             }}
           >
-            <label className="upload-zone" style={{ marginBottom: "0.75rem" }}>
-              <Upload size={24} />
-              <strong>Snap or choose a receipt photo</strong>
-              <span>JPEG, PNG, HEIC, or PDF</span>
+            <span className="upload-zone-icon" aria-hidden="true">
+              {selectedFile ? <FileCheck2 size={22} /> : <Upload size={22} />}
+            </span>
+            <strong>
+              {selectedFile
+                ? selectedFile.name
+                : "Drop a receipt here, or choose a file"}
+            </strong>
+            <span className="muted">
+              {selectedFile
+                ? `${Math.max(1, Math.round(selectedFile.size / 1024))} KB · choose another to replace it`
+                : "JPEG, PNG or PDF"}
+            </span>
+            <input
+              className="sr-only"
+              type="file"
+              accept="image/*,.pdf"
+              capture="environment"
+              onChange={(e) => {
+                captureMutation.reset();
+                setSelectedFile(e.target.files?.[0] || null);
+                e.target.value = "";
+              }}
+            />
+          </label>
+
+          <div className="form-grid">
+            <Field
+              label="Receipt details (optional)"
+              hint="Type these when there's no photo, e.g. Cafe Clifton lunch, Total 48.50 PKR."
+            >
               <input
-                type="file"
-                accept="image/*,.pdf"
-                capture="environment"
-                onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                value={notesText}
+                onChange={(e) => setNotesText(e.target.value)}
+                placeholder="Merchant, date and total"
               />
-            </label>
-            {selectedFile && (
-              <p className="muted">
-                Selected: <strong>{selectedFile.name}</strong> (
-                {Math.max(1, Math.round(selectedFile.size / 1024))} KB)
-              </p>
-            )}
+            </Field>
+            {Array.isArray(projects.data?.items) &&
+              projects.data.items.length > 0 && (
+                <Field label="Attach to project (optional)">
+                  <select
+                    value={projectId}
+                    onChange={(e) => setProjectId(e.target.value)}
+                  >
+                    <option value="">No project</option>
+                    {projects.data.items.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+          </div>
 
-            <div className="form-grid">
-              <Field
-                label="Receipt details or OCR text (optional)"
-                hint="e.g. Cafe Clifton lunch meeting Total 48.50 USD"
-              >
-                <input
-                  value={notesText}
-                  onChange={(e) => setNotesText(e.target.value)}
-                  placeholder="Optional merchant or note"
-                />
-              </Field>
-              {Array.isArray(projects.data?.items) &&
-                projects.data.items.length > 0 && (
-                  <Field label="Attach to project (optional)">
-                    <select
-                      value={projectId}
-                      onChange={(e) => setProjectId(e.target.value)}
-                    >
-                      <option value="">No project</option>
-                      {projects.data.items.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                )}
+          <div className="actions">
+            <Button
+              type="submit"
+              busy={captureMutation.isPending}
+              disabled={!selectedFile && !notesText.trim()}
+            >
+              {captureMutation.isPending
+                ? "Reading receipt…"
+                : "Read receipt & prepare draft"}
+            </Button>
+          </div>
+        </form>
+
+        {lastResult &&
+        lastResult.status &&
+        lastResult.status !== "extracted" ? (
+          <div className="notice warning-notice" role="alert">
+            <AlertTriangle size={18} aria-hidden="true" />
+            <div>
+              <strong>
+                {lastResult.status === "not_a_receipt"
+                  ? "This doesn’t look like a receipt"
+                  : "We couldn’t read this receipt"}
+              </strong>
+              <p>{lastResult.message}</p>
             </div>
+          </div>
+        ) : null}
 
-            <div className="actions" style={{ marginTop: "0.85rem" }}>
-              <Button
-                type="submit"
-                busy={captureMutation.isPending}
-                disabled={!selectedFile && !notesText.trim()}
-              >
-                Extract receipt & prepare draft
-              </Button>
-            </div>
-          </form>
-
-          {lastResult?.extraction && (
-            <div className="notice" role="status" style={{ marginTop: "1rem" }}>
+        {lastResult?.extraction && (
+          <div className="notice success capture-result" role="status">
+            <CheckCircle2 size={18} aria-hidden="true" />
+            <div>
               <strong>
                 {lastResult.deduplication?.deduplicated
-                  ? "Matched existing document (duplicate prevented)"
+                  ? "Matched an existing document, so no duplicate was made"
                   : "Draft prepared for review"}
               </strong>
-              <p style={{ margin: "0.35rem 0 0" }}>
-                Vendor: {lastResult.extraction.vendor_name} · Date:{" "}
-                {lastResult.extraction.issue_date} · Total:{" "}
-                {money(
-                  lastResult.extraction.total_amount || "0.00",
-                  lastResult.extraction.currency || b.currency,
-                )}{" "}
-                · Channels:{" "}
-                {(
-                  lastResult.deduplication?.channels || ["mobile_capture"]
-                ).join(", ")}
-              </p>
+              <dl>
+                <dt>Vendor</dt>
+                <dd>{lastResult.extraction.vendor_name || "—"}</dd>
+                <dt>Date</dt>
+                <dd>{lastResult.extraction.issue_date || "—"}</dd>
+                <dt>Total</dt>
+                <dd className="mono">
+                  {lastResult.extraction.total_amount
+                    ? money(
+                        lastResult.extraction.total_amount,
+                        lastResult.extraction.currency || b.currency,
+                      )
+                    : "Not found"}
+                </dd>
+              </dl>
             </div>
-          )}
-        </section>
+          </div>
+        )}
+      </section>
 
-        <section className="panel settings-section">
-          <h2>Recent captured & deduplicated documents</h2>
-          <p className="muted">
-            Documents arriving via mobile camera, upload, supplier portal, or
-            email share one fingerprint so nothing is entered twice.
-          </p>
-          <Table
-            caption="Cross-channel document intake log"
-            rows={
-              Array.isArray(
-                (fingerprints.data as { items?: unknown[] } | undefined)?.items,
-              )
-                ? ((
-                    fingerprints.data as {
-                      items: Array<{
-                        id: string;
-                        vendor_name: string;
-                        doc_number: string;
-                        total_amount: string;
-                        currency: string;
-                        channels: string[];
-                      }>;
-                    }
-                  ).items ?? [])
-                : []
-            }
-            rowKey={(r) => r.id}
-            emptyText="No captured receipts yet."
-            columns={[
-              { label: "Vendor", render: (r) => r.vendor_name || "—" },
-              { label: "Reference", render: (r) => r.doc_number || "—" },
-              {
-                label: "Total",
-                render: (r) => money(r.total_amount, r.currency || b.currency),
-              },
-              {
-                label: "Channels",
-                render: (r) => (
-                  <Badge>{(r.channels || []).join(", ") || "upload"}</Badge>
-                ),
-              },
-            ]}
-          />
-        </section>
-      </div>
+      <section className="panel" aria-labelledby="captured-title">
+        <header className="panel-heading">
+          <div>
+            <h2 id="captured-title">Recent documents</h2>
+            <p className="muted">
+              Receipts from the camera, uploads, supplier portals and email
+              share one fingerprint, so nothing is entered twice.
+            </p>
+          </div>
+        </header>
+        <Table
+          caption="Recent captured documents"
+          rows={documents}
+          rowKey={(r) => r.id}
+          emptyText="No captured receipts yet."
+          columns={[
+            {
+              label: "Vendor",
+              render: (r) => <strong>{r.vendor_name || "—"}</strong>,
+            },
+            { label: "Reference", render: (r) => r.doc_number || "—" },
+            {
+              label: "Total",
+              render: (r) => money(r.total_amount, r.currency || b.currency),
+            },
+            {
+              label: "Channels",
+              render: (r) => (
+                <div className="badges">
+                  {(r.channels?.length ? r.channels : ["upload"]).map((c) => (
+                    <Badge key={c}>{humanize(c)}</Badge>
+                  ))}
+                </div>
+              ),
+            },
+          ]}
+        />
+      </section>
     </>
   );
+}
+
+type CaptureResult = {
+  status?: "extracted" | "not_a_receipt" | "needs_details";
+  message?: string;
+  extraction?: {
+    vendor_name?: string;
+    document_type?: string;
+    issue_date?: string;
+    total_amount?: string;
+    currency?: string;
+    overall_confidence?: string;
+  } | null;
+  deduplication?: {
+    deduplicated?: boolean;
+    channels?: string[];
+    source_draft_id?: string | null;
+  } | null;
+};
+
+type CapturedDocument = {
+  id: string;
+  vendor_name: string;
+  doc_number: string;
+  total_amount: string;
+  currency: string;
+  channels: string[];
+};
+
+function wholeFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+    reader.onerror = () => reject(new Error("The file couldn't be read."));
+    reader.readAsDataURL(file);
+  });
 }
