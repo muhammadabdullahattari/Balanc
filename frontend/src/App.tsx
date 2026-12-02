@@ -42,7 +42,9 @@ import {
   ChevronDown,
   FileSearch,
   Search as SearchIcon,
+  Download,
 } from "lucide-react";
+import { usePwaInstall } from "./lib/pwa";
 import {
   api,
   ApiError,
@@ -308,6 +310,7 @@ function Workspace() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIndex, setPaletteIndex] = useState(0);
+  const pwa = usePwaInstall();
   const [narrow, setNarrow] = useState(
     () =>
       typeof matchMedia !== "undefined" &&
@@ -806,6 +809,16 @@ function Workspace() {
                 >
                   <FileSearch size={18} />
                 </NavLink>
+                {pwa.canInstall && (
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => void pwa.promptInstall()}
+                  >
+                    <Download size={15} />
+                    Install app
+                  </button>
+                )}
                 <button
                   className="icon-button"
                   aria-label={

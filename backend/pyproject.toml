@@ -29,6 +29,7 @@ dependencies = [
     "langchain-core>=0.3.30",
     "matplotlib>=3.11.2",
     "reportlab>=5.1.2",
+    "pypdf>=5,<7",
 ]
 
 [dependency-groups]

@@ -1,10 +1,12 @@
 import { LookupMore } from "./lookup-more";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import {
+  AlertTriangle,
   ArrowUpRight,
   ArrowRight,
+  ShieldCheck,
   Wallet,
   FileCheck2,
   CircleHelp,
@@ -16,6 +18,7 @@ import {
 } from "../components/report-charts";
 import {
   Badge,
+  Button,
   Empty,
   ErrorNotice,
   Field,
@@ -25,12 +28,134 @@ import {
 } from "../components/ui";
 import { today, useBusiness } from "./context";
 
+type InsightLocale = "en" | "ur" | "ur-Latn";
+
+interface CashWarningPayload {
+  status: "healthy" | "warning" | "critical" | "no_cash_accounts";
+  currency: string;
+  current_cash: string;
+  threshold: string;
+  min_cash_buffer: string;
+  payroll_reserve_amount: string;
+  horizon_weeks: number;
+  breach_week: number | null;
+  breach_week_start: string | null;
+  breach_closing_cash: string | null;
+  shortfall_amount: string;
+  summary: string;
+  summaries: Record<InsightLocale, string>;
+  invoices_to_chase: Array<{
+    document_id: string;
+    number: string;
+    party_name: string;
+    due_date: string;
+    days_overdue: number;
+    open_amount: string;
+    action_path: string;
+  }>;
+  bills_to_defer: Array<{
+    document_id: string;
+    number: string;
+    party_name: string;
+    due_date: string;
+    open_amount: string;
+    action_path: string;
+  }>;
+}
+
+interface ExplainMonthPayload {
+  verified_against_ledger: boolean;
+  verification_badge: string;
+  month: string;
+  currency: string;
+  locale: InsightLocale;
+  headline: string;
+  narrative: string;
+  metrics: {
+    revenue: string;
+    expenses: string;
+    net_profit: string;
+    revenue_delta: string;
+    expenses_delta: string;
+    net_profit_delta: string;
+  };
+  citations: Array<{
+    label: string;
+    amount: string;
+    resource_kind: string;
+    resource_id: string;
+    journal_id: string | null;
+    drilldown_path: string;
+  }>;
+}
+
 export function Dashboard() {
   const b = useBusiness();
   const day = today(b.timezone);
   const [start, setStart] = useState(day.slice(0, 7) + "-01");
   const [end, setEnd] = useState(day);
   const [bank, setBank] = useState("");
+  const [insightLocale, setInsightLocale] = useState<InsightLocale>("en");
+  const [editingThreshold, setEditingThreshold] = useState(false);
+  const [bufferInput, setBufferInput] = useState("");
+  const [payrollInput, setPayrollInput] = useState("");
+  const [horizonInput, setHorizonInput] = useState("6");
+
+  const cashWarnings = useQuery({
+    queryKey: [...keys.business(b.id), "cash-warnings", end, insightLocale],
+    retry: false,
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/cash-warnings", {
+          signal,
+          params: {
+            path: { business_id: b.id },
+            query: { as_of: end, locale: insightLocale },
+          },
+        }),
+      ) as unknown as Promise<CashWarningPayload>,
+  });
+
+  const saveWarningPolicy = useMutation({
+    mutationFn: () =>
+      result(
+        api.PATCH("/api/v1/businesses/{business_id}/cash-warnings/policy", {
+          params: { path: { business_id: b.id } },
+          body: {
+            min_cash_buffer: bufferInput || "0.00",
+            payroll_reserve_amount: payrollInput || "0.00",
+            warning_horizon_weeks: Number(horizonInput) || 6,
+            locale: insightLocale,
+            notify_email: true,
+            enabled: true,
+          },
+        }),
+      ),
+    onSuccess: () => {
+      setEditingThreshold(false);
+      void cashWarnings.refetch();
+    },
+  });
+
+  const explainMonth = useQuery({
+    queryKey: [
+      ...keys.business(b.id),
+      "explain-month",
+      end.slice(0, 7),
+      insightLocale,
+    ],
+    retry: false,
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/ai/explain-month", {
+          signal,
+          params: {
+            path: { business_id: b.id },
+            query: { month: end.slice(0, 7), locale: insightLocale },
+          },
+        }),
+      ) as unknown as Promise<ExplainMonthPayload>,
+  });
   const accounts = useQuery({
     queryKey: [...keys.business(b.id), "accounts"],
     queryFn: ({ signal }) =>
@@ -134,13 +259,215 @@ export function Dashboard() {
         </Badge>
       </div>
       <ErrorNotice
-        error={accounts.error || dashboard.error}
+        error={accounts.error || dashboard.error || saveWarningPolicy.error}
         retry={() => {
           if (accounts.error) void accounts.refetch();
           if (dashboard.error && bank && start && end && start <= end)
             void dashboard.refetch();
         }}
       />
+      {(cashWarnings.data?.status || explainMonth.data?.headline) && (
+        <div className="dashboard-grid" style={{ marginBottom: "1.25rem" }}>
+          {explainMonth.data?.headline && (
+            <section
+              className="panel panel-pad"
+              aria-label="Explain this month"
+              dir={insightLocale === "ur" ? "rtl" : "ltr"}
+            >
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">EXPLAIN THIS MONTH</p>
+                  <h2>{explainMonth.data.headline}</h2>
+                </div>
+                <div className="actions" style={{ gap: "0.35rem" }}>
+                  <Badge tone="good">
+                    <ShieldCheck size={13} />{" "}
+                    {explainMonth.data.verification_badge ||
+                      "Verified against your ledger"}
+                  </Badge>
+                </div>
+              </div>
+              <div className="actions" style={{ marginBottom: "0.6rem" }}>
+                {(
+                  [
+                    ["en", "English"],
+                    ["ur-Latn", "Roman Urdu"],
+                    ["ur", "اردو"],
+                  ] as const
+                ).map(([code, label]) => (
+                  <button
+                    key={code}
+                    type="button"
+                    className={`choice-chip${insightLocale === code ? " is-selected" : ""}`}
+                    aria-pressed={insightLocale === code}
+                    onClick={() => setInsightLocale(code)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p style={{ marginBottom: "0.75rem" }}>
+                {explainMonth.data.narrative}
+              </p>
+              {Array.isArray(explainMonth.data.citations) &&
+                explainMonth.data.citations.length > 0 && (
+                  <div>
+                    <p className="eyebrow" style={{ marginBottom: "0.35rem" }}>
+                      CHECK SOURCE LEDGER ENTRIES
+                    </p>
+                    <div className="actions" style={{ flexWrap: "wrap" }}>
+                      {explainMonth.data.citations.map((c) => (
+                        <Link
+                          key={c.resource_id}
+                          to={c.drilldown_path}
+                          className="button secondary"
+                        >
+                          {c.label} <ArrowUpRight size={14} />
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
+            </section>
+          )}
+          {cashWarnings.data?.status && (
+            <section
+              className="panel panel-pad"
+              aria-label="Cash-flow early warning"
+              dir={insightLocale === "ur" ? "rtl" : "ltr"}
+            >
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">CASH-FLOW EARLY WARNING</p>
+                  <h2>
+                    {cashWarnings.data.status === "critical"
+                      ? `Action needed before Week ${cashWarnings.data.breach_week}`
+                      : cashWarnings.data.status === "warning"
+                        ? `Buffer watch in Week ${cashWarnings.data.breach_week}`
+                        : "Cash runway looks steady"}
+                  </h2>
+                </div>
+                <Badge
+                  tone={
+                    cashWarnings.data.status === "healthy" ? "good" : "warning"
+                  }
+                >
+                  {cashWarnings.data.status === "critical" ||
+                  cashWarnings.data.status === "warning" ? (
+                    <AlertTriangle size={13} />
+                  ) : (
+                    <ShieldCheck size={13} />
+                  )}{" "}
+                  {cashWarnings.data.status === "healthy"
+                    ? "Above buffer"
+                    : `Gap ${money(cashWarnings.data.shortfall_amount || "0", cashWarnings.data.currency || b.currency)}`}
+                </Badge>
+              </div>
+              <p style={{ marginBottom: "0.75rem" }}>
+                {cashWarnings.data.summaries?.[insightLocale] ||
+                  cashWarnings.data.summary}
+              </p>
+              {((cashWarnings.data.invoices_to_chase?.length ?? 0) > 0 ||
+                (cashWarnings.data.bills_to_defer?.length ?? 0) > 0) && (
+                <div
+                  className="actions"
+                  style={{ flexWrap: "wrap", marginBottom: "0.75rem" }}
+                >
+                  {(cashWarnings.data.invoices_to_chase || []).map((inv) => (
+                    <Link
+                      key={inv.document_id}
+                      to={inv.action_path}
+                      className="button primary"
+                    >
+                      Chase {inv.number} ({inv.party_name} ·{" "}
+                      {money(
+                        inv.open_amount,
+                        cashWarnings.data?.currency || b.currency,
+                      )}
+                      )
+                    </Link>
+                  ))}
+                  {(cashWarnings.data.bills_to_defer || []).map((bill) => (
+                    <Link
+                      key={bill.document_id}
+                      to={bill.action_path}
+                      className="button secondary"
+                    >
+                      Review bill {bill.number} (
+                      {money(
+                        bill.open_amount,
+                        cashWarnings.data?.currency || b.currency,
+                      )}
+                      )
+                    </Link>
+                  ))}
+                </div>
+              )}
+              {!editingThreshold ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setBufferInput(cashWarnings.data!.min_cash_buffer);
+                    setPayrollInput(cashWarnings.data!.payroll_reserve_amount);
+                    setHorizonInput(String(cashWarnings.data!.horizon_weeks));
+                    setEditingThreshold(true);
+                  }}
+                >
+                  Set buffer &amp; payroll reserve
+                </Button>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    saveWarningPolicy.mutate();
+                  }}
+                >
+                  <div className="form-grid">
+                    <Field
+                      label={`Minimum buffer (${cashWarnings.data.currency})`}
+                    >
+                      <input
+                        value={bufferInput}
+                        onChange={(e) => setBufferInput(e.target.value)}
+                      />
+                    </Field>
+                    <Field
+                      label={`Payroll reserve (${cashWarnings.data.currency})`}
+                    >
+                      <input
+                        value={payrollInput}
+                        onChange={(e) => setPayrollInput(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="Lookahead weeks (1–13)">
+                      <input
+                        type="number"
+                        min={1}
+                        max={13}
+                        value={horizonInput}
+                        onChange={(e) => setHorizonInput(e.target.value)}
+                      />
+                    </Field>
+                  </div>
+                  <div className="actions">
+                    <Button type="submit" busy={saveWarningPolicy.isPending}>
+                      Save thresholds
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setEditingThreshold(false)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </section>
+          )}
+        </div>
+      )}
       {!bank ? (
         <div className="dashboard-grid">
           <div className="panel account-empty">

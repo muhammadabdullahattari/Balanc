@@ -32,6 +32,14 @@ export function Banking() {
   const [bank, setBank] = useState("");
   const [cursor, setCursor] = useState<string | undefined>();
   const [upload, setUpload] = useState(false);
+  const [importMode, setImportMode] = useState<"regional" | "custom">(
+    "regional",
+  );
+  const [bankPreset, setBankPreset] = useState("auto");
+  const [statementFile, setStatementFile] = useState<{
+    name: string;
+    base64: string;
+  } | null>(null);
   const [csv, setCsv] = useState("");
   const [fileError, setFileError] = useState<unknown>();
   const [importBody, setImportBody] =
@@ -76,6 +84,92 @@ export function Banking() {
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
   };
+  const formats = useQuery({
+    queryKey: [...keys.business(b.id), "regional-bank-formats"],
+    enabled: upload,
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/bank-imports/formats", {
+          signal,
+          params: { path },
+        }),
+      ) as Promise<{
+        items: Array<{
+          code: string;
+          name: string;
+          country: string;
+          currency: string;
+          supported_formats: string[];
+        }>;
+      }>,
+  });
+  const regionalPreview = useMutation({
+    mutationFn: async () => {
+      if (!statementFile) throw new Error("Choose a CSV or PDF statement.");
+      return (await result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/bank-imports/parse-statement",
+          {
+            params: { path },
+            body: {
+              account_id: bank,
+              bank_code: bankPreset,
+              filename: statementFile.name,
+              content_base64: statementFile.base64,
+              commit: false,
+            },
+          },
+        ),
+      )) as {
+        bank_code: string;
+        bank_name: string;
+        currency: string;
+        source_format: string;
+        detection_confidence: number;
+        row_count: number;
+        new_row_count: number;
+        skipped_duplicates: number;
+        balance_check: {
+          verified: boolean;
+          checked_transitions: number;
+          mismatches: number;
+        };
+        warnings: string[];
+        rows: Array<{
+          position: number;
+          accounting_date: string;
+          description: string;
+          amount: string;
+        }>;
+      };
+    },
+  });
+  const regionalCommit = useMutation({
+    mutationFn: async () => {
+      if (!statementFile) throw new Error("Choose a CSV or PDF statement.");
+      return result(
+        api.POST(
+          "/api/v1/businesses/{business_id}/bank-imports/parse-statement",
+          {
+            params: { path },
+            body: {
+              account_id: bank,
+              bank_code: bankPreset,
+              filename: statementFile.name,
+              content_base64: statementFile.base64,
+              commit: true,
+            },
+          },
+        ),
+      );
+    },
+    onSuccess: () => {
+      setUpload(false);
+      setStatementFile(null);
+      regionalPreview.reset();
+      refresh();
+    },
+  });
   const preview = useMutation({
     mutationFn: async (node: HTMLFormElement) => {
       const v = new FormData(node);
@@ -274,13 +368,169 @@ export function Banking() {
       <Modal
         open={upload}
         onClose={() => {
-          if (!importing.isPending) setUpload(false);
+          if (!importing.isPending && !regionalCommit.isPending)
+            setUpload(false);
         }}
         title="Import a bank statement"
-        description="Upload a CSV, map its columns, then review the preview before importing."
+        description="Auto-detect Pakistan & Gulf bank CSV/PDF statements (HBL, Meezan, UBL, MCB, Alfalah, SadaPay, NayaPay, Emirates NBD, FAB, Al Rajhi) or map a custom CSV."
       >
-        <ErrorNotice error={fileError || preview.error || importing.error} />
-        {preview.data && importBody ? (
+        <div className="actions" style={{ marginBottom: "0.75rem" }}>
+          <Button
+            type="button"
+            variant={importMode === "regional" ? "primary" : "secondary"}
+            onClick={() => setImportMode("regional")}
+          >
+            Pakistan &amp; Gulf Auto-Detect (CSV / PDF)
+          </Button>
+          <Button
+            type="button"
+            variant={importMode === "custom" ? "primary" : "secondary"}
+            onClick={() => setImportMode("custom")}
+          >
+            Custom CSV Mapping
+          </Button>
+        </div>
+        <ErrorNotice
+          error={
+            fileError ||
+            preview.error ||
+            importing.error ||
+            regionalPreview.error ||
+            regionalCommit.error
+          }
+        />
+        {importMode === "regional" ? (
+          regionalPreview.data ? (
+            <>
+              <div
+                className="actions"
+                style={{ flexWrap: "wrap", marginBottom: "0.75rem" }}
+              >
+                <Badge tone="good">
+                  {regionalPreview.data.bank_name} (
+                  {Math.round(regionalPreview.data.detection_confidence * 100)}%
+                  match)
+                </Badge>
+                <Badge>
+                  {regionalPreview.data.new_row_count} new ·{" "}
+                  {regionalPreview.data.skipped_duplicates} duplicates skipped
+                </Badge>
+                {regionalPreview.data.balance_check.checked_transitions > 0 && (
+                  <Badge
+                    tone={
+                      regionalPreview.data.balance_check.verified
+                        ? "good"
+                        : "warning"
+                    }
+                  >
+                    {regionalPreview.data.balance_check.verified
+                      ? "Running balance verified"
+                      : `${regionalPreview.data.balance_check.mismatches} balance check mismatch(es)`}
+                  </Badge>
+                )}
+              </div>
+              <Table
+                caption="Detected statement preview"
+                rows={regionalPreview.data.rows.slice(0, 50)}
+                rowKey={(r) => String(r.position)}
+                columns={[
+                  { label: "Date", render: (r) => r.accounting_date },
+                  { label: "Description", render: (r) => r.description },
+                  {
+                    label: "Amount",
+                    render: (r) =>
+                      money(
+                        r.amount,
+                        regionalPreview.data?.currency || b.currency,
+                      ),
+                  },
+                ]}
+              />
+              <div className="actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => regionalPreview.reset()}
+                >
+                  Choose another file
+                </Button>
+                <Button
+                  type="button"
+                  disabled={regionalPreview.data.new_row_count === 0}
+                  busy={regionalCommit.isPending}
+                  onClick={() => regionalCommit.mutate()}
+                >
+                  Import {regionalPreview.data.new_row_count} transaction
+                  {regionalPreview.data.new_row_count === 1 ? "" : "s"}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                regionalPreview.mutate();
+              }}
+            >
+              <Field label="Bank format">
+                <select
+                  value={bankPreset}
+                  onChange={(e) => setBankPreset(e.target.value)}
+                >
+                  <option value="auto">
+                    Auto-detect bank (Pakistan &amp; Gulf)
+                  </option>
+                  {(formats.data?.items || []).map((f) => (
+                    <option key={f.code} value={f.code}>
+                      {f.name} ({f.country} · {f.currency})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Bank statement (CSV or PDF)">
+                <input
+                  type="file"
+                  accept=".csv,.pdf,text/csv,application/pdf"
+                  required
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    setFileError(undefined);
+                    if (!file) {
+                      setStatementFile(null);
+                      return;
+                    }
+                    if (file.size > 10 * 1024 * 1024) {
+                      setFileError(
+                        new Error("Choose a statement smaller than 10 MB."),
+                      );
+                      setStatementFile(null);
+                      return;
+                    }
+                    const buf = await file.arrayBuffer();
+                    const bytes = new Uint8Array(buf);
+                    let bin = "";
+                    for (let i = 0; i < bytes.length; i += 8192) {
+                      bin += String.fromCharCode(
+                        ...bytes.subarray(i, i + 8192),
+                      );
+                    }
+                    setStatementFile({
+                      name: file.name,
+                      base64: btoa(bin),
+                    });
+                  }}
+                />
+              </Field>
+              <Button
+                type="submit"
+                disabled={!statementFile}
+                busy={regionalPreview.isPending}
+              >
+                Parse &amp; preview statement
+              </Button>
+            </form>
+          )
+        ) : preview.data && importBody ? (
           <>
             <p>
               {preview.data.rows.length} rows · {preview.data.errors.length}{" "}

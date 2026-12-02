@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -6,9 +6,16 @@ import {
   CheckCircle2,
   FileCheck2,
   Upload,
+  WifiOff,
 } from "lucide-react";
 import { readPicture } from "../components/ai-draft";
 import { api, keys, queryClient, result } from "../api/runtime";
+import {
+  enqueueOfflineReceipt,
+  flushOfflineReceipts,
+  listOfflineReceipts,
+  type OfflineReceiptItem,
+} from "../lib/offline-receipt-queue";
 import {
   Badge,
   Button,
@@ -29,8 +36,66 @@ export function ReceiptCapture() {
   const [projectId, setProjectId] = useState("");
   const [cameraError, setCameraError] = useState("");
   const [streamActive, setStreamActive] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
+  const [offlineQueue, setOfflineQueue] = useState<OfflineReceiptItem[]>([]);
+  const [offlineMessage, setOfflineMessage] = useState("");
+  const [syncingOffline, setSyncingOffline] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  const reloadOfflineQueue = useCallback(async () => {
+    const items = await listOfflineReceipts(b.id);
+    setOfflineQueue(items);
+  }, [b.id]);
+
+  const syncOfflineQueue = useCallback(async () => {
+    setSyncingOffline(true);
+    try {
+      const outcome = await flushOfflineReceipts(b.id, async (item) => {
+        await result(
+          api.POST("/api/v1/businesses/{business_id}/documents/ingest", {
+            params: { path: { business_id: b.id } },
+            body: {
+              channel: "mobile_capture",
+              filename: item.filename,
+              raw_text: item.rawText,
+              content_base64: item.contentBase64,
+              project_id: item.projectId,
+              create_draft: true,
+            } as never,
+          }),
+        );
+      });
+      await reloadOfflineQueue();
+      if (outcome.synced > 0) {
+        setOfflineMessage(
+          `Synced ${outcome.synced} offline receipt${outcome.synced === 1 ? "" : "s"} to your workspace.`,
+        );
+        void queryClient.invalidateQueries({
+          queryKey: [...keys.business(b.id), "document-fingerprints"],
+        });
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  }, [b.id, reloadOfflineQueue]);
+
+  useEffect(() => {
+    void reloadOfflineQueue();
+    const onOnline = () => {
+      setIsOnline(true);
+      void syncOfflineQueue();
+    };
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [reloadOfflineQueue, syncOfflineQueue]);
 
   const projects = useQuery({
     queryKey: [...keys.business(b.id), "projects-capture"],
@@ -124,19 +189,55 @@ export function ReceiptCapture() {
           ? (await readPicture(selectedFile)).data
           : await wholeFile(selectedFile);
       }
-      return (await result(
-        api.POST("/api/v1/businesses/{business_id}/documents/ingest", {
-          params: { path },
-          body: {
-            channel: "mobile_capture",
+      if (!isOnline) {
+        await enqueueOfflineReceipt({
+          businessId: b.id,
+          filename: fname,
+          contentBase64: b64,
+          rawText: notesText,
+          projectId: projectId || null,
+        });
+        await reloadOfflineQueue();
+        setSelectedFile(null);
+        setNotesText("");
+        setOfflineMessage(
+          `Saved "${fname}" offline — it will upload automatically as soon as your signal returns.`,
+        );
+        return { status: "queued_offline" } as CaptureResult;
+      }
+      try {
+        return (await result(
+          api.POST("/api/v1/businesses/{business_id}/documents/ingest", {
+            params: { path },
+            body: {
+              channel: "mobile_capture",
+              filename: fname,
+              raw_text: notesText,
+              content_base64: b64,
+              project_id: projectId || null,
+              create_draft: true,
+            } as never,
+          }),
+        )) as CaptureResult;
+      } catch (err) {
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          await enqueueOfflineReceipt({
+            businessId: b.id,
             filename: fname,
-            raw_text: notesText,
-            content_base64: b64,
-            project_id: projectId || null,
-            create_draft: true,
-          } as never,
-        }),
-      )) as CaptureResult;
+            contentBase64: b64,
+            rawText: notesText,
+            projectId: projectId || null,
+          });
+          await reloadOfflineQueue();
+          setSelectedFile(null);
+          setNotesText("");
+          setOfflineMessage(
+            `Connection dropped — saved "${fname}" in the offline queue for auto-sync.`,
+          );
+          return { status: "queued_offline" } as CaptureResult;
+        }
+        throw err;
+      }
     },
     onSuccess: (data) => {
       if (data.status && data.status !== "extracted") return;
@@ -166,6 +267,35 @@ export function ReceiptCapture() {
       {cameraError && (
         <div className="notice error" role="alert">
           {cameraError}
+        </div>
+      )}
+      {(!isOnline || offlineQueue.length > 0 || offlineMessage) && (
+        <div className="notice" role="status">
+          <WifiOff size={16} aria-hidden="true" />
+          <div style={{ flex: 1 }}>
+            {!isOnline && (
+              <strong>
+                Offline mode — receipts queue safely on this device.{" "}
+              </strong>
+            )}
+            {offlineQueue.length > 0 && (
+              <span>
+                {offlineQueue.length} receipt
+                {offlineQueue.length === 1 ? "" : "s"} waiting for signal.{" "}
+              </span>
+            )}
+            {offlineMessage ? <span>{offlineMessage}</span> : null}
+          </div>
+          {isOnline && offlineQueue.length > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              busy={syncingOffline}
+              onClick={() => void syncOfflineQueue()}
+            >
+              Sync now
+            </Button>
+          )}
         </div>
       )}
       <ErrorNotice error={captureMutation.error} />
@@ -293,7 +423,8 @@ export function ReceiptCapture() {
 
         {lastResult &&
         lastResult.status &&
-        lastResult.status !== "extracted" ? (
+        lastResult.status !== "extracted" &&
+        lastResult.status !== "queued_offline" ? (
           <div className="notice warning-notice" role="alert">
             <AlertTriangle size={18} aria-hidden="true" />
             <div>
@@ -379,7 +510,7 @@ export function ReceiptCapture() {
 }
 
 type CaptureResult = {
-  status?: "extracted" | "not_a_receipt" | "needs_details";
+  status?: "extracted" | "not_a_receipt" | "needs_details" | "queued_offline";
   message?: string;
   extraction?: {
     vendor_name?: string;

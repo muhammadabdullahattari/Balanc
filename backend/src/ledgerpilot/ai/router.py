@@ -5,12 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import Field
 from sqlalchemy import text
 
@@ -3004,3 +3004,236 @@ def get_ai_page_cost_analytics(
 
     authorize(db, user, business_id)
     return summarize_business_page_costs(db, business_id)
+
+
+@router.get("/businesses/{business_id}/ai/explain-month")
+def explain_month_verified(
+    business_id: UUID,
+    request: Request,
+    user: Identity,
+    db: DB,
+    month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+    locale: Literal["en", "ur", "ur-Latn"] = Query(default="en"),
+) -> dict[str, Any]:
+    """'AI You Can Check': Ledger-verified monthly summary with clickable drill-down citations."""
+    from calendar import monthrange
+
+    from ledgerpilot.tenancy.service import get_business
+
+    authorize(db, user, business_id)
+    business = get_business(db, business_id)
+    settings: Settings = request.app.state.settings
+
+    today_dt = date.today()
+    if month:
+        y_str, m_str = month.split("-")
+        year, mon = int(y_str), int(m_str)
+        if not 1 <= mon <= 12:
+            raise DomainError("ERR_VALIDATION", "Month must be YYYY-MM.", 422)
+    else:
+        year, mon = today_dt.year, today_dt.month
+
+    month_start = date(year, mon, 1)
+    month_end = date(year, mon, monthrange(year, mon)[1])
+    prev_end = month_start - timedelta(days=1)
+    prev_start = prev_end.replace(day=1)
+
+    def _period_activity(start_d: date, end_d: date) -> dict[UUID, dict[str, Any]]:
+        rows = (
+            db.execute(
+                text(
+                    """
+                    SELECT a.id AS account_id,
+                           a.code,
+                           a.name,
+                           a.kind,
+                           COALESCE(SUM(jl.debit), 0) AS total_debit,
+                           COALESCE(SUM(jl.credit), 0) AS total_credit,
+                           (ARRAY_AGG(j.id ORDER BY j.accounting_date DESC, j.id DESC))[1]
+                             AS sample_journal_id
+                    FROM app.journal_lines jl
+                    JOIN app.journals j
+                      ON j.business_id = jl.business_id AND j.id = jl.journal_id
+                    JOIN app.accounts a
+                      ON a.business_id = jl.business_id AND a.id = jl.account_id
+                    WHERE jl.business_id = :bid
+                      AND j.status = 'posted'
+                      AND j.accounting_date BETWEEN :start_d AND :end_d
+                      AND a.kind IN ('income', 'expense')
+                    GROUP BY a.id, a.code, a.name, a.kind
+                    """
+                ),
+                {"bid": business_id, "start_d": start_d, "end_d": end_d},
+            )
+            .mappings()
+            .all()
+        )
+        out: dict[UUID, dict[str, Any]] = {}
+        for r in rows:
+            aid = UUID(str(r["account_id"]))
+            dr = Decimal(str(r["total_debit"] or 0))
+            cr = Decimal(str(r["total_credit"] or 0))
+            net = (cr - dr) if r["kind"] == "income" else (dr - cr)
+            out[aid] = {
+                "account_id": str(aid),
+                "code": str(r["code"]),
+                "name": str(r["name"]),
+                "kind": str(r["kind"]),
+                "amount": net.quantize(Decimal("0.01")),
+                "sample_journal_id": (
+                    str(r["sample_journal_id"]) if r["sample_journal_id"] else None
+                ),
+            }
+        return out
+
+    curr = _period_activity(month_start, month_end)
+    prev = _period_activity(prev_start, prev_end)
+
+    revenue = sum(
+        (v["amount"] for v in curr.values() if v["kind"] == "income"), Decimal("0.00")
+    ).quantize(Decimal("0.01"))
+    prior_revenue = sum(
+        (v["amount"] for v in prev.values() if v["kind"] == "income"), Decimal("0.00")
+    ).quantize(Decimal("0.01"))
+    expenses = sum(
+        (v["amount"] for v in curr.values() if v["kind"] == "expense"), Decimal("0.00")
+    ).quantize(Decimal("0.01"))
+    prior_expenses = sum(
+        (v["amount"] for v in prev.values() if v["kind"] == "expense"), Decimal("0.00")
+    ).quantize(Decimal("0.01"))
+    net_profit = (revenue - expenses).quantize(Decimal("0.01"))
+    prior_net_profit = (prior_revenue - prior_expenses).quantize(Decimal("0.01"))
+
+    all_ids = set(curr.keys()) | set(prev.keys())
+    movers: list[dict[str, Any]] = []
+    for aid in all_ids:
+        c = curr.get(aid)
+        p = prev.get(aid)
+        meta = c or p
+        assert meta is not None
+        c_amt = c["amount"] if c else Decimal("0.00")
+        p_amt = p["amount"] if p else Decimal("0.00")
+        delta = (c_amt - p_amt).quantize(Decimal("0.01"))
+        if delta == Decimal("0.00") and c_amt == Decimal("0.00"):
+            continue
+        movers.append(
+            {
+                "account_id": meta["account_id"],
+                "account_code": meta["code"],
+                "account_name": meta["name"],
+                "kind": meta["kind"],
+                "current_amount": f"{c_amt:.2f}",
+                "prior_amount": f"{p_amt:.2f}",
+                "delta": f"{delta:+.2f}",
+                "sample_journal_id": (c or p or {}).get("sample_journal_id"),
+                "drilldown_path": (
+                    f"/ledger?account={meta['account_id']}"
+                    f"&from={month_start.isoformat()}&to={month_end.isoformat()}"
+                ),
+            }
+        )
+    movers.sort(key=lambda m: -abs(Decimal(m["delta"])))
+    top_movers = movers[:5]
+
+    month_label = month_start.strftime("%Y-%m")
+    cur = business.currency
+    if locale == "ur":
+        headline = f"{month_label}: خالص منافع {cur} {net_profit:,.2f}"
+        fallback_narrative = (
+            f"{month_label} میں کل آمدنی {cur} {revenue:,.2f} "
+            f"(پچھلا مہینہ {cur} {prior_revenue:,.2f}) اور کل اخراجات {cur} {expenses:,.2f} "
+            f"(پچھلا مہینہ {cur} {prior_expenses:,.2f}) رہے۔ "
+            f"خالص منافع {cur} {net_profit:,.2f} ہے (پچھلا مہینہ {cur} {prior_net_profit:,.2f})۔"
+        )
+    elif locale == "ur-Latn":
+        headline = f"{month_label}: Net profit {cur} {net_profit:,.2f}"
+        fallback_narrative = (
+            f"{month_label} mein total revenue {cur} {revenue:,.2f} "
+            f"(pichla mahina {cur} {prior_revenue:,.2f}) aur total expenses {cur} {expenses:,.2f} "
+            f"(pichla mahina {cur} {prior_expenses:,.2f}) rahay. "
+            f"Net profit {cur} {net_profit:,.2f} hai (pichla mahina {cur} {prior_net_profit:,.2f})."
+        )
+    else:
+        headline = f"{month_label}: Net profit {cur} {net_profit:,.2f}"
+        fallback_narrative = (
+            f"In {month_label}, posted revenue was {cur} {revenue:,.2f} "
+            f"(prior month {cur} {prior_revenue:,.2f}) and expenses were {cur} {expenses:,.2f} "
+            f"(prior month {cur} {prior_expenses:,.2f}), yielding net profit of "
+            f"{cur} {net_profit:,.2f} (prior month {cur} {prior_net_profit:,.2f})."
+        )
+
+    metrics = {
+        "revenue": f"{revenue:.2f}",
+        "prior_revenue": f"{prior_revenue:.2f}",
+        "revenue_delta": f"{(revenue - prior_revenue):+.2f}",
+        "expenses": f"{expenses:.2f}",
+        "prior_expenses": f"{prior_expenses:.2f}",
+        "expenses_delta": f"{(expenses - prior_expenses):+.2f}",
+        "net_profit": f"{net_profit:.2f}",
+        "prior_net_profit": f"{prior_net_profit:.2f}",
+        "net_profit_delta": f"{(net_profit - prior_net_profit):+.2f}",
+    }
+
+    citations = [
+        {
+            "label": f"{m['account_code']} {m['account_name']} ({m['delta']} {cur})",
+            "amount": m["current_amount"],
+            "resource_kind": "account",
+            "resource_id": m["account_id"],
+            "journal_id": m["sample_journal_id"],
+            "drilldown_path": m["drilldown_path"],
+        }
+        for m in top_movers
+    ]
+
+    fallback_payload = {
+        "month": month_label,
+        "currency": cur,
+        "locale": locale,
+        "headline": headline,
+        "narrative": fallback_narrative,
+        "metrics": metrics,
+        "top_movers": top_movers,
+    }
+
+    narrative = fallback_narrative
+    try:
+        adapter = _guarded_adapter(db, business_id, settings)
+        if adapter.is_configured():
+            lang_hint = (
+                "Urdu script (اردو)"
+                if locale == "ur"
+                else ("Roman Urdu" if locale == "ur-Latn" else "plain English")
+            )
+            res = adapter.generate_structured(
+                feature_id="AI-01",
+                system_prompt=(
+                    f"Explain this month's ledger numbers concisely in {lang_hint}. "
+                    "Return JSON with field 'narrative'. Use ONLY numbers present in the input."
+                ),
+                user_prompt=json.dumps(fallback_payload),
+                fallback_payload={"narrative": fallback_narrative},
+                text_fields=frozenset({"narrative"}),
+            )
+            narrative = _checked_text(
+                res.structured.get("narrative"),
+                fallback_payload,
+                fallback_narrative,
+            )
+    except DomainError:
+        narrative = fallback_narrative
+
+    return {
+        "verified_against_ledger": True,
+        "verification_badge": "Verified against your ledger",
+        "month": month_label,
+        "period_start": month_start.isoformat(),
+        "period_end": month_end.isoformat(),
+        "currency": cur,
+        "locale": locale,
+        "headline": headline,
+        "narrative": narrative,
+        "metrics": metrics,
+        "top_movers": top_movers,
+        "citations": citations,
+    }

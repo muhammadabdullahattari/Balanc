@@ -295,6 +295,72 @@ def import_csv(business_id: UUID, data: CSVImport, identity: Identity, db: DB) -
     return service.import_csv(db, identity, business_id, data)
 
 
+@router.get("/bank-imports/formats")
+def regional_bank_formats(business_id: UUID, identity: Identity, db: DB) -> dict[str, Any]:
+    from ledgerpilot.banking.regional_parsers import list_bank_profiles
+
+    authorize(db, identity, business_id)
+    return {"items": list_bank_profiles()}
+
+
+@router.post("/bank-imports/parse-statement")
+def parse_regional_statement_endpoint(
+    business_id: UUID,
+    body: dict[str, Any],
+    identity: Identity,
+    db: DB,
+) -> dict[str, Any]:
+    """Auto-detect & parse a Pakistan/Gulf CSV or PDF bank statement (preview or commit)."""
+    import base64
+
+    account_raw = str(body.get("account_id") or "").strip()
+    if not account_raw:
+        raise DomainError("ERR_VALIDATION", "Select a bank account first.", 422)
+    try:
+        account_id = UUID(account_raw)
+    except ValueError:
+        raise DomainError("ERR_VALIDATION", "Invalid bank account identifier.", 422) from None
+
+    bank_code = str(body.get("bank_code") or "auto").strip().lower()
+    filename = str(body.get("filename") or "statement.csv").strip()[:160]
+    commit = bool(body.get("commit", False))
+
+    content_b64 = body.get("content_base64")
+    content_text = body.get("content_text")
+    if isinstance(content_b64, str) and content_b64.strip():
+        try:
+            raw_bytes = base64.b64decode(content_b64.strip(), validate=True)
+        except Exception:
+            raise DomainError("ERR_VALIDATION", "Invalid base64 statement payload.", 422) from None
+    elif isinstance(content_text, str) and content_text.strip():
+        raw_bytes = content_text.encode("utf-8")
+    else:
+        raise DomainError(
+            "ERR_STATEMENT_EMPTY",
+            "Provide either content_text (CSV) or content_base64 (CSV/PDF).",
+            422,
+        )
+
+    return service.parse_or_import_regional_statement(
+        db,
+        identity,
+        business_id,
+        account_id=account_id,
+        content_bytes=raw_bytes,
+        filename=filename,
+        bank_code=bank_code,
+        commit=commit,
+    )
+
+
+@router.get("/bank-rules/auto-learn-suggestions")
+def auto_learn_rule_suggestions(business_id: UUID, identity: Identity, db: DB) -> dict[str, Any]:
+    from ledgerpilot.banking.suggestions import review_auto_learn_suggestions
+
+    authorize(db, identity, business_id, {"owner", "accountant", "bookkeeper", "reviewer"})
+    return review_auto_learn_suggestions(db, business_id)
+
+
 @router.get("/bank-imports", response_model=Page[BankImportRead])
 def imports(
     business_id: UUID,

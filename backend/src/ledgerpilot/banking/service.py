@@ -186,6 +186,130 @@ def import_csv(
     return {"id": str(item.id), "reimport": False, "created": len(new_rows)}
 
 
+def parse_or_import_regional_statement(
+    db: Session,
+    who: Principal,
+    bid: UUID,
+    *,
+    account_id: UUID,
+    content_bytes: bytes,
+    filename: str = "",
+    bank_code: str = "auto",
+    commit: bool = False,
+) -> dict[str, Any]:
+    """Preview or commit a Pakistan/Gulf CSV or PDF bank statement into bank_imports."""
+    from ledgerpilot.banking.regional_parsers import parse_regional_statement
+
+    authorize(db, who, bid, {"owner", "accountant", "bookkeeper"})
+    business = get_business(db, bid, lock=commit)
+    ops.account(db, bid, account_id, {"asset", "liability"}, plain=True)
+
+    parsed = parse_regional_statement(
+        content_bytes=content_bytes,
+        filename=filename,
+        bank_code=bank_code,
+    )
+    import_limit(db, bid, {"rows": parsed["rows"], "errors": []})
+
+    for r in parsed["rows"]:
+        ops.money(format(abs(Decimal(r["amount"])), "f"), business)
+
+    ext_ids = [r["external_id"] for r in parsed["rows"] if r.get("external_id")]
+    existing_ids: set[str] = set()
+    if ext_ids:
+        existing_ids = {
+            str(eid)
+            for eid in db.scalars(
+                select(BankRow.external_id).where(
+                    BankRow.business_id == bid,
+                    BankRow.account_id == account_id,
+                    BankRow.external_id.in_(ext_ids),
+                )
+            )
+            if eid is not None
+        }
+
+    duplicate_count = sum(1 for r in parsed["rows"] if r["external_id"] in existing_ids)
+    if not commit:
+        return {
+            **parsed,
+            "committed": False,
+            "import_id": None,
+            "created": 0,
+            "skipped_duplicates": duplicate_count,
+            "new_row_count": len(parsed["rows"]) - duplicate_count,
+        }
+
+    mapping_meta = {
+        "parser": "regional_statement",
+        "bank_code": parsed["bank_code"],
+        "source_format": parsed["source_format"],
+        "filename": filename[:160],
+    }
+    old = db.scalar(
+        select(BankImport).where(
+            BankImport.business_id == bid,
+            BankImport.account_id == account_id,
+            BankImport.file_hash == parsed["file_hash"],
+        )
+    )
+    if old:
+        return {
+            **parsed,
+            "committed": True,
+            "reimport": True,
+            "import_id": str(old.id),
+            "created": 0,
+            "skipped_duplicates": len(parsed["rows"]),
+            "new_row_count": 0,
+        }
+
+    item = BankImport(
+        business_id=bid,
+        account_id=account_id,
+        file_hash=parsed["file_hash"],
+        mapping=mapping_meta,
+        row_count=len(parsed["rows"]),
+    )
+    db.add(item)
+    db.flush()
+
+    new_rows: list[dict[str, Any]] = []
+    seen_in_file: set[str] = set()
+    skipped = 0
+    for row in parsed["rows"]:
+        ext_id = row["external_id"]
+        if ext_id in existing_ids or ext_id in seen_in_file:
+            skipped += 1
+            continue
+        seen_in_file.add(ext_id)
+        new_rows.append(
+            {
+                "business_id": bid,
+                "import_id": item.id,
+                "account_id": account_id,
+                "position": row["position"],
+                "accounting_date": datetime.fromisoformat(row["accounting_date"]).date(),
+                "description": row["description"],
+                "amount": Decimal(row["amount"]),
+                "raw": row["raw"],
+                "external_id": ext_id,
+            }
+        )
+    if new_rows:
+        db.execute(insert(BankRow).values(new_rows))
+    record(db, who.user.id, "bank.imported", bid, item.id)
+    return {
+        **parsed,
+        "committed": True,
+        "reimport": False,
+        "import_id": str(item.id),
+        "created": len(new_rows),
+        "skipped_duplicates": skipped,
+        "new_row_count": len(new_rows),
+    }
+
+
 def bank_row(db: Session, bid: UUID, rid: UUID) -> BankRow:
     row = db.scalar(select(BankRow).where(BankRow.business_id == bid, BankRow.id == rid))
     if not row:

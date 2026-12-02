@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, result } from "../api/runtime";
-import { Camera, CheckCircle2, Upload } from "lucide-react";
+import { Camera, CheckCircle2, Sparkles, Upload } from "lucide-react";
 import {
   Badge,
   Button,
@@ -58,6 +58,55 @@ export function SwipeReview() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [ofxText, setOfxText] = useState("");
   const [ofxResult, setOfxResult] = useState<string | null>(null);
+  const [dragX, setDragX] = useState(0);
+  const dragStartRef = useRef<number | null>(null);
+
+  const autoLearnQuery = useQuery({
+    queryKey: ["auto-learn-rules", id],
+    retry: false,
+    queryFn: async () =>
+      (await result(
+        api.GET(
+          "/api/v1/businesses/{business_id}/bank-rules/auto-learn-suggestions",
+          { params: { path: { business_id: id } } },
+        ),
+      )) as {
+        items: Array<{
+          descriptor: string;
+          suggested_contains: string;
+          category: string;
+          account_id: string | null;
+          account_name: string;
+          sample_count: number;
+          prompt: string;
+        }>;
+      },
+  });
+
+  const createAutoRule = useMutation({
+    mutationFn: async (s: {
+      suggested_contains: string;
+      account_id: string;
+      account_name: string;
+    }) =>
+      result(
+        api.POST("/api/v1/businesses/{business_id}/bank-rules", {
+          params: { path: { business_id: id } },
+          body: {
+            name: `Auto: ${s.suggested_contains.slice(0, 60)}`,
+            contains: s.suggested_contains.slice(0, 120),
+            account_id: s.account_id,
+            priority: 100,
+          },
+        }),
+      ),
+    onSuccess: (_data, vars) => {
+      setStatusMessage(
+        `Saved draft rule for "${vars.suggested_contains}" → ${vars.account_name}. Review or activate it anytime in Rules.`,
+      );
+      void autoLearnQuery.refetch();
+    },
+  });
 
   const queueQuery = useQuery({
     queryKey: ["review-queue", id],
@@ -99,6 +148,7 @@ export function SwipeReview() {
       setNote("");
       // Decisions are saved on the server, so the next item comes from a fresh read.
       void queueQuery.refetch();
+      void autoLearnQuery.refetch();
     },
   });
 
@@ -160,7 +210,9 @@ export function SwipeReview() {
         }
       />
 
-      <ErrorNotice error={queueQuery.error || decide.error} />
+      <ErrorNotice
+        error={queueQuery.error || decide.error || createAutoRule.error}
+      />
       {statusMessage ? (
         <p className="notice success" role="status">
           <CheckCircle2 size={16} aria-hidden="true" />
@@ -168,12 +220,102 @@ export function SwipeReview() {
         </p>
       ) : null}
 
+      {(autoLearnQuery.data?.items || []).filter((s) => s.account_id).length >
+      0 ? (
+        <section
+          className="panel panel-pad"
+          aria-label="Suggested categorization rules"
+        >
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">AUTO-LEARNED RULES</p>
+              <h2>Save repeated merchant choices as a rule</h2>
+            </div>
+            <Badge tone="good">
+              <Sparkles size={13} /> Verified from your past approvals
+            </Badge>
+          </div>
+          <div className="actions" style={{ flexWrap: "wrap" }}>
+            {(autoLearnQuery.data?.items || [])
+              .filter((s): s is typeof s & { account_id: string } =>
+                Boolean(s.account_id),
+              )
+              .slice(0, 3)
+              .map((s) => (
+                <Button
+                  key={`${s.descriptor}-${s.account_id}`}
+                  type="button"
+                  variant="secondary"
+                  busy={createAutoRule.isPending}
+                  onClick={() => createAutoRule.mutate(s)}
+                >
+                  {s.prompt} ({s.sample_count}x)
+                </Button>
+              ))}
+          </div>
+        </section>
+      ) : null}
+
       {current ? (
         <section
           className="panel review-card"
           aria-labelledby="review-card-title"
           key={current.bank_row_id}
+          style={{
+            transform: dragX
+              ? `translateX(${Math.max(-120, Math.min(120, dragX))}px) rotate(${dragX * 0.03}deg)`
+              : undefined,
+            transition:
+              dragStartRef.current === null ? "transform 160ms ease" : "none",
+            touchAction: "pan-y",
+          }}
+          onPointerDown={(e) => {
+            if (
+              (e.target as HTMLElement).closest("button,input,textarea,select")
+            ) {
+              return;
+            }
+            dragStartRef.current = e.clientX;
+            setDragX(0);
+          }}
+          onPointerMove={(e) => {
+            if (dragStartRef.current === null) return;
+            setDragX(e.clientX - dragStartRef.current);
+          }}
+          onPointerUp={() => {
+            if (dragStartRef.current === null) return;
+            const delta = dragX;
+            dragStartRef.current = null;
+            setDragX(0);
+            if (decide.isPending || queueQuery.isFetching) return;
+            if (delta > 85) {
+              decide.mutate({
+                bankRowId: current.bank_row_id,
+                action: selectedCategory ? "reclassify" : "approve",
+                category: selectedCategory || current.suggested_category,
+              });
+            } else if (delta < -85) {
+              decide.mutate({
+                bankRowId: current.bank_row_id,
+                action: "skip",
+              });
+            }
+          }}
+          onPointerCancel={() => {
+            dragStartRef.current = null;
+            setDragX(0);
+          }}
         >
+          <p
+            className="muted"
+            style={{ fontSize: "0.8rem", marginBottom: "0.5rem" }}
+          >
+            {dragX > 40
+              ? "Release to approve & categorize →"
+              : dragX < -40
+                ? "← Release to skip for later"
+                : "Tip: Swipe right to approve, or swipe left to skip."}
+          </p>
           <header className="review-card-head">
             <div>
               {current.skipped ? <Badge>Skipped earlier</Badge> : null}

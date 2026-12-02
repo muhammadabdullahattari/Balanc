@@ -1,7 +1,7 @@
 {
   "scope": "Static frontend call-site/contract inventory; not runtime acceptance",
-  "call_sites": 363,
-  "distinct_operations": 312,
+  "call_sites": 372,
+  "distinct_operations": 318,
   "operations": [
     {
       "file": "App.tsx",
@@ -410,6 +410,21 @@
     },
     {
       "file": "features/banking.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/bank-imports/formats"
+    },
+    {
+      "file": "features/banking.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/bank-imports/parse-statement"
+    },
+    {
+      "file": "features/banking.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/bank-imports/parse-statement"
+    },
+    {
+      "file": "features/banking.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/bank-imports/preview"
     },
@@ -667,6 +682,21 @@
       "file": "features/controlled-posting.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/bank-rules/{rule_id}/controlled-posting"
+    },
+    {
+      "file": "features/dashboard.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/cash-warnings"
+    },
+    {
+      "file": "features/dashboard.tsx",
+      "method": "PATCH",
+      "path": "/api/v1/businesses/{business_id}/cash-warnings/policy"
+    },
+    {
+      "file": "features/dashboard.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/ai/explain-month"
     },
     {
       "file": "features/dashboard.tsx",
@@ -1510,6 +1540,11 @@
     },
     {
       "file": "features/receipt-capture.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/documents/ingest"
+    },
+    {
+      "file": "features/receipt-capture.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/projects"
     },
@@ -1752,6 +1787,16 @@
       "file": "features/settings.tsx",
       "method": "GET",
       "path": "/api/v1/auth/me"
+    },
+    {
+      "file": "features/swipe-review.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/bank-rules/auto-learn-suggestions"
+    },
+    {
+      "file": "features/swipe-review.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/bank-rules"
     },
     {
       "file": "features/swipe-review.tsx",

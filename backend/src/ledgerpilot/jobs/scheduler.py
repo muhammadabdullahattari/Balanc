@@ -29,6 +29,7 @@ ScheduledJobKind = Literal[
     "accrual_day1_reversal",
     "flux_day1_analysis",
     "document_chase_24h",
+    "cash_flow_early_warning",
 ]
 
 DEFAULT_CRON_BY_KIND: dict[ScheduledJobKind, str] = {
@@ -37,6 +38,7 @@ DEFAULT_CRON_BY_KIND: dict[ScheduledJobKind, str] = {
     "accrual_day1_reversal": "5 0 1 * *",
     "flux_day1_analysis": "15 0 1 * *",
     "document_chase_24h": "0 */6 * * *",
+    "cash_flow_early_warning": "0 7 * * *",
 }
 
 
@@ -57,6 +59,11 @@ def compute_next_run(
     local_now = (from_dt or datetime.now(UTC)).astimezone(tz)
     if job_kind == "document_chase_24h":
         return (local_now + timedelta(hours=6)).astimezone(UTC)
+    if job_kind == "cash_flow_early_warning":
+        target = local_now.replace(hour=7, minute=0, second=0, microsecond=0)
+        if target <= local_now:
+            target = target + timedelta(days=1)
+        return target.astimezone(UTC)
     year = local_now.year + (1 if local_now.month == 12 else 0)
     month = 1 if local_now.month == 12 else local_now.month + 1
     if job_kind == "accrual_month_end_scan":
@@ -599,6 +606,14 @@ def dispatch_scheduled_job(
 
     if job_kind == "document_chase_24h":
         count, summary = _run_document_chase_scheduled(db, settings, business_id, actor_id)
+        return "completed", count, summary
+
+    if job_kind == "cash_flow_early_warning":
+        from ledgerpilot.notifications.cash_warning import run_cash_warning_scheduled
+
+        count, summary = run_cash_warning_scheduled(
+            db, settings, business_id, actor_id, today_local
+        )
         return "completed", count, summary
 
     raise ValueError(f"Unsupported scheduled job kind: {job_kind}")

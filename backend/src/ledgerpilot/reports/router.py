@@ -902,3 +902,36 @@ def materialized_balances(
     authorize(db, identity, business_id)
     balances_map = service.get_materialized_balances(db, business_id)
     return {str(aid): str(amount) for aid, amount in balances_map.items()}
+
+
+@router.get("/cash-warnings")
+def cash_flow_early_warnings(
+    business_id: UUID,
+    identity: Identity,
+    db: DB,
+    as_of: date | None = None,
+    locale: Literal["en", "ur", "ur-Latn"] | None = None,
+) -> dict[str, Any]:
+    """Evaluate 13-week cash forecast against buffer & payroll thresholds with chase/defer items."""
+    from ledgerpilot.notifications.cash_warning import evaluate_cash_warnings
+
+    authorize(db, identity, business_id)
+    return evaluate_cash_warnings(db, business_id, as_of=as_of, locale=locale)
+
+
+@router.patch("/cash-warnings/policy")
+def update_cash_warning_policy(
+    business_id: UUID,
+    body: dict[str, Any],
+    identity: Identity,
+    db: DB,
+) -> dict[str, Any]:
+    """Update per-workspace cash-flow early warning thresholds and daily worker alerts."""
+    from ledgerpilot.notifications.cash_warning import (
+        CashWarningPolicyUpdate,
+        upsert_cash_warning_policy,
+    )
+
+    authorize(db, identity, business_id, {"owner", "accountant"})
+    parsed = CashWarningPolicyUpdate.model_validate(body)
+    return upsert_cash_warning_policy(db, business_id, identity.user.id, parsed)

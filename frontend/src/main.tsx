@@ -1,10 +1,12 @@
 import React, { lazy, Suspense, useCallback, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { openPickersOnClick } from "./pickers";
+import { registerServiceWorker } from "./lib/pwa";
 import { returningDevice } from "./returning";
 import "./styles.css";
 
 openPickersOnClick();
+registerServiceWorker();
 
 const App = lazy(() => import("./App"));
 const LandingShell = lazy(() => import("./features/landing-shell"));
