@@ -1,11 +1,15 @@
 # Allow only inputs required to build the runtime image.
 **
 !Dockerfile
+!Dockerfile.ocr
+!Dockerfile.worker
 !pyproject.toml
 !uv.lock
 !README.md
 !alembic.ini
 !docker-entrypoint.sh
+!scripts/
+!scripts/start_worker.sh
 !migrations/
 !migrations/**
 !src/
