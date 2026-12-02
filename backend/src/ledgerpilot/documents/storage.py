@@ -159,7 +159,10 @@ def get_s3_client(settings: Settings):  # type: ignore[no-untyped-def]
         aws_access_key_id=ak,
         aws_secret_access_key=sk,
         use_ssl=settings.s3_use_ssl,
-        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": settings.s3_addressing_style},
+        ),
     )
 
 

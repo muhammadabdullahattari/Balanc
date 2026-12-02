@@ -146,6 +146,7 @@ class Settings(BaseSettings):
     s3_access_key_id: SecretStr | None = None
     s3_secret_access_key: SecretStr | None = None
     s3_use_ssl: bool = True
+    s3_addressing_style: Literal["auto", "path", "virtual"] = "path"
     evidence_max_bytes: int = Field(default=26214400, ge=1, le=26214400)
     clamav_host: str = "127.0.0.1"
     clamav_port: int = Field(default=3310, ge=1, le=65535)
