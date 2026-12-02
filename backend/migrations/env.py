@@ -40,9 +40,7 @@ if existing_conn is not None and not getattr(existing_conn, "closed", False):
         if type_ == "table":
             if getattr(object, "schema", None) != "app":
                 return False
-            if reflected and compare_to is None:
-                return False
-            return True
+            return not (reflected and compare_to is None)
         elif type_ in ("index", "foreign_key_constraint", "unique_constraint"):
             return False
         return True
@@ -62,12 +60,16 @@ if existing_conn is not None and not getattr(existing_conn, "closed", False):
         context.run_migrations()
 else:
     values = read_values(ROOT / ".env")
+    x_args = context.get_x_argument(as_dictionary=True)
+    x_runtime = (x_args.get("runtime_role") or "").strip()
     url = (
         config.get_main_option("sqlalchemy.url")
         or os.environ.get("MIGRATION_DATABASE_URL")
         or values.get("MIGRATION_DATABASE_URL")
     )
-    runtime = os.environ.get("APP_DB_USER") or values.get("APP_DB_USER", "ledgerpilot_app")
+    runtime = (
+        x_runtime or os.environ.get("APP_DB_USER") or values.get("APP_DB_USER", "ledgerpilot_app")
+    )
     migrator = os.environ.get("MIGRATION_DB_USER") or values.get(
         "MIGRATION_DB_USER", "ledgerpilot_migrator"
     )
@@ -111,8 +113,8 @@ else:
             # setup (scripts/move_to_restricted_roles.py); keep them. Otherwise one
             # identity does everything, as the service did before that move.
             separated = (
-                os.environ.get("APP_DB_USER")
-                and os.environ.get("MIGRATION_DB_USER")
+                bool(x_runtime or os.environ.get("APP_DB_USER"))
+                and (bool(x_runtime) or bool(os.environ.get("MIGRATION_DB_USER")))
                 and db_user == migrator
                 and runtime != migrator
             )
@@ -212,9 +214,7 @@ else:
             if type_ == "table":
                 if getattr(object, "schema", None) != "app":
                     return False
-                if reflected and compare_to is None:
-                    return False
-                return True
+                return not (reflected and compare_to is None)
             elif type_ in ("index", "foreign_key_constraint", "unique_constraint"):
                 return False
             return True

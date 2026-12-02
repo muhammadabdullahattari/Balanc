@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     whatsapp_default_recipient: str = ""
     groq_api_key: SecretStr | None = None
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_llm_model: str = "llama-3.3-70b-versatile"
+    groq_llm_model: str = "openai/gpt-oss-120b"
     groq_stt_model: str = "whisper-large-v3-turbo"
     # Reads pictures for AI drafting (form filling); text-only requests use groq_llm_model.
     groq_vision_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
