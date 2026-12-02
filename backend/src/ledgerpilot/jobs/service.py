@@ -232,12 +232,15 @@ def fail_job(
         "failed_at": datetime.now().isoformat(),
     }
     outcome = db.execute(
-        text("SELECT app.fail_background_job(:id, :token, CAST(:err AS jsonb), :delay)"),
+        text(
+            "SELECT app.fail_background_job("
+            ":id, :token, CAST(:err AS jsonb), CAST(:delay AS numeric))"
+        ),
         {
             "id": job_id,
             "token": worker_token,
             "err": json.dumps(err),
-            "delay": delay,
+            "delay": Decimal(str(delay)),
         },
     ).scalar()
     return str(outcome)

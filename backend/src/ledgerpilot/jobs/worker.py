@@ -265,13 +265,18 @@ class BackgroundWorker:
             return 0
 
     def _pump_janitor_once(self) -> None:
+        if self.settings.rate_redis_url is not None:
+            return
         try:
             from ledgerpilot.observability.janitor import prune_expired_rate_limit_buckets
 
             with self.sessions.begin() as db:
                 prune_expired_rate_limit_buckets(db, window_seconds=3600)
         except Exception as exc:
-            logger.warning("Rate limit janitor failed: %s", exc)
+            if "InsufficientPrivilege" in type(exc).__name__ or "permission denied" in str(exc):
+                logger.debug("Rate limit janitor skipped under restricted DB role: %s", exc)
+            else:
+                logger.warning("Rate limit janitor failed: %s", exc)
 
     def run(self) -> None:
         """Main worker loop with graceful termination handling and auxiliary pumps."""
@@ -308,8 +313,12 @@ class BackgroundWorker:
                 for q in self.queues:
                     if not self.running:
                         break
-                    while self.running and self.process_one(q):
-                        acted = True
+                    try:
+                        while self.running and self.process_one(q):
+                            acted = True
+                    except Exception as exc:
+                        logger.error("Queue %s poll failed: %s", q, exc)
+                        self.last_error = f"queue:{q}:{type(exc).__name__}"
 
                 if self.with_scheduler and self.running:
                     now_mono = time.monotonic()

@@ -445,3 +445,24 @@ def test_ocr_allows_railway_private_hostname_and_rejects_public_hosts() -> None:
             ocr_service_url="http://evil.example.com:8071/extract",
             ocr_service_token=token,
         )
+
+
+def test_fail_job_casts_backoff_delay_to_numeric() -> None:
+    from decimal import Decimal
+
+    from ledgerpilot.jobs import service as jobs_service
+
+    db = MagicMock()
+    db.execute.return_value.scalar.return_value = "queued"
+    outcome = jobs_service.fail_job(
+        db,
+        uuid4(),
+        uuid4(),
+        "ERR_UNKNOWN_KIND",
+        "Unknown kind",
+        attempts=2,
+    )
+    assert outcome == "queued"
+    sql_arg, params_arg = db.execute.call_args.args
+    assert "CAST(:delay AS numeric)" in str(sql_arg)
+    assert isinstance(params_arg["delay"], Decimal)
