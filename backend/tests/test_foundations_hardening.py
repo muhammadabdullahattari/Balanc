@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import secrets
 import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -409,3 +410,38 @@ def test_bulk_ingestion_records_honest_zero_progress_and_queues_chunks(
     assert res["throughput_pages_per_sec"] == 0.0
     assert res["queued_chunks"] == 4
     assert sum(enqueued_chunks) == 1000
+
+
+def test_ocr_allows_railway_private_hostname_and_rejects_public_hosts() -> None:
+    token = "a" * 36
+    valid = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url="postgresql+psycopg://ledgerpilot_app:pw@postgres-1i3l.railway.internal:5432/ledgerpilot",
+        app_db_user="ledgerpilot_app",
+        require_restricted_db_role=True,
+        session_signing_key="x" * 40,
+        mfa_encryption_key=Fernet.generate_key().decode(),
+        evidence_encryption_key=Fernet.generate_key().decode(),
+        export_signing_private_key=secrets.token_hex(32),
+        ocr_enabled=True,
+        ocr_service_url="http://balanc-ocr.railway.internal:8071/extract",
+        ocr_service_token=token,
+    )
+    assert valid.ocr_enabled is True
+
+    with pytest.raises(ValueError, match="local private extraction endpoint"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            database_url="postgresql+psycopg://ledgerpilot_app:pw@postgres-1i3l.railway.internal:5432/ledgerpilot",
+            app_db_user="ledgerpilot_app",
+            require_restricted_db_role=True,
+            session_signing_key="x" * 40,
+            mfa_encryption_key=Fernet.generate_key().decode(),
+            evidence_encryption_key=Fernet.generate_key().decode(),
+            export_signing_private_key=secrets.token_hex(32),
+            ocr_enabled=True,
+            ocr_service_url="http://evil.example.com:8071/extract",
+            ocr_service_token=token,
+        )

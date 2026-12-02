@@ -165,8 +165,25 @@ def get_s3_client(settings: Settings):  # type: ignore[no-untyped-def]
 
 def upload_to_s3(settings: Settings, key: str, local_path: Path) -> None:
     try:
+        from botocore.exceptions import ClientError as S3ClientError  # type: ignore[import-untyped]
+    except ImportError:
+        S3ClientError = Exception
+
+    try:
         client = get_s3_client(settings)
-        client.upload_file(str(local_path), settings.s3_bucket, key)
+        try:
+            client.upload_file(str(local_path), settings.s3_bucket, key)
+        except S3ClientError as exc:
+            code = (
+                exc.response.get("Error", {}).get("Code", "")
+                if hasattr(exc, "response") and isinstance(exc.response, dict)
+                else ""
+            )
+            if code in {"NoSuchBucket", "404"}:
+                client.create_bucket(Bucket=settings.s3_bucket)
+                client.upload_file(str(local_path), settings.s3_bucket, key)
+            else:
+                raise
     except Exception as exc:
         logger.error("Failed to upload object to S3: %s", exc)
         raise DomainError(
@@ -176,7 +193,7 @@ def upload_to_s3(settings: Settings, key: str, local_path: Path) -> None:
 
 def fetch_from_s3(settings: Settings, key: str, dest_path: Path) -> bool:
     try:
-        from botocore.exceptions import ClientError  # type: ignore[import-untyped]
+        from botocore.exceptions import ClientError
     except ImportError:
         return False
 
@@ -465,6 +482,8 @@ def get_tenant_envelope(
     raw_dek = unwrap_tenant_dek(settings, wrapped_dek_ciphertext)
     tenant_cipher = Fernet(raw_dek)
     target = path(settings, key)
+    if not target.exists() and settings.evidence_storage_backend == "s3":
+        fetch_from_s3(settings, key, target)
     if not target.exists():
         raise DomainError("ERR_STORAGE_UNAVAILABLE", "Evidence blob not found.", 503)
     raw = target.read_bytes()

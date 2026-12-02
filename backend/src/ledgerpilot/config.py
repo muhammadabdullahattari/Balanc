@@ -524,9 +524,18 @@ class Settings(BaseSettings):
                 raise ValueError("Export signing key must be 32 bytes encoded as hex")
         if self.ocr_enabled:
             ocr_url = urlsplit(self.ocr_service_url)
+            ocr_host = (ocr_url.hostname or "").lower()
+            allowed_ocr_host = ocr_host in {
+                "127.0.0.1",
+                "localhost",
+                "ocr",
+            } or (
+                ocr_host.endswith(".railway.internal")
+                and len(ocr_host) > len(".railway.internal")
+            )
             if (
                 ocr_url.scheme != "http"
-                or ocr_url.hostname not in {"127.0.0.1", "localhost", "ocr"}
+                or not allowed_ocr_host
                 or ocr_url.path != "/extract"
                 or ocr_url.username
                 or ocr_url.password
