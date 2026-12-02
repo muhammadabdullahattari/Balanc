@@ -148,8 +148,12 @@ class Settings(BaseSettings):
     s3_use_ssl: bool = True
     s3_addressing_style: Literal["auto", "path", "virtual"] = "path"
     evidence_max_bytes: int = Field(default=26214400, ge=1, le=26214400)
+    malware_scan_provider: Literal["clamav", "cloudmersive"] = "clamav"
     clamav_host: str = "127.0.0.1"
     clamav_port: int = Field(default=3310, ge=1, le=65535)
+    cloudmersive_api_key: SecretStr | None = None
+    cloudmersive_base_url: str = "https://api.cloudmersive.com"
+    cloudmersive_timeout_seconds: float = Field(default=20.0, gt=1.0, le=60.0)
     ocr_enabled: bool = False
     ocr_service_url: str = "http://127.0.0.1:8071/extract"
     ocr_service_token: SecretStr | None = None
@@ -551,6 +555,22 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Local OCR requires a private service token of at least 32 characters"
                 )
+        if self.malware_scan_provider == "cloudmersive":
+            cm_url = urlsplit(self.cloudmersive_base_url.strip())
+            if (
+                cm_url.scheme != "https"
+                or not cm_url.hostname
+                or cm_url.username
+                or cm_url.password
+                or cm_url.query
+                or cm_url.fragment
+            ):
+                raise ValueError("Cloudmersive malware scanner requires an explicit HTTPS base URL")
+            if (
+                self.cloudmersive_api_key is None
+                or not self.cloudmersive_api_key.get_secret_value().strip()
+            ):
+                raise ValueError("Cloudmersive malware scanner requires CLOUDMERSIVE_API_KEY")
         if bool(self.session_previous_signing_key) != bool(self.session_previous_key_id):
             raise ValueError("Previous JWT key and key ID must be configured together")
         if self.session_previous_key_id == self.jwt_key_id:

@@ -466,3 +466,94 @@ def test_fail_job_casts_backoff_delay_to_numeric() -> None:
     sql_arg, params_arg = db.execute.call_args.args
     assert "CAST(:delay AS numeric)" in str(sql_arg)
     assert isinstance(params_arg["delay"], Decimal)
+
+
+def test_cloudmersive_scanner_verdicts_and_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import urllib.request
+
+    from ledgerpilot.documents import storage as storage_mod
+
+    cm_settings = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url="postgresql+psycopg://ledgerpilot_app:pw@postgres-1i3l.railway.internal:5432/ledgerpilot",
+        app_db_user="ledgerpilot_app",
+        require_restricted_db_role=True,
+        session_signing_key="x" * 40,
+        mfa_encryption_key=Fernet.generate_key().decode(),
+        evidence_encryption_key=Fernet.generate_key().decode(),
+        export_signing_private_key=secrets.token_hex(32),
+        malware_scan_provider="cloudmersive",
+        cloudmersive_api_key="test-cm-key-1234",
+    )
+
+    class FakeResp:
+        def __init__(self, payload: bytes, status: int = 200) -> None:
+            self._buf = io.BytesIO(payload)
+            self.status = status
+
+        def read(self, n: int = -1) -> bytes:
+            return self._buf.read(n)
+
+        def __enter__(self) -> FakeResp:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    def make_opener(payload: bytes, status: int = 200) -> Any:
+        class FakeOpener:
+            def open(self, req: urllib.request.Request, timeout: float = 10.0) -> FakeResp:
+                assert req.full_url == "https://api.cloudmersive.com/virus/scan/file"
+                assert req.get_header("Apikey") == "test-cm-key-1234"
+                assert b'name="inputFile"' in (req.data or b"")
+                return FakeResp(payload, status=status)
+
+        return lambda *_handlers: FakeOpener()
+
+    monkeypatch.setattr(
+        urllib.request,
+        "build_opener",
+        make_opener(b'{"CleanResult": true, "FoundViruses": null}'),
+    )
+    assert storage_mod.scan(b"%PDF-1.4 clean", cm_settings) == "Cloudmersive VirusScan/v1"
+
+    monkeypatch.setattr(
+        urllib.request,
+        "build_opener",
+        make_opener(
+            b'{"CleanResult": false, '
+            b'"FoundViruses": [{"FileName": "upload.bin", "VirusName": "Eicar"}]}'
+        ),
+    )
+    with pytest.raises(DomainError) as malware_err:
+        storage_mod.scan(b"eicar-bytes", cm_settings)
+    assert malware_err.value.code == "ERR_MALWARE"
+    assert malware_err.value.status == 422
+
+    monkeypatch.setattr(
+        urllib.request,
+        "build_opener",
+        make_opener(b'{"Unexpected": true}'),
+    )
+    with pytest.raises(DomainError) as bad_err:
+        storage_mod.scan(b"ambiguous", cm_settings)
+    assert bad_err.value.code == "ERR_SCAN_UNAVAILABLE"
+    assert bad_err.value.status == 503
+
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            database_url="postgresql+psycopg://ledgerpilot_app:pw@postgres-1i3l.railway.internal:5432/ledgerpilot",
+            app_db_user="ledgerpilot_app",
+            require_restricted_db_role=True,
+            session_signing_key="x" * 40,
+            mfa_encryption_key=Fernet.generate_key().decode(),
+            evidence_encryption_key=Fernet.generate_key().decode(),
+            export_signing_private_key=secrets.token_hex(32),
+            malware_scan_provider="cloudmersive",
+            cloudmersive_api_key="test-cm-key-1234",
+            cloudmersive_base_url="http://insecure.example.com",
+        )

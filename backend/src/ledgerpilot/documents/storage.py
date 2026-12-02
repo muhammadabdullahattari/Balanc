@@ -4,11 +4,14 @@ Supports chunked encryption, S3 shared object storage, and replica-safe operatio
 """
 
 import hashlib
+import json
 import logging
 import os
 import socket
 import struct
 import time
+import urllib.error
+import urllib.request
 from collections.abc import AsyncIterator, Iterable, Iterator
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -26,8 +29,91 @@ ENVELOPE_MAGIC = b"LPENV1"
 logger = logging.getLogger(__name__)
 
 
+def scan_cloudmersive(content: bytes, settings: Settings) -> str:
+    """Scan bounded bytes via Cloudmersive stateless HTTPS Virus Scan API."""
+    api_key = (
+        settings.cloudmersive_api_key.get_secret_value().strip().strip("'\"")
+        if settings.cloudmersive_api_key is not None
+        else ""
+    )
+    if not api_key:
+        raise DomainError("ERR_SCAN_UNAVAILABLE", "The malware scanner is not configured.", 503)
+
+    boundary = f"----LedgerPilotScan{uuid4().hex}"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="inputFile"; filename="upload.bin"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("ascii") + content + f"\r\n--{boundary}--\r\n".encode("ascii")
+
+    endpoint = settings.cloudmersive_base_url.rstrip("/") + "/virus/scan/file"
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        method="POST",
+        headers={
+            "Apikey": api_key,
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+            "User-Agent": "LedgerPilot-Scanner/1.0",
+        },
+    )
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args: object, **kwargs: object) -> None:
+            return None
+
+    try:
+        opener = urllib.request.build_opener(NoRedirect())
+        with opener.open(req, timeout=float(settings.cloudmersive_timeout_seconds)) as resp:
+            if getattr(resp, "status", 200) != 200:
+                raise DomainError(
+                    "ERR_SCAN_UNAVAILABLE", "Scanner response could not be verified.", 503
+                )
+            raw = resp.read(65537)
+        if len(raw) > 65536:
+            raise DomainError("ERR_SCAN_UNAVAILABLE", "Scanner response exceeded size cap.", 503)
+        data = json.loads(raw.decode("utf-8"))
+    except DomainError:
+        raise
+    except (
+        urllib.error.HTTPError,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
+        logger.warning("Cloudmersive malware scan failed: %s", type(exc).__name__)
+        raise DomainError(
+            "ERR_SCAN_UNAVAILABLE", "The cloud malware scanner is unavailable.", 503
+        ) from None
+
+    if not isinstance(data, dict):
+        raise DomainError("ERR_SCAN_UNAVAILABLE", "Scanner response could not be verified.", 503)
+
+    clean = data.get("CleanResult")
+    viruses = data.get("FoundViruses")
+    if clean is False or (isinstance(viruses, list) and len(viruses) > 0):
+        raise DomainError("ERR_MALWARE", "The upload was rejected by malware scanning.", 422)
+    if clean is True and (viruses is None or (isinstance(viruses, list) and len(viruses) == 0)):
+        return "Cloudmersive VirusScan/v1"
+    raise DomainError(
+        "ERR_SCAN_UNAVAILABLE", "Upload scanning did not confirm a clean result.", 503
+    )
+
+
 def scan_stream(stream: Iterable[bytes], settings: Settings) -> str:
-    """Stream chunks to clamd zINSTREAM without buffering the full file in RAM."""
+    """Scan a byte stream via configured malware provider (ClamAV or Cloudmersive)."""
+    if settings.malware_scan_provider == "cloudmersive":
+        buf = bytearray()
+        for chunk in stream:
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > settings.evidence_max_bytes:
+                raise DomainError("ERR_FILE_SIZE", "Upload exceeds the configured cap.", 413)
+        return scan_cloudmersive(bytes(buf), settings)
+
     deadline = time.monotonic() + SCAN_DEADLINE_SECONDS
 
     def remaining() -> float:
@@ -86,7 +172,9 @@ def scan_stream(stream: Iterable[bytes], settings: Settings) -> str:
 
 
 def scan(content: bytes, settings: Settings) -> str:
-    """Obtain version and positive INSTREAM verdict in one clamd IDSESSION."""
+    """Scan full content bytes via the configured malware scanning provider."""
+    if settings.malware_scan_provider == "cloudmersive":
+        return scan_cloudmersive(content, settings)
 
     def chunk_iter() -> Iterator[bytes]:
         for start in range(0, len(content), CHUNK_SIZE):
