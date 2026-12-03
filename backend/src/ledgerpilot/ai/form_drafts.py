@@ -17,7 +17,8 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
 from pydantic import Field, ValidationError, model_validator
 from sqlalchemy import select
 
@@ -326,10 +327,11 @@ def document_prompt(
 def draft_form(
     business_id: UUID,
     payload: FormDraftRequest,
+    request: Request,
     user: Identity,
     db: DB,
     settings: Annotated[Settings, Depends(get_settings)],
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     """Read a request or picture into a draft for one form. Nothing is saved."""
     roles = (
         {"owner", "accountant"}
@@ -417,10 +419,17 @@ def draft_form(
         policy_version=policy.version if policy else 1,
     )
     if empty:
-        raise DomainError(
-            "ERR_AI_DRAFT_EMPTY",
-            "The AI could not find anything to fill in. Describe it in more detail, or use a "
-            "clearer picture.",
-            422,
+        # Returned rather than raised: raising would roll back the AI run recorded
+        # above, and the model was used, so it must count against the budget.
+        return JSONResponse(
+            {
+                "error": {
+                    "code": "ERR_AI_DRAFT_EMPTY",
+                    "message": "The AI could not find anything to fill in. Describe it in "
+                    "more detail, or use a clearer picture.",
+                },
+                "request_id": getattr(request.state, "request_id", None),
+            },
+            status_code=422,
         )
     return {"form": payload.form, "draft": json.loads(json.dumps(draft)), "notes": notes}

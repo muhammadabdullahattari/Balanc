@@ -280,3 +280,34 @@ async def test_an_account_can_be_corrected_until_it_is_used(
             f"{url}/{income}", json={"active": False, "expected_version": 1}
         )
         assert inactive.status_code == 200 and inactive.json()["active"] is False
+
+
+@REAL
+async def test_an_empty_draft_still_counts_against_the_ai_budget(
+    client: httpx.AsyncClient,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from uuid import UUID
+
+    from sqlalchemy import text
+
+    from ledgerpilot.database import set_context
+
+    await new_identity(client)
+    bid = await new_business(client)
+    user = UUID((await client.get("/api/v1/auth/me")).json()["id"])
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(form_drafts, "_adapter", fake_groq({"accounts": []}, []))
+    reply = await client.post(
+        f"/api/v1/businesses/{bid}/ai/form-drafts",
+        json={"form": "accounts", "instruction": "nothing useful"},
+    )
+    assert reply.status_code == 422
+    assert reply.json()["error"]["code"] == "ERR_AI_DRAFT_EMPTY"
+    app = client._transport.app  # type: ignore[attr-defined]
+    with app.state.sessions.begin() as db:
+        set_context(db, user, UUID(bid))
+        runs = db.execute(
+            text("SELECT count(*) FROM app.ai_runs WHERE business_id = :b"), {"b": bid}
+        ).scalar_one()
+    assert runs == 1, "the model was used, so the run must be recorded"
