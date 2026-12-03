@@ -384,9 +384,7 @@ def bulk_chase_clients(
                 f"Requested by: {identity.user.email}"
             ),
             tag="firm_bulk_chase",
-            idempotency_key=(
-                f"bulk-chase:{bid}:{date.today().isoformat()}:{uuid4().hex[:6]}"
-            ),
+            idempotency_key=(f"bulk-chase:{bid}:{date.today().isoformat()}:{uuid4().hex[:6]}"),
         )
         if ok:
             queued += 1

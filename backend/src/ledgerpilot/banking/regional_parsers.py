@@ -650,9 +650,7 @@ def parse_regional_pdf_text(
             if raw_txns and not re.search(r"\d+\.\d{2}", line) and len(line.strip()) < 140:
                 extra = re.sub(r"\s+", " ", line.strip())
                 if extra and not extra.lower().startswith(("date ", "posting date", "trans date")):
-                    raw_txns[-1]["description"] = (
-                        f"{raw_txns[-1]['description']} {extra}"[:1000]
-                    )
+                    raw_txns[-1]["description"] = f"{raw_txns[-1]['description']} {extra}"[:1000]
             continue
 
         dt = _parse_date(m.group("dt"), profile.date_formats)
@@ -737,11 +735,7 @@ def parse_regional_pdf_text(
                     amount = -abs(amt_val)
         else:
             amt_val, amt_dc, amt_raw = row_nums[0]
-            amount = (
-                -abs(amt_val)
-                if amt_dc == "DR" or amt_raw.startswith(("-", "("))
-                else amt_val
-            )
+            amount = -abs(amt_val) if amt_dc == "DR" or amt_raw.startswith(("-", "(")) else amt_val
 
         if amount is None or amount == Decimal("0.00"):
             continue

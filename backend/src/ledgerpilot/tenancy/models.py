@@ -25,6 +25,8 @@ class Business(Base):
     basis: Mapped[str] = mapped_column(String(10))
     fiscal_month: Mapped[int] = mapped_column(default=1)
     jurisdiction: Mapped[str] = mapped_column(String(100))
+    # Seller tax registration (NTN/STRN, VAT TRN) printed on regional tax returns.
+    seller_tax_number: Mapped[str | None] = mapped_column(String(64))
     policy_version: Mapped[int] = mapped_column(default=1)
     version: Mapped[int] = mapped_column(default=0)
 

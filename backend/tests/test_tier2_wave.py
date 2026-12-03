@@ -331,9 +331,9 @@ def test_ai_vision_discovers_active_model_when_static_candidates_are_decommissio
             return (
                 200,
                 {},
-                json.dumps(
-                    {"data": [{"id": "qwen/qwen3.9-vision-32b", "active": True}]}
-                ).encode("utf-8"),
+                json.dumps({"data": [{"id": "qwen/qwen3.9-vision-32b", "active": True}]}).encode(
+                    "utf-8"
+                ),
             )
         body = json.loads(req.data.decode("utf-8"))
         requested_models.append(body["model"])
