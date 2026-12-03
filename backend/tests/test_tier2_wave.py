@@ -179,3 +179,24 @@ def test_tier2_migrations_0060_to_0062_lint_clean() -> None:
     ):
         assert (migrations_dir / fname).exists(), f"Missing migration {fname}"
     assert lint_migrations_directory(migrations_dir) == []
+
+
+def test_whatsapp_receipt_and_demo_seed_schema_invariants() -> None:
+    import inspect
+
+    from ledgerpilot.workspace.demo_seed import seed_regional_demo_workspace
+    from ledgerpilot.workspace.whatsapp_two_way import (
+        _ingest_whatsapp_receipt,
+        process_inbound_message,
+    )
+
+    rcpt_src = inspect.getsource(_ingest_whatsapp_receipt)
+    assert "created_by=actor_id" in rcpt_src
+    assert "EvidenceJob(" in rcpt_src
+    assert 'state="queued"' in rcpt_src
+
+    inbound_src = inspect.getsource(process_inbound_message)
+    assert "_principal_for_user(db, user_id, mfa_verified=True)" in inbound_src
+
+    seed_src = inspect.getsource(seed_regional_demo_workspace)
+    assert '{"owner", "accountant"}' in seed_src

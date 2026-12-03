@@ -116,7 +116,7 @@ def seed_regional_demo_workspace(
     data: DemoSeedInput,
 ) -> dict[str, Any]:
     """Idempotently load a realistic Pakistan (PKR) or Gulf (AED) SME demo dataset."""
-    authorize(db, who, bid, {"owner"})
+    authorize(db, who, bid, {"owner", "accountant"}, posting=True)
     business = get_business(db, bid)
 
     existing_journals = int(
@@ -334,19 +334,27 @@ def seed_regional_demo_workspace(
         ),
     )
 
-    # 7. Seed a low-stock trader inventory item (idempotent on SKU)
+    # 7. Seed a low-stock trader inventory item (idempotent on SKU + warehouse)
     sku = f"DEMO-{prefix}-SKU-01"
+    ucost = Decimal("14500.00") if is_pk else Decimal("650.00")
+    qty = Decimal("4.0000")
+    val = (qty * ucost).quantize(Decimal("0.01"))
+    layers = [{"qty": f"{qty:.4f}", "unit_cost": f"{ucost:.6f}"}]
     db.execute(
         text(
             """
             INSERT INTO app.p4_inventory_items (
-                id, business_id, sku, name, unit_of_measure,
-                quantity_on_hand, unit_cost, reorder_point, reorder_quantity, category
+                id, business_id, sku, name, warehouse_location, costing_method,
+                currency, quantity_on_hand, unit_cost, total_valuation,
+                fifo_layers, reorder_point, reorder_quantity,
+                preferred_supplier_id, sku_barcode, actor
             ) VALUES (
-                :id, :bid, :sku, :name, 'pcs',
-                4, :cost, 12, 25, :cat
+                :id, :bid, :sku, :name, 'MAIN', 'fifo',
+                :cur, :qty, :ucost, :val,
+                CAST(:layers AS jsonb), 12, 25,
+                :sup, :sku, :actor
             )
-            ON CONFLICT (business_id, sku) DO NOTHING
+            ON CONFLICT (business_id, sku, warehouse_location) DO NOTHING
             """
         ),
         {
@@ -354,8 +362,13 @@ def seed_regional_demo_workspace(
             "bid": bid,
             "sku": sku,
             "name": "Thermal POS Receipt Printer" if is_pk else "Enterprise Barcode Scanner",
-            "cost": Decimal("14500.00") if is_pk else Decimal("650.00"),
-            "cat": "Hardware",
+            "cur": business.currency,
+            "qty": qty,
+            "ucost": ucost,
+            "val": val,
+            "layers": json.dumps(layers),
+            "sup": supp_1,
+            "actor": who.user.email,
         },
     )
 

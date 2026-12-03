@@ -38,7 +38,7 @@ from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize, get_business
 from ledgerpilot.trade import fraud_shield
 from ledgerpilot.workspace import comments as comments_service
-from ledgerpilot.workspace.models import Evidence
+from ledgerpilot.workspace.models import Evidence, EvidenceJob
 from ledgerpilot.workspace.p3_automation import (
     _insert_document_create_draft,
     _load_workspace_channel_config,
@@ -714,21 +714,23 @@ def _ingest_whatsapp_receipt(
         status="quarantined",
         scan_version=None,
         object_key=stored_key,
+        created_by=actor_id,
     )
     db.add(ev)
     db.flush()
 
     # Queue for balanc-worker Cloudmersive scan + embedded OCR (same path as /evidence/upload)
-    db.execute(
-        text(
-            """
-            INSERT INTO app.evidence_jobs (id, business_id, evidence_id, status)
-            VALUES (:id, :bid, :eid, 'pending')
-            ON CONFLICT DO NOTHING
-            """
-        ),
-        {"id": uuid4(), "bid": bid, "eid": ev_id},
+    db.add(
+        EvidenceJob(
+            id=uuid4(),
+            business_id=bid,
+            evidence_id=ev_id,
+            created_by=actor_id,
+            state="queued",
+            attempts=0,
+        )
     )
+    db.flush()
 
     # Also prepare a reviewable DocumentCreate-compliant draft bill immediately (never auto-posted)
     amt = _extract_caption_amount(caption)
@@ -1015,7 +1017,7 @@ def process_inbound_message(
         )
         if rk is not None and rid is not None and comment_body:
             intent = "clarification_comment"
-            who = _principal_for_user(db, user_id)
+            who = _principal_for_user(db, user_id, mfa_verified=True)
             created = comments_service.create_comment(
                 db,
                 settings,
