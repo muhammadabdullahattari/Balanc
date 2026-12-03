@@ -3721,74 +3721,94 @@ input[type="radio"] {
    Later rules here refine the base system above; keep component rules below.
    ========================================================================== */
 :root {
+  /* Counting House: the red cloth-bound bahi-khata ledger, khadi paper, saffron thread. */
   font-family:
-    "Segoe UI Variable Text",
-    "Segoe UI",
-    system-ui,
-    -apple-system,
-    "Helvetica Neue",
-    sans-serif;
-  --font-display:
-    "Iowan Old Style", "Charter", "Palatino Linotype", Georgia, serif;
-  --canvas: #f4f2ee;
-  --surface: #fffefc;
-  --surface-alt: #eef1f6;
-  --surface-sunken: #f7f6f2;
-  --ink: #142033;
-  --muted: #56627a;
-  --line: #e1e4ea;
-  --line-strong: #cdd3dd;
-  --control-line: #a3adbd;
-  --accent: #23477a;
-  --accent-hover: #183459;
-  --accent-soft: #e8eefa;
-  --accent-ring: color-mix(in srgb, var(--accent) 22%, transparent);
-  --positive: #0e7c66;
-  --positive-soft: #e2f3ee;
-  --gold: #c3902f;
-  --danger: #b4323c;
-  --danger-soft: #fdf0f0;
-  --warning: #8a5a12;
-  --warning-soft: #fbf1df;
-  --shadow-sm: 0 1px 2px rgb(20 32 51 / 6%);
-  --shadow: 0 1px 2px rgb(20 32 51 / 5%), 0 8px 24px -12px rgb(20 32 51 / 14%);
+    "Schibsted Grotesk Variable", "Schibsted Grotesk", "Segoe UI", sans-serif;
+  --font-display: "Gloock", "Iowan Old Style", Georgia, serif;
+  --mono: "Fragment Mono", "Cascadia Mono", Consolas, monospace;
+  --canvas: #f2e8d5;
+  --surface: #fbf6eb;
+  --surface-alt: #ecdfc6;
+  --surface-sunken: #f5ecdb;
+  --ink: #23150f;
+  --muted: #6d5849;
+  --line: #e3d4b9;
+  --line-strong: #cdb894;
+  --control-line: #a38867;
+  --accent: #8f1d1d;
+  --accent-hover: #6c1313;
+  --accent-soft: #f4ddd3;
+  --accent-ring: color-mix(in srgb, var(--saffron) 45%, transparent);
+  --saffron: #e3a32b;
+  --saffron-soft: #f8e6bd;
+  --positive: #2f6b45;
+  --positive-soft: #dfe9d4;
+  --gold: var(--saffron);
+  --ochre: #b5761a;
+  --danger: #a3330a;
+  --danger-soft: #fae2d3;
+  --warning: #8d5e05;
+  --warning-soft: #f7e6b9;
+  --chart-income: #2f6b45;
+  --chart-expense: #d08a1c;
+  --chart-net: #2b3a67;
+  --shadow-sm: 0 1px 0 rgb(69 37 18 / 8%);
+  --shadow: 0 1px 0 rgb(69 37 18 / 7%), 0 10px 24px -16px rgb(69 37 18 / 28%);
   --shadow-lift:
-    0 2px 4px rgb(20 32 51 / 6%), 0 18px 36px -16px rgb(20 32 51 / 24%);
-  --shadow-lg: 0 30px 80px -24px rgb(16 26 44 / 42%);
-  --radius: 16px;
-  --radius-control: 10px;
-  --rail: #13223a;
-  --rail-2: #0e1a2e;
-  --rail-hover: #1f3352;
-  --rail-active: #e3ecfa;
-  --rail-accent: #e2b45c;
-  --duration: 180ms;
-  --ease: cubic-bezier(0.22, 0.8, 0.28, 1);
+    0 2px 0 rgb(69 37 18 / 8%), 0 18px 34px -18px rgb(69 37 18 / 38%);
+  --shadow-lg: 0 34px 80px -26px rgb(43 16 8 / 55%);
+  --radius: 6px;
+  --radius-control: 4px;
+  --rail: #4d1010;
+  --rail-2: #2e0909;
+  --rail-ink: #fbefd9;
+  --rail-muted: #e7c9ad;
+  --rail-line: #74302a;
+  --rail-hover: rgb(255 236 200 / 9%);
+  --rail-active: #f8e8c6;
+  --rail-accent: #f0b43c;
+  --paper-rule: rgb(143 29 29 / 5%);
+  --margin-rule: rgb(194 65 12 / 26%);
+  --duration: 200ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.25, 1);
+  color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --canvas: #0f1726;
-  --surface: #172234;
-  --surface-alt: #213049;
-  --surface-sunken: #131d2d;
-  --ink: #f2efe8;
-  --muted: #a9b6cc;
-  --line: #2c3b54;
-  --line-strong: #3b4d6b;
-  --control-line: #6d81a1;
-  --accent: #a9c7f7;
-  --accent-hover: #c6dbff;
-  --accent-soft: #22365a;
-  --positive: #6fd3b8;
-  --positive-soft: #163a35;
-  --danger: #ffadb4;
-  --danger-soft: #3d252b;
-  --warning: #efc377;
-  --warning-soft: #3a2f1c;
-  --rail: #0c1524;
-  --rail-2: #09111e;
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 30%);
-  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 28px -14px rgb(0 0 0 / 60%);
-  --shadow-lift: 0 2px 4px rgb(0 0 0 / 30%), 0 20px 40px -18px rgb(0 0 0 / 70%);
+  /* The same ledger by lamp light: saffron takes the lead. */
+  --canvas: #14100d;
+  --surface: #1e1713;
+  --surface-alt: #2a2019;
+  --surface-sunken: #18120f;
+  --ink: #f5e9d5;
+  --muted: #bca68d;
+  --line: #3a2d24;
+  --line-strong: #4f3e31;
+  --control-line: #7c6552;
+  --accent: #f0b43c;
+  --accent-hover: #f7c96a;
+  --accent-soft: #3a2b13;
+  --saffron: #f0b43c;
+  --saffron-soft: #3a2b13;
+  --positive: #8fc79d;
+  --positive-soft: #1d3324;
+  --ochre: #e0a54b;
+  --danger: #ff8f5e;
+  --danger-soft: #3d2117;
+  --warning: #f0c35a;
+  --warning-soft: #352a14;
+  --chart-income: #8fc79d;
+  --chart-expense: #f0b43c;
+  --chart-net: #a9b8ef;
+  --rail: #110b09;
+  --rail-2: #0b0706;
+  --rail-line: #3b2a21;
+  --rail-active: #f0b43c;
+  --paper-rule: rgb(240 180 60 / 4%);
+  --margin-rule: rgb(255 143 94 / 22%);
+  --shadow-sm: 0 1px 0 rgb(0 0 0 / 35%);
+  --shadow: 0 1px 0 rgb(0 0 0 / 35%), 0 12px 28px -16px rgb(0 0 0 / 70%);
+  --shadow-lift: 0 2px 0 rgb(0 0 0 / 35%), 0 22px 40px -18px rgb(0 0 0 / 80%);
+  color-scheme: dark;
 }
 
 /* Type */
@@ -5125,4 +5145,823 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .badge.danger {
   background: var(--danger-soft, rgba(220, 38, 38, 0.14));
   color: var(--danger, #dc2626);
+}
+
+/* ==========================================================================
+   Counting House: the ledger's character. Paper, cloth, saffron thread, stamps.
+   ========================================================================== */
+::selection {
+  background: var(--saffron-soft);
+  color: var(--ink);
+}
+html {
+  scrollbar-color: var(--line-strong) transparent;
+}
+body {
+  font-feature-settings: "ss01", "cv11";
+}
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+/* Type: Gloock for headings, Schibsted for reading, Fragment Mono for figures. */
+h1 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  letter-spacing: -0.012em;
+  line-height: 1.05;
+  font-size: clamp(2.1rem, 3vw, 3.2rem);
+}
+h2,
+h3 {
+  letter-spacing: -0.015em;
+}
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  gap: 10px;
+}
+.eyebrow::before {
+  content: "§";
+  width: auto;
+  height: auto;
+  background: none;
+  color: var(--saffron);
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  letter-spacing: 0;
+  line-height: 1;
+}
+.mono,
+.mono-ref,
+td.num,
+th.num,
+.metric strong,
+.visual-kpi-value,
+.report-total strong,
+.review-card-amount strong,
+.review-entry dd,
+.hbar-value,
+.ts-tooltip b,
+.copy-reference code {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.metric strong,
+.visual-kpi-value,
+.review-card-amount strong {
+  font-weight: 400;
+}
+
+/* Paper: faint ruled lines and a little grain on every page; the workspace adds
+   the red double margin a ledger page has. */
+body {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .22 0 0 0 0 .12 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23g)'/%3E%3C/svg%3E"),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0 31px,
+      var(--paper-rule) 31px 32px
+    ),
+    radial-gradient(
+      1100px 460px at 105% -8%,
+      color-mix(in srgb, var(--saffron) 16%, transparent),
+      transparent 62%
+    ),
+    var(--canvas);
+  background-attachment: fixed;
+}
+.workspace {
+  background: linear-gradient(
+    90deg,
+    transparent 0 20px,
+    var(--margin-rule) 20px 21px,
+    transparent 21px 25px,
+    var(--margin-rule) 25px 26px,
+    transparent 26px
+  );
+}
+.workspace-header {
+  background: color-mix(in srgb, var(--canvas) 86%, transparent);
+  border-bottom: 3px double var(--line-strong);
+}
+.breadcrumb strong {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 1rem;
+  letter-spacing: 0;
+}
+
+/* The rail: oxblood ledger cloth with a jaali lattice and a saffron stitch. */
+.sidebar {
+  background:
+    repeating-linear-gradient(
+        to bottom,
+        rgb(240 180 60 / 55%) 0 7px,
+        transparent 7px 13px
+      )
+      right 7px top / 1px 100% no-repeat,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cg fill='none' stroke='%23f0b43c' stroke-opacity='.11' stroke-width='1'%3E%3Cpath d='M28 6l6.4 15.6L50 28l-15.6 6.4L28 50l-6.4-15.6L6 28l15.6-6.4z'/%3E%3Cpath d='M28 14l4 10 10 4-10 4-4 10-4-10-10-4 10-4z'/%3E%3Cpath d='M0 0l6 6M56 0l-6 6M0 56l6-6M56 56l-6-6'/%3E%3C/g%3E%3C/svg%3E"),
+    radial-gradient(
+      320px 260px at 0 100%,
+      rgb(240 180 60 / 14%),
+      transparent 70%
+    ),
+    linear-gradient(175deg, var(--rail), var(--rail-2));
+  border-right: 0;
+}
+.sidebar .brand {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 1.45rem;
+  letter-spacing: -0.01em;
+}
+.brand-mark {
+  border-radius: 3px;
+  font-family: var(--font-display);
+  font-weight: 400;
+}
+.sidebar .brand-mark {
+  background: var(--rail-accent);
+  color: var(--rail-2);
+  box-shadow:
+    inset 0 -3px 0 rgb(0 0 0 / 18%),
+    0 6px 14px -6px rgb(0 0 0 / 60%);
+}
+.nav-label,
+.nav-group summary {
+  font-family: var(--mono);
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.66rem;
+}
+.business-switch {
+  border: 1px dashed rgb(240 180 60 / 38%);
+  border-radius: var(--radius-control);
+  background: rgb(0 0 0 / 16%);
+}
+.sidebar nav a,
+.sidebar-bottom > a {
+  border-radius: 3px;
+}
+.sidebar nav a.active,
+.sidebar-bottom > a.active {
+  background: var(--rail-active);
+  color: var(--rail-2);
+  box-shadow: 0 10px 18px -14px rgb(0 0 0 / 90%);
+}
+.sidebar nav a.active svg,
+.sidebar-bottom > a.active svg {
+  color: var(--rail);
+}
+:root[data-theme="dark"] .sidebar nav a.active svg {
+  color: var(--rail-2);
+}
+
+/* Headings of a page: a ledger heading over a double rule. */
+.page-heading::after {
+  height: 4px;
+  background: none;
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+}
+
+/* Sheets: cream pages with a double rule along the top edge. */
+.panel,
+.metric,
+.visual-card,
+.filterbar,
+.business-card,
+.chooser-invite,
+.setup-card,
+.auth-card {
+  border-radius: var(--radius);
+  border-color: var(--line);
+}
+.panel,
+.metric,
+.visual-card,
+.business-card,
+.setup-card {
+  border-top: 3px double var(--line-strong);
+}
+.filterbar {
+  background: color-mix(in srgb, var(--surface) 74%, transparent);
+  border-style: dashed;
+  border-color: var(--line-strong);
+  box-shadow: none;
+}
+.metric::before {
+  height: 0;
+}
+.metric > div svg {
+  border-radius: 3px;
+  background: var(--saffron-soft);
+  color: var(--accent);
+}
+.metric.featured {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cpath d='M28 6l6.4 15.6L50 28l-15.6 6.4L28 50l-6.4-15.6L6 28l15.6-6.4z' fill='none' stroke='%23f0b43c' stroke-opacity='.14'/%3E%3C/svg%3E"),
+    linear-gradient(160deg, var(--rail), var(--rail-2));
+  border-top-color: var(--rail-accent);
+}
+.metric.featured strong {
+  color: var(--rail-accent);
+}
+
+/* Controls */
+.button {
+  border-radius: var(--radius-control);
+  letter-spacing: 0.005em;
+}
+.primary {
+  background: var(--accent);
+  border: 1px solid var(--accent-hover);
+  color: var(--surface);
+  box-shadow:
+    inset 0 -2px 0 rgb(0 0 0 / 24%),
+    0 8px 16px -12px color-mix(in srgb, var(--accent) 90%, transparent);
+}
+.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  box-shadow:
+    inset 0 -2px 0 rgb(0 0 0 / 28%),
+    0 12px 20px -12px color-mix(in srgb, var(--accent) 90%, transparent);
+}
+:root[data-theme="dark"] .primary {
+  color: #1a0f05;
+}
+.secondary {
+  background: var(--surface);
+  border: 1px solid var(--control-line);
+  box-shadow: inset 0 -2px 0
+    color-mix(in srgb, var(--line-strong) 60%, transparent);
+}
+.secondary:hover:not(:disabled) {
+  border-color: var(--ink);
+  background: var(--surface);
+}
+.ghost:hover:not(:disabled) {
+  background: var(--saffron-soft);
+}
+.button:focus-visible,
+.icon-button:focus-visible,
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--saffron);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+.field input,
+.field select,
+.field textarea,
+.chooser-search input,
+.chooser-invite input,
+.draft-table input,
+.draft-table select {
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line-strong);
+  border-bottom: 2px solid var(--control-line);
+  background-color: var(--surface);
+  box-shadow: none;
+}
+.field input:focus,
+.field select:focus,
+.field textarea:focus,
+.chooser-search input:focus,
+.chooser-invite input:focus,
+.draft-table input:focus,
+.draft-table select:focus {
+  border-color: var(--line-strong);
+  border-bottom-color: var(--saffron);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.field > label {
+  font-weight: 600;
+}
+
+/* Ledger tables: mono column heads over a double rule, ruled rows. */
+th {
+  font-family: var(--mono);
+  font-weight: 400;
+  font-size: 0.62rem;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  background: var(--surface-sunken);
+  border-bottom: 3px double var(--line-strong);
+}
+td {
+  border-bottom-color: var(--line);
+}
+tbody tr:hover {
+  background: color-mix(in srgb, var(--saffron-soft) 50%, transparent);
+}
+tbody tr:has(:focus-visible) {
+  background: var(--saffron-soft);
+}
+
+/* Status badges look like rubber stamps. */
+.badge {
+  font-family: var(--mono);
+  font-weight: 400;
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 3px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+}
+.badge.good {
+  color: var(--positive);
+  background: color-mix(in srgb, var(--positive-soft) 60%, transparent);
+  border-color: color-mix(in srgb, var(--positive) 45%, transparent);
+}
+.badge.warning {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning-soft) 60%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}
+.in-use {
+  font-family: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 400;
+  border-radius: 3px;
+  border: 1px dashed color-mix(in srgb, var(--warning) 50%, transparent);
+}
+.filterbar > .badge {
+  border: 0;
+  background: none;
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+
+/* Tabs as index tabs cut into the ledger's edge. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 4px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
+}
+.tabs button {
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 5px 5px 0 0;
+  margin-bottom: -1px;
+  padding: 9px 16px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface-alt) 55%, transparent);
+}
+.tabs button:hover {
+  color: var(--ink);
+  background: var(--surface-alt);
+}
+.tabs button[aria-selected="true"],
+.tabs button.active {
+  background: var(--surface);
+  color: var(--accent);
+  border-color: var(--line-strong);
+  box-shadow: inset 0 3px 0 var(--saffron);
+}
+
+/* Notices and empty states */
+.notice {
+  border: 0;
+  border-left: 3px solid var(--saffron);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  background: color-mix(in srgb, var(--saffron-soft) 70%, var(--surface));
+}
+.notice.error {
+  border-left-color: var(--danger);
+  background: var(--danger-soft);
+}
+.notice.success,
+.success-box {
+  border: 0;
+  border-left: 3px solid var(--positive);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+.empty-icon {
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--accent);
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow:
+    0 0 0 6px var(--surface),
+    0 0 0 7px color-mix(in srgb, var(--saffron) 45%, transparent);
+  transform: rotate(-8deg);
+}
+.empty h3 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 1.35rem;
+}
+
+/* Dialogs bound like a ledger: a cloth spine along the top. */
+.modal {
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  border-top: 5px solid var(--accent);
+  background: var(--surface);
+}
+.modal > h2 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 1.6rem;
+}
+.modal-overlay {
+  background: rgb(35 14 8 / 48%);
+}
+
+/* Smaller pieces that carried the previous palette */
+.ai-draft {
+  border: 1px dashed color-mix(in srgb, var(--saffron) 70%, transparent);
+  background: color-mix(in srgb, var(--saffron-soft) 45%, var(--surface));
+  border-radius: var(--radius);
+}
+.ai-draft > summary {
+  color: var(--accent);
+}
+.choice-chip {
+  border-radius: 3px;
+}
+.choice-chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--surface);
+}
+.chip-option {
+  border-radius: var(--radius-control);
+}
+.chip-option.chosen {
+  border-color: var(--accent);
+  background: var(--saffron-soft);
+}
+.upload-zone {
+  border-radius: var(--radius);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--saffron-soft) 40%, var(--surface));
+}
+.income-bar {
+  background: var(--chart-income);
+}
+.expense-bar {
+  background: var(--chart-expense);
+}
+.legend i {
+  background: var(--chart-income);
+}
+.legend span + span i {
+  background: var(--chart-expense);
+}
+.visual-kpi-card::before {
+  background: linear-gradient(180deg, var(--accent), var(--saffron));
+}
+.copy-reference span {
+  color: var(--accent);
+}
+.text-link,
+.ghost {
+  text-underline-offset: 4px;
+}
+
+/* Motion: one composed arrival per page. The title is inked in, then the
+   sheets settle one after another. The rail's entries arrive once per visit. */
+.main-content > .page-heading h1 {
+  animation: ink-in 700ms var(--ease) both;
+}
+.main-content > .page-heading .eyebrow {
+  animation: rise-in 420ms var(--ease) both;
+}
+.main-content > .page-heading .muted,
+.main-content > .page-heading .actions {
+  animation: rise-in 520ms var(--ease) 160ms both;
+}
+.main-content > :nth-child(2) {
+  animation-delay: 140ms;
+}
+.main-content > :nth-child(3) {
+  animation-delay: 220ms;
+}
+.main-content > :nth-child(4) {
+  animation-delay: 300ms;
+}
+.main-content > :nth-child(n + 5) {
+  animation-delay: 380ms;
+}
+.sidebar nav a,
+.sidebar .nav-group summary {
+  animation: rail-in 460ms var(--ease) both;
+}
+.sidebar nav > :nth-child(1) a:nth-child(1) {
+  animation-delay: 40ms;
+}
+.sidebar nav > :nth-child(1) a:nth-child(2) {
+  animation-delay: 70ms;
+}
+.sidebar nav > :nth-child(1) a:nth-child(3) {
+  animation-delay: 100ms;
+}
+.sidebar nav > :nth-child(1) a:nth-child(4) {
+  animation-delay: 130ms;
+}
+.sidebar nav > :nth-child(1) a:nth-child(5) {
+  animation-delay: 160ms;
+}
+.sidebar nav > :nth-child(1) a:nth-child(6) {
+  animation-delay: 190ms;
+}
+.sidebar nav > :nth-child(1) a:nth-child(7) {
+  animation-delay: 220ms;
+}
+.sidebar nav > :nth-child(1) a:nth-child(8) {
+  animation-delay: 250ms;
+}
+.sidebar nav > :nth-child(1) a:nth-child(n + 9) {
+  animation-delay: 280ms;
+}
+.sidebar nav > :nth-child(n + 2) summary {
+  animation-delay: 320ms;
+}
+@keyframes ink-in {
+  from {
+    clip-path: inset(0 100% 0 0);
+    opacity: 0.4;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    opacity: 1;
+  }
+}
+@keyframes rail-in {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Big display headings: Gloock is dense, so give the words room. */
+h1,
+.auth-story .auth-display,
+.landing-hero h1,
+.landing-section > h2 {
+  letter-spacing: -0.01em;
+  word-spacing: 0.06em;
+}
+.landing-section > h2,
+.landing-brand,
+.auth-card h1 {
+  font-weight: 400;
+}
+
+/* Landing: the cover of the ledger, with an open page and a stamp. */
+.landing-bar {
+  background: var(--rail-2);
+  border-bottom: 1px dashed rgb(240 180 60 / 35%);
+}
+.landing-mark {
+  border-radius: 3px;
+  background: var(--rail-accent);
+  color: var(--rail-2);
+  font-family: var(--font-display);
+}
+.landing-hero {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cg fill='none' stroke='%23f0b43c' stroke-opacity='.1'%3E%3Cpath d='M28 6l6.4 15.6L50 28l-15.6 6.4L28 50l-6.4-15.6L6 28l15.6-6.4z'/%3E%3Cpath d='M28 14l4 10 10 4-10 4-4 10-4-10-10-4 10-4z'/%3E%3C/g%3E%3C/svg%3E"),
+    radial-gradient(
+      700px 420px at 85% 30%,
+      rgb(240 180 60 / 18%),
+      transparent 65%
+    ),
+    linear-gradient(170deg, var(--rail), var(--rail-2));
+}
+.landing-hero::before {
+  /* An open ledger page: ruled lines, a red double margin, a double rule on top. */
+  content: "";
+  position: absolute;
+  z-index: -1;
+  right: clamp(-40px, 2vw, 60px);
+  top: 50%;
+  width: min(34vw, 440px);
+  aspect-ratio: 4 / 5;
+  transform: translateY(-46%) rotate(-5deg);
+  border-radius: 4px;
+  border-top: 6px double #cdb894;
+  background:
+    linear-gradient(rgb(60 30 18 / 55%), rgb(60 30 18 / 55%)) 56px 57px / 52%
+      2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 70%), rgb(60 30 18 / 70%)) right 28px top
+      57px / 18% 2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 55%), rgb(60 30 18 / 55%)) 56px 85px / 38%
+      2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 70%), rgb(60 30 18 / 70%)) right 28px top
+      85px / 14% 2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 55%), rgb(60 30 18 / 55%)) 56px 113px / 46%
+      2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 70%), rgb(60 30 18 / 70%)) right 28px top
+      113px / 20% 2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 55%), rgb(60 30 18 / 55%)) 56px 141px / 30%
+      2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 70%), rgb(60 30 18 / 70%)) right 28px top
+      141px / 12% 2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 55%), rgb(60 30 18 / 55%)) 56px 197px / 42%
+      2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 70%), rgb(60 30 18 / 70%)) right 28px top
+      197px / 16% 2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 55%), rgb(60 30 18 / 55%)) 56px 225px / 35%
+      2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 70%), rgb(60 30 18 / 70%)) right 28px top
+      225px / 19% 2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 55%), rgb(60 30 18 / 55%)) 56px 281px / 48%
+      2px no-repeat,
+    linear-gradient(rgb(60 30 18 / 70%), rgb(60 30 18 / 70%)) right 28px top
+      281px / 13% 2px no-repeat,
+    linear-gradient(rgb(143 29 29 / 80%), rgb(143 29 29 / 80%)) right 28px top
+      330px / 22% 3px no-repeat,
+    linear-gradient(rgb(143 29 29 / 80%), rgb(143 29 29 / 80%)) right 28px top
+      342px / 22% 1px no-repeat,
+    linear-gradient(rgb(143 29 29 / 80%), rgb(143 29 29 / 80%)) right 28px top
+      346px / 22% 1px no-repeat,
+    linear-gradient(
+      90deg,
+      transparent 0 34px,
+      rgb(194 65 12 / 45%) 34px 35px,
+      transparent 35px 39px,
+      rgb(194 65 12 / 45%) 39px 40px,
+      transparent 40px
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0 27px,
+      rgb(143 29 29 / 16%) 27px 28px
+    ),
+    #f8efdc;
+  box-shadow:
+    0 40px 80px -30px rgb(0 0 0 / 70%),
+    14px 14px 0 -2px rgb(248 232 198 / 18%);
+  animation: page-in 900ms var(--ease) 200ms both;
+}
+.landing-hero::after {
+  /* The stamp a balanced book earns. */
+  content: "BALANCED";
+  position: absolute;
+  right: clamp(40px, 12vw, 200px);
+  top: 58%;
+  padding: 14px 18px;
+  border: 3px double #c2410c;
+  border-radius: 6px;
+  color: #c2410c;
+  font-family: var(--mono);
+  font-size: 1.05rem;
+  letter-spacing: 0.3em;
+  transform: rotate(-14deg);
+  opacity: 0.85;
+  mix-blend-mode: multiply;
+  animation: stamp-in 520ms cubic-bezier(0.2, 1.6, 0.4, 1) 650ms both;
+}
+.landing-hero > * {
+  position: relative;
+}
+.landing-hero .primary {
+  background: var(--rail-accent);
+  border-color: #c98f1f;
+  color: var(--rail-2);
+}
+.landing-hero .primary:hover:not(:disabled) {
+  background: #f7c868;
+}
+.landing-hero .secondary {
+  background: transparent;
+  color: var(--rail-ink);
+  border-color: rgb(248 232 198 / 45%);
+  box-shadow: none;
+}
+.landing-hero .secondary:hover:not(:disabled) {
+  background: rgb(248 232 198 / 10%);
+  border-color: var(--rail-ink);
+}
+@media (max-width: 980px) {
+  .landing-hero::before,
+  .landing-hero::after {
+    display: none;
+  }
+}
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(-40%) rotate(2deg);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-46%) rotate(-5deg);
+  }
+}
+@keyframes stamp-in {
+  from {
+    opacity: 0;
+    transform: rotate(-14deg) scale(1.6);
+  }
+  to {
+    opacity: 0.85;
+    transform: rotate(-14deg) scale(1);
+  }
+}
+
+/* Sign-in cover panel and its illustration in the ledger palette. */
+.auth-story {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cpath d='M28 6l6.4 15.6L50 28l-15.6 6.4L28 50l-6.4-15.6L6 28l15.6-6.4z' fill='none' stroke='%23f0b43c' stroke-opacity='.1'/%3E%3C/svg%3E"),
+    radial-gradient(
+      420px 320px at 50% 75%,
+      rgb(240 180 60 / 16%),
+      transparent 70%
+    ),
+    linear-gradient(170deg, var(--rail), var(--rail-2));
+}
+.auth-story .brand-mark {
+  background: var(--rail-accent);
+  color: var(--rail-2);
+}
+.art-back {
+  fill: rgb(248 232 198 / 8%);
+  stroke: rgb(240 180 60 / 45%);
+}
+.art-paper {
+  fill: #f8efdc;
+  stroke: #cdb894;
+}
+.art-rule {
+  stroke: #e3d4b9;
+}
+.art-chip {
+  fill: var(--rail-accent);
+}
+.art-lines {
+  stroke: #8f1d1d;
+  stroke-opacity: 0.55;
+}
+.art-seal circle {
+  fill: var(--rail-accent);
+  stroke: var(--rail-2);
+}
+.art-seal path {
+  stroke: var(--rail-2);
+}
+.art-spark {
+  stroke: var(--rail-accent);
+}
+.auth-card {
+  border-top: 5px solid var(--accent);
+}
+.breadcrumb {
+  min-width: 0;
+}
+.breadcrumb strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+@media (max-width: 760px) {
+  /* On a phone the content runs close to the edge; the margin rule would cross it. */
+  .workspace {
+    background: none;
+  }
+  .header-actions select {
+    max-width: 76px;
+    min-width: 0;
+  }
+}
+.badge,
+.in-use,
+td .mono {
+  white-space: nowrap;
+}
+td {
+  overflow-wrap: break-word;
+}
+@media (max-width: 760px) {
+  /* Tables keep readable columns and scroll sideways inside their frame. */
+  .table-scroll > table {
+    min-width: 620px;
+  }
 }

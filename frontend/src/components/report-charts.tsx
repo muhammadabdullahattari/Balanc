@@ -68,12 +68,13 @@ export interface GrafanaStatusInfo {
 }
 
 // One palette for every chart, readable on light and dark surfaces.
+// Theme tokens, so every chart follows the light or dark ledger.
 const CHART_COLORS = {
-  navy: "#2f5fa7",
-  emerald: "#11896f",
-  copper: "#c7772f",
-  slate: "#6a7fa3",
-  crimson: "#c23a45",
+  navy: "var(--chart-net)",
+  emerald: "var(--chart-income)",
+  copper: "var(--chart-expense)",
+  slate: "var(--muted)",
+  crimson: "var(--danger)",
 };
 
 function num(v: string | number | undefined): number {
@@ -317,8 +318,16 @@ function TimeSeriesChart({
               y1="0"
               y2="1"
             >
-              <stop offset="0%" stopColor={l.color} stopOpacity="0.24" />
-              <stop offset="100%" stopColor={l.color} stopOpacity="0" />
+              <stop
+                offset="0%"
+                style={{ stopColor: l.color }}
+                stopOpacity="0.24"
+              />
+              <stop
+                offset="100%"
+                style={{ stopColor: l.color }}
+                stopOpacity="0"
+              />
             </linearGradient>
           ))}
         </defs>
@@ -362,7 +371,7 @@ function TimeSeriesChart({
               <path
                 d={path(l.values)}
                 fill="none"
-                stroke={l.color}
+                style={{ stroke: l.color }}
                 strokeWidth={l.dashed ? 2 : 2.5}
                 strokeDasharray={l.dashed ? "5 4" : undefined}
                 strokeLinejoin="round"
@@ -388,8 +397,10 @@ function TimeSeriesChart({
                 cx={xAt(i)}
                 cy={yAt(v)}
                 r={i === active ? 5 : 3.2}
-                fill={i === active ? "var(--surface)" : l.color}
-                stroke={l.color}
+                style={{
+                  stroke: l.color,
+                  fill: i === active ? "var(--surface)" : l.color,
+                }}
                 strokeWidth={i === active ? 2.5 : 0}
               />
             ) : null,
