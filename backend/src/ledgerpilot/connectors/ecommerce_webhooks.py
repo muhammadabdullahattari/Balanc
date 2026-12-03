@@ -29,7 +29,7 @@ from ledgerpilot.identity.dependencies import DB, Identity
 from ledgerpilot.public_api.router import _cipher
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
-from ledgerpilot.tenancy.service import authorize, get_business
+from ledgerpilot.tenancy.service import authorize, business_today, get_business
 from ledgerpilot.workspace.p3_automation import _insert_document_create_draft
 
 EcommerceProvider = Literal["shopify", "woocommerce", "daraz"]
@@ -94,8 +94,12 @@ def normalize_storefront_event(
     topic: str,
     payload: dict[str, Any],
     fallback_currency: str,
+    fallback_date: date | None = None,
 ) -> dict[str, Any]:
-    """Normalize Shopify, WooCommerce, or Daraz webhook JSON into exact order/fee fields."""
+    """Normalize Shopify, WooCommerce, or Daraz webhook JSON into exact order/fee fields.
+
+    fallback_date is used when the event carries no date: pass the business's own date.
+    """
     if provider == "shopify":
         ext_id = str(payload.get("id") or payload.get("order_id") or uuid4().hex[:14])
         order_num = str(
@@ -134,10 +138,11 @@ def normalize_storefront_event(
         customer_name = str(data.get("buyer_name") or data.get("customer_name") or "Daraz Buyer")
         raw_dt = str(data.get("created_at") or "")[:10]
 
+    when_missing = fallback_date or date.today()
     try:
-        acc_dt = date.fromisoformat(raw_dt) if len(raw_dt) == 10 else date.today()
+        acc_dt = date.fromisoformat(raw_dt) if len(raw_dt) == 10 else when_missing
     except ValueError:
-        acc_dt = date.today()
+        acc_dt = when_missing
 
     net = max(Decimal("0.00"), (gross - fee).quantize(Decimal("0.01")))
     is_refund = "refund" in topic.lower()
@@ -166,7 +171,9 @@ def ingest_storefront_webhook_event(
 ) -> dict[str, Any]:
     """Idempotently record webhook event and prepare a DocumentCreate-compliant draft."""
     business = get_business(db, business_id)
-    norm = normalize_storefront_event(provider, topic, payload, business.currency)
+    norm = normalize_storefront_event(
+        provider, topic, payload, business.currency, business_today(business)
+    )
 
     existing = (
         db.execute(

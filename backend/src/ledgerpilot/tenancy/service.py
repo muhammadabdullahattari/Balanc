@@ -271,10 +271,15 @@ def get_business(db: Session, bid: UUID, lock: bool = False) -> Business:
     return business
 
 
+def business_today(business: Business) -> date:
+    """Today's date where the business is, not on the server's clock (UTC)."""
+    return now().astimezone(ZoneInfo(business.timezone)).date()
+
+
 def effective_policy(
     db: Session, business: Business, as_of: date | None = None
 ) -> PolicyHistory | None:
-    business_date = as_of or now().astimezone(ZoneInfo(business.timezone)).date()
+    business_date = as_of or business_today(business)
     return db.scalar(
         select(PolicyHistory)
         .where(

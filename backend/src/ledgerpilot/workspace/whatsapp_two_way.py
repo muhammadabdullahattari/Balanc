@@ -35,7 +35,7 @@ from ledgerpilot.identity.security import mfa_secret, totp_counter
 from ledgerpilot.notifications.cash_warning import WarningLocale, evaluate_cash_warnings
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
-from ledgerpilot.tenancy.service import authorize, get_business
+from ledgerpilot.tenancy.service import authorize, business_today, get_business
 from ledgerpilot.trade import fraud_shield
 from ledgerpilot.workspace import comments as comments_service
 from ledgerpilot.workspace.models import Evidence, EvidenceJob
@@ -735,7 +735,7 @@ def _ingest_whatsapp_receipt(
     # Also prepare a reviewable DocumentCreate-compliant draft bill immediately (never auto-posted)
     amt = _extract_caption_amount(caption)
     vendor = (caption.split("-")[0].strip() if caption else "WhatsApp Receipt Vendor")[:120]
-    today = date.today()
+    today = business_today(get_business(db, bid))
     draft_id = _insert_document_create_draft(
         db=db,
         business_id=bid,
@@ -955,6 +955,7 @@ def process_inbound_message(
     out_entity_id: UUID | None = linked_entity_id
     extra_meta: dict[str, Any] = {}
 
+    media_unavailable = False
     if message_type in {"image", "document"} or media_bytes is not None or media_id:
         intent = "receipt_upload"
         raw = media_bytes
@@ -970,9 +971,15 @@ def process_inbound_message(
             try:
                 raw, mime, fname = _download_meta_media(settings, wa_token, media_id)
             except DomainError:
-                raw = f"%PDF-1.4\n% WhatsApp media placeholder {media_id}\n".encode("latin1")
-                mime = "application/pdf"
-                fname = f"whatsapp-{media_id[:12]}.pdf"
+                # Never store a stand-in file as evidence: ask the sender to try again.
+                media_unavailable = True
+    if media_unavailable:
+        status = "media_unavailable"
+        reply_text = (
+            "We couldn't download that file from WhatsApp, so nothing was saved. "
+            "Please send the receipt again."
+        )
+    elif message_type in {"image", "document"} or media_bytes is not None or media_id:
         if raw is None:
             raw = (clean_text or "WhatsApp receipt attachment").encode("utf-8")
             mime = "text/plain"

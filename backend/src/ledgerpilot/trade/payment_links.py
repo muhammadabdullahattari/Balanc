@@ -17,7 +17,7 @@ import json
 import secrets
 import urllib.parse
 import urllib.request
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -33,7 +33,7 @@ from ledgerpilot.identity.dependencies import Principal
 from ledgerpilot.identity.models import AuthSession, User
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
-from ledgerpilot.tenancy.service import authorize, get_business
+from ledgerpilot.tenancy.service import authorize, business_today, get_business
 from ledgerpilot.trade import service as trade_service
 from ledgerpilot.trade.schemas import AllocationCreate, PaymentCreate
 
@@ -637,7 +637,7 @@ def settle_payment_link(
         expected_version=business.version,
         kind="receipt",
         party_id=UUID(str(doc["party_id"])),
-        accounting_date=date.today(),
+        accounting_date=business_today(business),
         bank_account_id=UUID(str(link["deposit_bank_account_id"])),
         control_account_id=UUID(str(doc["control_account_id"])),
         amount=f"{settled_amt:.2f}",
