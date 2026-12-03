@@ -96,6 +96,100 @@ def _text_only(parsed: dict[str, Any], text_fields: frozenset[str]) -> dict[str,
     return kept
 
 
+_DECOMMISSIONED_GROQ_VISION_MODELS = frozenset(
+    {
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "llama-3.2-11b-vision-preview",
+        "llama-3.2-90b-vision-preview",
+        "qwen/qwen3.6-27b",
+    }
+)
+_FALLBACK_GROQ_VISION_MODELS: tuple[str, ...] = (
+    "qwen/qwen3.8-27b",
+    "meta-models/muse-spark-open",
+)
+_FALLBACK_GROQ_TEXT_MODELS: tuple[str, ...] = (
+    "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
+)
+_VISION_DISCOVERY_KEYWORDS: tuple[str, ...] = (
+    "qwen3.8",
+    "qwen3.",
+    "vision",
+    "-vl",
+    "muse",
+    "pixtral",
+    "llava",
+    "llama-4",
+)
+
+
+def _extract_json_object(raw_content: str) -> dict[str, Any]:
+    """Parse a JSON object from model output, tolerating think tags and markdown fences."""
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_content, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = cleaned.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+        cleaned = cleaned.strip()
+    try:
+        direct = json.loads(cleaned)
+        if isinstance(direct, dict):
+            return direct
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    start = cleaned.find("{")
+    while start != -1:
+        try:
+            parsed, _ = decoder.raw_decode(cleaned, start)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+        start = cleaned.find("{", start + 1)
+    raise ValueError("Draft is not an object")
+
+
+def _parse_groq_error(raw_bytes: bytes) -> tuple[str, str]:
+    """Extract safe error code and short message from an upstream Groq error response."""
+    if not raw_bytes:
+        return "", ""
+    try:
+        data = json.loads(raw_bytes[:2048].decode("utf-8", errors="replace"))
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict):
+            code = str(err.get("code") or err.get("type") or "")[:80]
+            msg = str(err.get("message") or "")[:240]
+            return code, msg
+    except ValueError:
+        pass
+    return "", raw_bytes[:240].decode("utf-8", errors="replace")
+
+
+def _is_model_unavailable_error(status: int, code: str, message: str) -> bool:
+    if status == 404:
+        return True
+    low_code = code.lower()
+    if low_code in {"model_decommissioned", "model_not_found"}:
+        return True
+    low_msg = message.lower()
+    return any(
+        needle in low_msg
+        for needle in (
+            "decommissioned",
+            "does not exist",
+            "not found",
+            "no longer supported",
+            "image_url",
+            "does not support image",
+            "multimodal",
+            "vision",
+        )
+    )
+
+
 class AIModelError(Exception):
     """Typed model adapter error that never leaks secrets or provider internals."""
 
@@ -418,56 +512,122 @@ class GroqModelAdapter:
                 status_code=503,
             )
         started = time.monotonic()
-        model_name = (
+        configured = (
             self.settings.groq_vision_model if image_data_url else self.settings.groq_llm_model
-        )
+        ).strip()
+        if image_data_url:
+            if configured and configured not in _DECOMMISSIONED_GROQ_VISION_MODELS:
+                candidates = list(dict.fromkeys([configured, *_FALLBACK_GROQ_VISION_MODELS]))
+            else:
+                candidates = list(_FALLBACK_GROQ_VISION_MODELS)
+        else:
+            candidates = list(
+                dict.fromkeys([c for c in [configured, *_FALLBACK_GROQ_TEXT_MODELS] if c])
+            )
+
         content: Any = user_prompt
         if image_data_url:
             content = [
                 {"type": "text", "text": user_prompt},
                 {"type": "image_url", "image_url": {"url": image_data_url}},
             ]
-        body = {
-            "model": model_name,
-            "temperature": 0.1,
-            "max_tokens": max(self.settings.ai_max_tokens, 4096),
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": content},
-            ],
-        }
-        encoded = json.dumps(body).encode("utf-8")
         timeout = max(float(self.settings.ai_request_timeout_seconds), 45.0)
         max_retries = max(0, int(self.settings.ai_max_retries))
+        base_url = self.settings.groq_base_url.rstrip("/")
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "LedgerPilot-AI/1.0",
+        }
         error = "ERR_AI_UPSTREAM"
-        for attempt in range(max_retries + 1):
-            req = urllib.request.Request(
-                f"{self.settings.groq_base_url.rstrip('/')}/chat/completions",
-                data=encoded,
-                method="POST",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "User-Agent": "LedgerPilot-AI/1.0",
-                },
-            )
-            try:
-                status, _headers, raw_bytes = self._http_sender(req, timeout)
+        last_model = candidates[0] if candidates else configured
+        last_code = ""
+        discovered_tried = False
+        idx = 0
+        tried_models: set[str] = set()
+
+        while idx < len(candidates):
+            model_name = candidates[idx]
+            idx += 1
+            if model_name in tried_models:
+                continue
+            tried_models.add(model_name)
+            last_model = model_name
+            use_json_mode = True
+            use_reasoning_none = model_name.startswith("qwen/")
+            relaxed_once = False
+            model_unavailable = False
+
+            for attempt in range(max_retries + 2):
+                body: dict[str, Any] = {
+                    "model": model_name,
+                    "temperature": 0.1,
+                    "max_tokens": max(self.settings.ai_max_tokens, 4096),
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": content},
+                    ],
+                }
+                if use_json_mode:
+                    body["response_format"] = {"type": "json_object"}
+                if use_reasoning_none:
+                    body["reasoning_effort"] = "none"
+                req = urllib.request.Request(
+                    f"{base_url}/chat/completions",
+                    data=json.dumps(body).encode("utf-8"),
+                    method="POST",
+                    headers=headers,
+                )
+                try:
+                    status, _headers, raw_bytes = self._http_sender(req, timeout)
+                except urllib.error.HTTPError as exc:
+                    status = int(getattr(exc, "code", 502) or 502)
+                    try:
+                        raw_bytes = exc.read(2048) if hasattr(exc, "read") else b""
+                    except Exception:
+                        raw_bytes = b""
+                except (urllib.error.URLError, TimeoutError):
+                    error = "ERR_AI_TIMEOUT_OR_PARSE"
+                    if attempt < max_retries:
+                        self._sleep(min(1.5, 0.2 * (2**attempt)))
+                        continue
+                    break
+
                 if status == 429 or status >= 500:
                     error = "ERR_AI_RATE_LIMIT" if status == 429 else "ERR_AI_UPSTREAM"
                     if attempt < max_retries:
                         self._sleep(min(2.0, 0.25 * (2**attempt)))
                         continue
                     break
-                payload = json.loads(raw_bytes.decode("utf-8"))
-                choices = payload.get("choices") or []
-                message = (choices[0].get("message") if choices else {}) or {}
-                raw_content = str(message.get("content") or "{}")
-                parsed = json.loads(raw_content)
-                if not isinstance(parsed, dict):
-                    raise ValueError("Draft is not an object")
+
+                if status >= 400:
+                    err_code, err_msg = _parse_groq_error(raw_bytes)
+                    last_code = err_code
+                    error = f"ERR_AI_HTTP_{status}"
+                    if _is_model_unavailable_error(status, err_code, err_msg):
+                        model_unavailable = True
+                        break
+                    if (use_json_mode or use_reasoning_none) and not relaxed_once:
+                        use_json_mode = False
+                        use_reasoning_none = False
+                        relaxed_once = True
+                        continue
+                    break
+
+                try:
+                    payload = json.loads(raw_bytes.decode("utf-8"))
+                    choices = payload.get("choices") or []
+                    message = (choices[0].get("message") if choices else {}) or {}
+                    raw_content = str(message.get("content") or "{}")
+                    parsed = _extract_json_object(raw_content)
+                except (ValueError, KeyError, UnicodeDecodeError):
+                    error = "ERR_AI_TIMEOUT_OR_PARSE"
+                    if attempt < max_retries:
+                        self._sleep(min(1.5, 0.2 * (2**attempt)))
+                        continue
+                    break
+
                 usage = payload.get("usage") or {}
                 p_tok = int(usage.get("prompt_tokens") or max(10, len(user_prompt.split())))
                 c_tok = int(usage.get("completion_tokens") or max(10, len(raw_content.split())))
@@ -481,28 +641,79 @@ class GroqModelAdapter:
                     total_tokens=int(usage.get("total_tokens") or (p_tok + c_tok)),
                     latency_ms=max(1, int((time.monotonic() - started) * 1000)),
                     estimated_cost_usd=_estimate_token_cost_usd(p_tok, c_tok),
-                    fallback_used=False,
+                    fallback_used=model_name != configured,
                 )
-            except urllib.error.HTTPError as exc:
-                status = int(getattr(exc, "code", 502) or 502)
-                error = "ERR_AI_RATE_LIMIT" if status == 429 else f"ERR_AI_HTTP_{status}"
-                if (status == 429 or status >= 500) and attempt < max_retries:
-                    self._sleep(min(2.0, 0.25 * (2**attempt)))
-                    continue
-                break
-            except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
-                error = "ERR_AI_TIMEOUT_OR_PARSE"
-                if attempt < max_retries:
-                    self._sleep(min(1.5, 0.2 * (2**attempt)))
-                    continue
-                break
-        logger.warning(json.dumps({"event": "ai.draft_failed", "reason": error}))
+
+            if (
+                image_data_url
+                and model_unavailable
+                and idx >= len(candidates)
+                and not discovered_tried
+            ):
+                discovered_tried = True
+                discovered = self._discover_groq_vision_models(
+                    base_url=base_url,
+                    headers=headers,
+                    timeout=min(timeout, 10.0),
+                    exclude=tried_models | _DECOMMISSIONED_GROQ_VISION_MODELS,
+                )
+                candidates.extend(discovered[:2])
+
+        logger.warning(
+            json.dumps(
+                {
+                    "event": "ai.draft_failed",
+                    "reason": error,
+                    "model": last_model,
+                    "provider_code": last_code,
+                    "has_image": bool(image_data_url),
+                }
+            )
+        )
         raise AIModelError(
             "ERR_AI_DRAFT_FAILED",
             "The AI could not prepare a draft just now. Try again, or fill in the form by hand.",
             status_code=502,
             retryable=True,
         )
+
+    def _discover_groq_vision_models(
+        self,
+        *,
+        base_url: str,
+        headers: dict[str, str],
+        timeout: float,
+        exclude: set[str] | frozenset[str],
+    ) -> list[str]:
+        """Discover active vision-capable model IDs from Groq /models when static ones fail."""
+        req = urllib.request.Request(
+            f"{base_url}/models",
+            method="GET",
+            headers={k: v for k, v in headers.items() if k != "Content-Type"},
+        )
+        try:
+            status, _headers, raw_bytes = self._http_sender(req, timeout)
+            if status != 200:
+                return []
+            payload = json.loads(raw_bytes.decode("utf-8"))
+            items = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(items, list):
+                return []
+            found: list[str] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("active") is False:
+                    continue
+                mid = str(item.get("id") or "").strip()
+                if not mid or mid in exclude:
+                    continue
+                low = mid.lower()
+                if any(kw in low for kw in _VISION_DISCOVERY_KEYWORDS):
+                    found.append(mid)
+            return found
+        except Exception:
+            return []
 
     def transcribe_audio(
         self,

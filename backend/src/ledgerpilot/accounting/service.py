@@ -13,6 +13,7 @@ from ledgerpilot.accounting import repository
 from ledgerpilot.accounting.schemas import JournalCreate, LineCreate, ReversalCreate
 from ledgerpilot.identity.dependencies import Principal
 from ledgerpilot.shared.errors import DomainError
+from ledgerpilot.tenancy.models import Business
 from ledgerpilot.tenancy.service import authorize
 
 
@@ -68,6 +69,11 @@ def post(
                 "draft_version": draft_version,
             },
         ).scalar_one()
+        identity_map = getattr(db, "identity_map", None)
+        if identity_map is not None:
+            cached_business = identity_map.get((Business, (bid,), None))
+            if cached_business is not None:
+                db.expire(cached_business)
         return result
     except DBAPIError as exc:
         message = getattr(getattr(exc.orig, "diag", None), "message_primary", "")

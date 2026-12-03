@@ -7,6 +7,7 @@ low-stock trader inventory, cash-flow early warning thresholds, and spot FX rate
 
 from __future__ import annotations
 
+import calendar
 import json
 from datetime import date, timedelta
 from decimal import Decimal
@@ -27,6 +28,7 @@ from ledgerpilot.notifications.cash_warning import (
 )
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
+from ledgerpilot.tenancy.models import Business
 from ledgerpilot.tenancy.service import authorize, get_business
 from ledgerpilot.trade import estimates as estimates_service
 from ledgerpilot.trade import service as trade_service
@@ -40,6 +42,103 @@ class DemoSeedInput(Schema):
     allow_append: bool = Field(default=False)
 
 
+def _fresh_business(db: Session, bid: UUID) -> Business:
+    """Return Business with fresh DB version (app.post_journal increments version in SQL)."""
+    identity_map = getattr(db, "identity_map", None)
+    if identity_map is not None:
+        cached = identity_map.get((Business, (bid,), None))
+        if cached is not None:
+            db.expire(cached)
+    return get_business(db, bid)
+
+
+def _resolve_seed_dates(
+    db: Session,
+    bid: UUID,
+    member_role: str,
+    today: date,
+) -> tuple[date, date, date, date, date, date, date]:
+    """Choose accounting and due dates guaranteed to lie inside an open accounting period.
+
+    Returns (opening_date, inv1_date, inv1_due, inv2_date, inv2_due, bill1_date, bill1_due).
+    """
+    rows = db.execute(
+        text(
+            """
+            SELECT start_date, end_date
+            FROM app.periods
+            WHERE business_id = :bid AND NOT locked
+            ORDER BY end_date DESC
+            """
+        ),
+        {"bid": bid},
+    ).all()
+    open_periods: list[tuple[date, date]] = [(r[0], r[1]) for r in rows]
+
+    if not open_periods:
+        month_start = today.replace(day=1)
+        month_end = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+        overlap = db.scalar(
+            text(
+                """
+                SELECT id FROM app.periods
+                WHERE business_id = :bid AND start_date <= :end AND end_date >= :start
+                LIMIT 1
+                """
+            ),
+            {"bid": bid, "start": month_start, "end": month_end},
+        )
+        if member_role == "accountant" and overlap is None:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO app.periods (
+                        id, business_id, start_date, end_date, locked, version, status
+                    )
+                    VALUES (:id, :bid, :start, :end, false, 0, 'open')
+                    """
+                ),
+                {"id": uuid4(), "bid": bid, "start": month_start, "end": month_end},
+            )
+            open_periods = [(month_start, month_end)]
+        else:
+            raise DomainError(
+                "ERR_PERIOD_LOCKED",
+                "No open accounting period exists for this workspace. Open an accounting period "
+                "before loading demo data.",
+                409,
+            )
+
+    def _is_open(candidate: date) -> bool:
+        return any(start <= candidate <= end for start, end in open_periods)
+
+    # Prefer the open period containing today, else the most recent open period.
+    primary = next(
+        ((s, e) for s, e in open_periods if s <= today <= e),
+        open_periods[0],
+    )
+    p_start, p_end = primary
+    anchor = min(today, p_end) if today >= p_start else p_end
+
+    def _clamp(candidate: date) -> date:
+        if _is_open(candidate):
+            return candidate
+        if candidate < p_start:
+            return p_start
+        if candidate > p_end:
+            return p_end
+        return anchor
+
+    opening_date = _clamp(anchor - timedelta(days=14))
+    inv1_date = _clamp(anchor - timedelta(days=14))
+    inv1_due = max(inv1_date, anchor - timedelta(days=2))
+    inv2_date = _clamp(anchor - timedelta(days=3))
+    inv2_due = max(inv2_date, anchor + timedelta(days=7))
+    bill1_date = _clamp(anchor - timedelta(days=4))
+    bill1_due = max(bill1_date, anchor + timedelta(days=5))
+    return opening_date, inv1_date, inv1_due, inv2_date, inv2_due, bill1_date, bill1_due
+
+
 def _ensure_account(
     db: Session,
     bid: UUID,
@@ -49,12 +148,7 @@ def _ensure_account(
     kind: str,
     control: str | None = None,
 ) -> UUID:
-    existing = db.scalar(
-        text("SELECT id FROM app.accounts WHERE business_id = :bid AND code = :c LIMIT 1"),
-        {"bid": bid, "c": code},
-    )
-    if existing is not None:
-        return UUID(str(existing))
+    # 1. For control accounts (ar/ap), prefer any active control account of the required kind.
     if control is not None:
         by_ctrl = db.scalar(
             text(
@@ -66,6 +160,41 @@ def _ensure_account(
         )
         if by_ctrl is not None:
             return UUID(str(by_ctrl))
+
+    # 2. Reuse the preferred code ONLY when it matches active + kind + control.
+    row = (
+        db.execute(
+            text(
+                "SELECT id, kind, control, active FROM app.accounts "
+                "WHERE business_id = :bid AND code = :c LIMIT 1"
+            ),
+            {"bid": bid, "c": code},
+        )
+        .mappings()
+        .first()
+    )
+    if row is not None:
+        if (
+            bool(row["active"])
+            and str(row["kind"]) == kind
+            and (row["control"] or None) == control
+        ):
+            return UUID(str(row["id"]))
+        # Code is occupied by an incompatible/inactive account; use a dedicated demo code.
+        demo_code = f"DEMO-{code}"[:30]
+        existing_demo = db.scalar(
+            text(
+                "SELECT id FROM app.accounts "
+                "WHERE business_id = :bid AND code = :c "
+                "AND kind = :k AND active = true "
+                "AND (control IS NOT DISTINCT FROM :ctrl) LIMIT 1"
+            ),
+            {"bid": bid, "c": demo_code, "k": kind, "ctrl": control},
+        )
+        if existing_demo is not None:
+            return UUID(str(existing_demo))
+        code = demo_code
+
     aid = uuid4()
     db.execute(
         text(
@@ -87,15 +216,30 @@ def _ensure_party(
     email: str,
     roles: list[str],
 ) -> UUID:
-    existing = db.scalar(
-        text(
-            "SELECT id FROM app.parties "
-            "WHERE business_id = :bid AND lower(name) = lower(:n) LIMIT 1"
-        ),
-        {"bid": bid, "n": name},
+    row = (
+        db.execute(
+            text(
+                "SELECT id, roles, active FROM app.parties "
+                "WHERE business_id = :bid AND lower(name) = lower(:n) LIMIT 1"
+            ),
+            {"bid": bid, "n": name},
+        )
+        .mappings()
+        .first()
     )
-    if existing is not None:
-        return UUID(str(existing))
+    if row is not None:
+        pid = UUID(str(row["id"]))
+        current_roles = list(row["roles"] or [])
+        merged = list(dict.fromkeys([*current_roles, *roles]))
+        if not bool(row["active"]) or merged != current_roles:
+            db.execute(
+                text(
+                    "UPDATE app.parties SET active = true, roles = CAST(:roles AS jsonb) "
+                    "WHERE business_id = :bid AND id = :id"
+                ),
+                {"bid": bid, "id": pid, "roles": json.dumps(merged)},
+            )
+        return pid
     pid = uuid4()
     db.execute(
         text(
@@ -116,8 +260,8 @@ def seed_regional_demo_workspace(
     data: DemoSeedInput,
 ) -> dict[str, Any]:
     """Idempotently load a realistic Pakistan (PKR) or Gulf (AED) SME demo dataset."""
-    authorize(db, who, bid, {"owner", "accountant"}, posting=True)
-    business = get_business(db, bid)
+    member = authorize(db, who, bid, {"owner", "accountant"}, posting=True)
+    business = _fresh_business(db, bid)
 
     existing_journals = int(
         db.scalar(
@@ -137,8 +281,15 @@ def seed_regional_demo_workspace(
     is_pk = data.preset == "pakistan_pkr"
     prefix = "PK" if is_pk else "AE"
     today = date.today()
-    two_weeks_ago = today - timedelta(days=14)
-    next_week = today + timedelta(days=7)
+    (
+        opening_date,
+        inv1_date,
+        inv1_due,
+        inv2_date,
+        inv2_due,
+        bill1_date,
+        bill1_due,
+    ) = _resolve_seed_dates(db, bid, str(member.role), today)
 
     # 1. Core accounts
     cash_acc = _ensure_account(
@@ -193,99 +344,123 @@ def seed_regional_demo_workspace(
         roles=["supplier"],
     )
 
-    # 3. Opening capital injection journal (balanced double-entry)
+    # 3. Opening capital injection journal (idempotent across dates & reloads)
     opening_amt = "450000.00" if is_pk else "85000.00"
-    business = get_business(db, bid)
-    opening_j = accounting_service.post(
-        db,
-        who,
-        bid,
-        JournalCreate(
-            accounting_date=two_weeks_ago,
-            memo=f"Demo opening capital deposit ({data.preset})",
-            currency=business.currency,
-            idempotency_key=f"demo-seed-{prefix}-opening-capital-v1",
-            expected_version=business.version,
-            lines=[
-                LineCreate(account_id=cash_acc, debit=opening_amt, credit="0"),
-                LineCreate(account_id=equity_acc, debit="0", credit=opening_amt),
-            ],
+    opening_key = f"demo-seed-{prefix}-opening-capital-v1"
+    existing_opening = db.scalar(
+        text(
+            "SELECT id FROM app.journals "
+            "WHERE business_id = :bid AND idempotency_key = :k LIMIT 1"
         ),
+        {"bid": bid, "k": opening_key},
     )
+    if existing_opening is not None:
+        opening_j = UUID(str(existing_opening))
+    else:
+        business = _fresh_business(db, bid)
+        opening_j = accounting_service.post(
+            db,
+            who,
+            bid,
+            JournalCreate(
+                accounting_date=opening_date,
+                memo=f"Demo opening capital deposit ({data.preset})",
+                currency=business.currency,
+                idempotency_key=opening_key,
+                expected_version=business.version,
+                lines=[
+                    LineCreate(account_id=cash_acc, debit=opening_amt, credit="0"),
+                    LineCreate(account_id=equity_acc, debit="0", credit=opening_amt),
+                ],
+            ),
+        )
 
-    # 4. Issued overdue invoice + current invoice + open supplier bill
+    # 4. Issued overdue invoice + current invoice + open supplier bill (idempotent by number)
     inv1_amt = "185000.00" if is_pk else "24500.00"
     inv2_amt = "92000.00" if is_pk else "14200.00"
     bill1_amt = "64000.00" if is_pk else "11800.00"
 
-    business = get_business(db, bid)
-    inv1 = trade_service.create_document(
-        db,
-        who,
-        bid,
-        DocumentCreate(
-            idempotency_key=f"demo-seed-{prefix}-invoice-001",
-            expected_version=business.version,
-            kind="invoice",
-            number=f"DEMO-{prefix}-INV-101",
-            party_id=cust_1,
-            accounting_date=two_weeks_ago,
-            due_date=today - timedelta(days=2),
-            control_account_id=ar_acc,
-            lines=[
-                SourceLine(
-                    account_id=rev_acc,
-                    description="Monthly retainer & supply delivery",
-                    amount=inv1_amt,
-                )
-            ],
-        ),
+    def _ensure_trade_doc(
+        *,
+        idem_key: str,
+        kind: Literal["invoice", "bill"],
+        number: str,
+        party_id: UUID,
+        accounting_date: date,
+        due_date: date,
+        control_account_id: UUID,
+        line_account_id: UUID,
+        description: str,
+        amount: str,
+    ) -> dict[str, object]:
+        existing_doc = db.scalar(
+            text(
+                "SELECT id FROM app.trade_documents "
+                "WHERE business_id = :bid AND number = :num LIMIT 1"
+            ),
+            {"bid": bid, "num": number},
+        )
+        if existing_doc is not None:
+            return {"id": str(existing_doc)}
+        fresh_biz = _fresh_business(db, bid)
+        return trade_service.create_document(
+            db,
+            who,
+            bid,
+            DocumentCreate(
+                idempotency_key=idem_key,
+                expected_version=fresh_biz.version,
+                kind=kind,
+                number=number,
+                party_id=party_id,
+                accounting_date=accounting_date,
+                due_date=due_date,
+                control_account_id=control_account_id,
+                lines=[
+                    SourceLine(
+                        account_id=line_account_id,
+                        description=description,
+                        amount=amount,
+                    )
+                ],
+            ),
+        )
+
+    inv1 = _ensure_trade_doc(
+        idem_key=f"demo-seed-{prefix}-invoice-001",
+        kind="invoice",
+        number=f"DEMO-{prefix}-INV-101",
+        party_id=cust_1,
+        accounting_date=inv1_date,
+        due_date=inv1_due,
+        control_account_id=ar_acc,
+        line_account_id=rev_acc,
+        description="Monthly retainer & supply delivery",
+        amount=inv1_amt,
     )
-    business = get_business(db, bid)
-    inv2 = trade_service.create_document(
-        db,
-        who,
-        bid,
-        DocumentCreate(
-            idempotency_key=f"demo-seed-{prefix}-invoice-002",
-            expected_version=business.version,
-            kind="invoice",
-            number=f"DEMO-{prefix}-INV-102",
-            party_id=cust_2,
-            accounting_date=today - timedelta(days=3),
-            due_date=next_week,
-            control_account_id=ar_acc,
-            lines=[
-                SourceLine(
-                    account_id=rev_acc,
-                    description="Quarterly implementation milestone",
-                    amount=inv2_amt,
-                )
-            ],
-        ),
+    inv2 = _ensure_trade_doc(
+        idem_key=f"demo-seed-{prefix}-invoice-002",
+        kind="invoice",
+        number=f"DEMO-{prefix}-INV-102",
+        party_id=cust_2,
+        accounting_date=inv2_date,
+        due_date=inv2_due,
+        control_account_id=ar_acc,
+        line_account_id=rev_acc,
+        description="Quarterly implementation milestone",
+        amount=inv2_amt,
     )
-    business = get_business(db, bid)
-    bill1 = trade_service.create_document(
-        db,
-        who,
-        bid,
-        DocumentCreate(
-            idempotency_key=f"demo-seed-{prefix}-bill-001",
-            expected_version=business.version,
-            kind="bill",
-            number=f"DEMO-{prefix}-BILL-201",
-            party_id=supp_1,
-            accounting_date=today - timedelta(days=4),
-            due_date=today + timedelta(days=5),
-            control_account_id=ap_acc,
-            lines=[
-                SourceLine(
-                    account_id=exp_acc,
-                    description="Fiber internet, hosting & telecoms",
-                    amount=bill1_amt,
-                )
-            ],
-        ),
+    bill1 = _ensure_trade_doc(
+        idem_key=f"demo-seed-{prefix}-bill-001",
+        kind="bill",
+        number=f"DEMO-{prefix}-BILL-201",
+        party_id=supp_1,
+        accounting_date=bill1_date,
+        due_date=bill1_due,
+        control_account_id=ap_acc,
+        line_account_id=exp_acc,
+        description="Fiber internet, hosting & telecoms",
+        amount=bill1_amt,
     )
 
     # 5. Estimate / Quote (idempotent check by number)

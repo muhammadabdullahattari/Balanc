@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     groq_llm_model: str = "openai/gpt-oss-120b"
     groq_stt_model: str = "whisper-large-v3-turbo"
     # Reads pictures for AI drafting (form filling); text-only requests use groq_llm_model.
-    groq_vision_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
+    groq_vision_model: str = "qwen/qwen3.8-27b"
     ai_request_timeout_seconds: float = Field(default=12.0, gt=0.5, le=60.0)
     ai_max_retries: int = Field(default=2, ge=0, le=5)
     ai_max_tokens: int = Field(default=1024, ge=64, le=4096)

@@ -147,11 +147,30 @@ class FoundationMiddleware:
                 return
         chunks: list[bytes] = []
         size = 0
-        upload = request.method == "POST" and scope["path"].endswith("/evidence/upload")
-        public_upload = request.method == "POST" and scope["path"].startswith(
-            f"{settings.api_v1_prefix}/public-uploads/"
+        path = scope["path"]
+        api_prefix = settings.api_v1_prefix
+        upload = request.method == "POST" and path.endswith("/evidence/upload")
+        public_upload = request.method == "POST" and path.startswith(
+            f"{api_prefix}/public-uploads/"
         )
-        maximum = settings.evidence_max_bytes if (upload or public_upload) else 262144
+        ai_form_draft = (
+            request.method == "POST"
+            and path.startswith(f"{api_prefix}/businesses/")
+            and path.endswith("/ai/form-drafts")
+        )
+        wa_simulate = (
+            request.method == "POST"
+            and path.startswith(f"{api_prefix}/businesses/")
+            and path.endswith("/whatsapp/simulate-inbound")
+        )
+        if upload or public_upload:
+            maximum = settings.evidence_max_bytes
+        elif ai_form_draft:
+            maximum = max(262144, 7 * 1024 * 1024)
+        elif wa_simulate:
+            maximum = max(262144, 4 * 1024 * 1024)
+        else:
+            maximum = 262144
         if upload:
             from ledgerpilot.identity.dependencies import upload_preflight
             from ledgerpilot.shared.errors import DomainError

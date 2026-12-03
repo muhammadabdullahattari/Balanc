@@ -36,7 +36,10 @@ export async function readPicture(file: File): Promise<Picture> {
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const data = canvas.toDataURL("image/jpeg", 0.85).split(",", 2)[1];
+    let data = canvas.toDataURL("image/jpeg", 0.85).split(",", 2)[1];
+    if (data.length > 4_800_000) {
+      data = canvas.toDataURL("image/jpeg", 0.72).split(",", 2)[1];
+    }
     return { name: file.name, media: "image/jpeg", data };
   } finally {
     URL.revokeObjectURL(url);

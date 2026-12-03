@@ -200,3 +200,233 @@ def test_whatsapp_receipt_and_demo_seed_schema_invariants() -> None:
 
     seed_src = inspect.getsource(seed_regional_demo_workspace)
     assert '{"owner", "accountant"}' in seed_src
+    assert "_fresh_business(db, bid)" in seed_src
+    assert "_resolve_seed_dates(" in seed_src
+
+
+def test_demo_seed_clamps_dates_into_open_period_and_errors_when_none() -> None:
+    from datetime import date
+    from uuid import uuid4
+
+    from ledgerpilot.shared.errors import DomainError
+    from ledgerpilot.workspace.demo_seed import _resolve_seed_dates
+
+    class FakePeriodResult:
+        def __init__(self, rows: list[tuple[date, date]]) -> None:
+            self._rows = rows
+
+        def all(self) -> list[tuple[date, date]]:
+            return self._rows
+
+    class FakeDB:
+        def __init__(self, periods: list[tuple[date, date]]) -> None:
+            self._periods = periods
+
+        def execute(self, *_args: object, **_kwargs: object) -> FakePeriodResult:
+            return FakePeriodResult(self._periods)
+
+        def scalar(self, *_args: object, **_kwargs: object) -> object:
+            return None
+
+    bid = uuid4()
+    # Only December 2026 is open; today is Dec 3, so two_weeks_ago (Nov 19) must clamp to Dec 1.
+    db_dec = FakeDB([(date(2026, 12, 1), date(2026, 12, 31))])
+    dates = _resolve_seed_dates(db_dec, bid, "owner", date(2026, 12, 3))  # type: ignore[arg-type]
+    opening_d, inv1_d, inv1_due, inv2_d, inv2_due, bill1_d, bill1_due = dates
+    for acct_d in (opening_d, inv1_d, inv2_d, bill1_d):
+        assert date(2026, 12, 1) <= acct_d <= date(2026, 12, 3)
+    assert inv1_due >= inv1_d
+    assert inv2_due >= inv2_d
+    assert bill1_due >= bill1_d
+
+    # Owner with zero open periods gets an actionable 409 message instead of raw ERR_PERIOD_LOCKED.
+    db_empty = FakeDB([])
+    with pytest.raises(DomainError) as exc_info:
+        _resolve_seed_dates(db_empty, bid, "owner", date(2026, 12, 3))  # type: ignore[arg-type]
+    assert exc_info.value.status == 409
+    assert "No open accounting period" in exc_info.value.message
+
+
+def test_ai_vision_replaces_decommissioned_model_and_falls_back_on_json_mode_error() -> None:
+    import json
+
+    from ledgerpilot.ai.adapter import GroqModelAdapter, _extract_json_object
+    from ledgerpilot.config import Settings
+
+    assert _extract_json_object('<think>hmm</think>\n```json\n{"accounts": []}\n```') == {
+        "accounts": []
+    }
+
+    settings = Settings(
+        _env_file=None,
+        groq_api_key="test-key",
+        groq_vision_model="meta-llama/llama-4-scout-17b-16e-instruct",
+    )
+    calls: list[dict[str, object]] = []
+
+    def fake_sender(req, _timeout):  # type: ignore[no-untyped-def]
+        body = json.loads(req.data.decode("utf-8"))
+        calls.append(body)
+        if len(calls) == 1:
+            # First call uses qwen/qwen3.8-27b with response_format; simulate json_validate_failed
+            return (
+                400,
+                {},
+                json.dumps(
+                    {
+                        "error": {
+                            "code": "json_validate_failed",
+                            "message": "Failed to generate JSON.",
+                        }
+                    }
+                ).encode("utf-8"),
+            )
+        fenced = (
+            "<think>reading</think>\n```json\n"
+            '{"accounts":[{"code":"1050","name":"Petty Cash","kind":"asset"}]}\n```'
+        )
+        # Second call retries without response_format and parses fenced JSON cleanly.
+        return (
+            200,
+            {},
+            json.dumps(
+                {
+                    "model": body["model"],
+                    "choices": [{"message": {"content": fenced}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 40, "total_tokens": 140},
+                }
+            ).encode("utf-8"),
+        )
+
+    adapter = GroqModelAdapter(settings, http_sender=fake_sender, force_live_in_test=True)
+    parsed, meta = adapter.draft_json(
+        system_prompt="Reply with JSON only.",
+        user_prompt="Read the picture.",
+        image_data_url="data:image/jpeg;base64,AAAA",
+    )
+    assert parsed["accounts"][0]["code"] == "1050"
+    assert meta.model_name == "qwen/qwen3.8-27b"
+    assert calls[0]["model"] == "qwen/qwen3.8-27b"
+    assert calls[0].get("response_format") == {"type": "json_object"}
+    assert calls[0].get("reasoning_effort") == "none"
+    assert "response_format" not in calls[1]
+    assert "reasoning_effort" not in calls[1]
+
+
+def test_ai_vision_discovers_active_model_when_static_candidates_are_decommissioned() -> None:
+    import json
+
+    from ledgerpilot.ai.adapter import GroqModelAdapter
+    from ledgerpilot.config import Settings
+
+    settings = Settings(
+        _env_file=None,
+        groq_api_key="test-key",
+        groq_vision_model="qwen/qwen3.8-27b",
+    )
+    requested_models: list[str] = []
+
+    def fake_sender(req, _timeout):  # type: ignore[no-untyped-def]
+        if req.get_method() == "GET" and req.full_url.endswith("/models"):
+            return (
+                200,
+                {},
+                json.dumps(
+                    {"data": [{"id": "qwen/qwen3.9-vision-32b", "active": True}]}
+                ).encode("utf-8"),
+            )
+        body = json.loads(req.data.decode("utf-8"))
+        requested_models.append(body["model"])
+        if body["model"] != "qwen/qwen3.9-vision-32b":
+            return (
+                400,
+                {},
+                json.dumps(
+                    {
+                        "error": {
+                            "code": "model_decommissioned",
+                            "message": "The model has been decommissioned.",
+                        }
+                    }
+                ).encode("utf-8"),
+            )
+        return (
+            200,
+            {},
+            json.dumps(
+                {
+                    "model": body["model"],
+                    "choices": [{"message": {"content": '{"name":"Acme","roles":["supplier"]}'}}],
+                }
+            ).encode("utf-8"),
+        )
+
+    adapter = GroqModelAdapter(settings, http_sender=fake_sender, force_live_in_test=True)
+    parsed, meta = adapter.draft_json(
+        system_prompt="Reply with JSON only.",
+        user_prompt="Read picture",
+        image_data_url="data:image/png;base64,iVBORw0KGgo=",
+    )
+    assert parsed["name"] == "Acme"
+    assert meta.model_name == "qwen/qwen3.9-vision-32b"
+    assert "qwen/qwen3.9-vision-32b" in requested_models
+
+
+async def test_middleware_allows_large_ai_form_draft_payload_but_caps_regular_json() -> None:
+    import httpx
+    from cryptography.fernet import Fernet
+
+    from ledgerpilot.config import Settings
+    from ledgerpilot.identity.dependencies import CSRF_COOKIE
+    from ledgerpilot.main import create_app
+
+    settings = Settings(
+        _env_file=None,
+        app_env="local",
+        session_signing_key="synthetic-size-test-key-at-least-32-bytes",
+        frontend_origins="http://localhost:5173",
+        mfa_encryption_key=Fernet.generate_key().decode(),
+        evidence_encryption_key=Fernet.generate_key().decode(),
+    )
+    app = create_app(settings)
+    bid = "00000000-0000-0000-0000-000000000001"
+    big_blob = "A" * 400_000  # > 256 KB, < 7 MiB
+    headers = {
+        "Origin": "http://localhost:5173",
+        "X-CSRF-Token": "tok123",
+        "Cookie": f"{CSRF_COOKIE}=tok123",
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://api.test",
+    ) as client:
+        # Regular JSON route must still reject > 256 KB with 413 ERR_REQUEST_SIZE
+        regular = await client.post(
+            f"/api/v1/businesses/{bid}/accounts",
+            headers=headers,
+            json={"code": "1000", "name": big_blob, "kind": "asset"},
+        )
+        assert regular.status_code == 413
+        assert regular.json()["error"]["code"] == "ERR_REQUEST_SIZE"
+
+        # AI form-draft route must NOT return 413 for a 400 KB image payload
+        draft = await client.post(
+            f"/api/v1/businesses/{bid}/ai/form-drafts",
+            headers=headers,
+            json={
+                "form": "accounts",
+                "instruction": "",
+                "image_base64": big_blob,
+                "media_type": "image/jpeg",
+            },
+        )
+        assert draft.status_code != 413, draft.text
+
+        # Oversized payloads (> 7 MiB) on AI form-drafts are still bounded at 413
+        oversized = await client.post(
+            f"/api/v1/businesses/{bid}/ai/form-drafts",
+            headers=headers,
+            content=b'{"image_base64":"' + (b"A" * (7 * 1024 * 1024 + 1024)) + b'"}',
+        )
+        assert oversized.status_code == 413
+        assert oversized.json()["error"]["code"] == "ERR_REQUEST_SIZE"
