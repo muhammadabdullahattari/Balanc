@@ -66,6 +66,31 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
         }),
       ),
   });
+  const togglePosting = useMutation({
+    mutationFn: (m: {
+      user_id: string;
+      role: string;
+      active: boolean;
+      can_post: boolean;
+      can_invite: boolean;
+      version: number;
+    }) =>
+      result(
+        api.PATCH("/api/v1/businesses/{business_id}/memberships/{user_id}", {
+          params: { path: { ...path, user_id: m.user_id } },
+          body: {
+            role: m.role as components["schemas"]["MembershipUpdate"]["role"],
+            active: m.active,
+            can_post: !m.can_post,
+            can_invite: m.can_invite,
+            expected_version: m.version,
+          },
+        }),
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
+    },
+  });
   const invite = useMutation({
     mutationFn: (form: HTMLFormElement) => {
       const v = new FormData(form);
@@ -210,7 +235,7 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
           <>
             <h2>The right people. The right access.</h2>
             {/* All active members can view the team directory */}
-            <ErrorNotice error={invite.error} />
+            <ErrorNotice error={invite.error || togglePosting.error} />
             {members.isError && !members.data && (
               <div className="info-callout">
                 <p>
@@ -239,7 +264,27 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
                   { label: "Role", render: (m) => <Badge>{m.role}</Badge> },
                   {
                     label: "Can post",
-                    render: (m) => (m.can_post ? "Yes" : "No"),
+                    render: (m) => (
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "8px",
+                        }}
+                      >
+                        <span>{m.can_post ? "Yes" : "No"}</span>
+                        {isOwner && m.active && m.role !== "accountant" && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            busy={togglePosting.isPending}
+                            onClick={() => togglePosting.mutate(m)}
+                          >
+                            {m.can_post ? "Revoke" : "Enable posting"}
+                          </Button>
+                        )}
+                      </span>
+                    ),
                   },
                   {
                     label: "Status",
