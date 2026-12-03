@@ -163,8 +163,17 @@ class FoundationMiddleware:
             and path.startswith(f"{api_prefix}/businesses/")
             and path.endswith("/whatsapp/simulate-inbound")
         )
+        # Receipt capture sends the photo or PDF base64-encoded inside JSON: a 4 MB
+        # picture (the reader's cap) is about 5.5 MB once encoded.
+        document_ingest = (
+            request.method == "POST"
+            and path.startswith(f"{api_prefix}/businesses/")
+            and path.endswith("/documents/ingest")
+        )
         if upload or public_upload:
             maximum = settings.evidence_max_bytes
+        elif document_ingest:
+            maximum = max(262144, 8 * 1024 * 1024)
         elif ai_form_draft:
             maximum = max(262144, 7 * 1024 * 1024)
         elif wa_simulate:

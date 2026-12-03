@@ -120,3 +120,26 @@ async def test_a_receipt_photo_is_read_into_a_draft(
     content = seen[0]["messages"][1]["content"]
     assert content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert len(await captured(client, bid)) == 1
+
+
+@REAL
+async def test_a_phone_sized_photo_is_accepted_for_reading(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    """A shrunk phone photo is a few hundred KB; base64 makes it a third larger."""
+    await new_identity(client)
+    bid = await new_business(client)
+    photo = b"\xff\xd8\xff\xe0" + b"\x00" * (600 * 1024)
+    reply = await client.post(
+        f"/api/v1/businesses/{bid}/documents/ingest",
+        json={
+            "channel": "mobile_capture",
+            "filename": "IMG_2041.jpg",
+            "raw_text": "",
+            "content_base64": base64.b64encode(photo).decode(),
+            "create_draft": True,
+        },
+    )
+    # Not refused for size: without an AI key it reaches the reader and asks for details.
+    assert reply.status_code == 201, reply.text
+    assert reply.json()["status"] == "needs_details"
