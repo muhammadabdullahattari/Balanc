@@ -850,7 +850,7 @@ def build_full_workspace_archive(
         tb_csv_rows,
     )
     pnl = reports.financial(db, bid, start_dt, today_dt, "accrual", "profit-loss")
-    pnl_rows = pnl.get("rows") or pnl.get("lines") or []
+    pnl_rows = pnl.get("items") or pnl.get("rows") or pnl.get("lines") or []
     files["reports/profit_loss.csv"] = _csv_bytes(
         ["section", "account_code", "account_name", "amount"],
         [
@@ -864,7 +864,7 @@ def build_full_workspace_archive(
         ],
     )
     bs = reports.financial(db, bid, start_dt, today_dt, "accrual", "balance-sheet")
-    bs_rows = bs.get("rows") or bs.get("lines") or []
+    bs_rows = bs.get("items") or bs.get("rows") or bs.get("lines") or []
     files["reports/balance_sheet.csv"] = _csv_bytes(
         ["section", "account_code", "account_name", "amount"],
         [
@@ -883,10 +883,11 @@ def build_full_workspace_archive(
         db.execute(
             text(
                 """
-            SELECT id, actor_id, action, resource_id, created_at
+            SELECT id, user_id AS actor_id, action, resource_id, details,
+                   occurred_at AS created_at
             FROM app.audit_events
             WHERE business_id = :bid
-            ORDER BY created_at DESC
+            ORDER BY occurred_at DESC
             LIMIT 25000
             """
             ),

@@ -336,3 +336,92 @@ def test_migrations_0056_to_0059_exist_and_pass_online_ddl_linter() -> None:
     ):
         assert (migrations_dir / fname).exists(), f"Missing migration {fname}"
     assert lint_migrations_directory(migrations_dir) == []
+
+
+def test_source_draft_read_normalizes_legacy_intake_payloads() -> None:
+    """Legacy OCR/voice/e-commerce/public-API drafts must serialize cleanly via SourceDraftRead."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from ledgerpilot.shared import contracts
+    from ledgerpilot.trade import drafts as source_drafts
+
+    list_model = contracts.responses["trade.source_draft_list"]
+    samples = [
+        (
+            "doc:abcdef0123456789abcdef01",
+            {
+                "kind": "bill",
+                "vendor_name": "LAHORE TECH SUPPLIES",
+                "number": "INV-2026-1003",
+                "issue_date": "2026-12-03",
+                "due_date": "2026-12-01",  # earlier than issue_date -> clamped safely
+                "currency": "PKR",
+                "total": "18500.00",
+                "channel": "upload",
+            },
+        ),
+        (
+            "ai06-voice-123456789012",
+            {
+                "source": "ai_06_multilingual_voice_confirmed",
+                "party_name": "Ali Traders",
+                "amount": "4500.00",
+                "currency": "PKR",
+                "accounting_date": "2026-12-03",
+                "transcript": "Ali Traders ko 4500 ada kiye",
+            },
+        ),
+        (
+            "ecom:shopify:2026-12-03:2",
+            {
+                "provider": "shopify",
+                "payout_date": "2026-12-03",
+                "currency": "USD",
+                "gross_sales": "1020.00",
+                "net_payout_clearing": "949.82",
+            },
+        ),
+        (
+            "api:ext-1",
+            {
+                "kind": "memo",
+                "vendor_or_customer": "Cloud Hosting",
+                "amount": "99.50",
+                "currency": "USD",
+                "memo": "Monthly invoice",
+            },
+        ),
+    ]
+    items = []
+    for key, payload in samples:
+        fake_row = SimpleNamespace(
+            id=uuid4(),
+            key=key,
+            payload=payload,
+            status="draft",
+            version=0,
+            document_id=None,
+            prepared_by=uuid4(),
+        )
+        items.append(source_drafts.read(fake_row))  # type: ignore[arg-type]
+
+    validated = list_model.model_validate({"items": items, "next_cursor": None})
+    assert len(validated.items) == 4
+    assert validated.items[0].payload.number == "INV-2026-1003"
+    assert validated.items[0].payload.due_date >= validated.items[0].payload.accounting_date
+    assert validated.items[0].payload.lines[0].amount == "18500"
+
+
+def test_full_workspace_archive_uses_audit_event_schema_and_report_items() -> None:
+    """Ensure build_full_workspace_archive queries audit_events.user_id/occurred_at."""
+    import inspect
+
+    from ledgerpilot.workspace.exports import build_full_workspace_archive
+
+    src = inspect.getsource(build_full_workspace_archive)
+    assert "user_id AS actor_id" in src
+    assert "occurred_at AS created_at" in src
+    assert "ORDER BY occurred_at DESC" in src
+    assert 'pnl.get("items")' in src
+    assert 'bs.get("items")' in src

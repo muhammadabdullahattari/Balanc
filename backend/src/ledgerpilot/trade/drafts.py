@@ -1,9 +1,12 @@
 """Sales and bill preparation stays separate from authorized financial posting."""
 
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -19,6 +22,9 @@ from ledgerpilot.trade.schemas import DocumentCreate
 from ledgerpilot.trade.service import create_document, document_impact
 from ledgerpilot.workspace import projects
 
+_ZERO_UUID = UUID(int=0)
+_VALID_KINDS = {"invoice", "bill", "sales_receipt", "customer_credit", "vendor_credit"}
+
 
 class DraftEdit(Schema):
     expected_version: int = Field(ge=0)
@@ -30,10 +36,150 @@ class DraftAction(Schema):
     expected_business_version: int = Field(ge=0)
 
 
+def _safe_uuid(value: Any) -> UUID:
+    if isinstance(value, UUID):
+        return value
+    if isinstance(value, str):
+        try:
+            return UUID(value)
+        except ValueError:
+            pass
+    return _ZERO_UUID
+
+
+def _safe_date(value: Any, default: date) -> date:
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            pass
+    return default
+
+
+def _safe_money(value: Any, default: str = "0.00") -> str:
+    if value is None:
+        return default
+    cleaned = str(value).strip().replace(",", "")
+    try:
+        dec = Decimal(cleaned)
+    except InvalidOperation:
+        return default
+    if dec < 0:
+        dec = abs(dec)
+    return f"{dec.quantize(Decimal('0.01')):.2f}"
+
+
+def _normalize_read_payload(item: SourceDraft) -> dict[str, Any]:
+    raw = item.payload if isinstance(item.payload, dict) else {}
+    try:
+        DocumentCreate.model_validate(raw)
+        return raw
+    except ValidationError:
+        pass
+
+    raw_key = str(raw.get("idempotency_key") or item.key or "")
+    safe_key = re.sub(r"[^A-Za-z0-9_.-]", "-", raw_key).strip("-")
+    if len(safe_key) < 16:
+        safe_key = f"draft-{item.id}"
+    safe_key = safe_key[:100]
+
+    try:
+        expected_version = max(0, int(raw.get("expected_version") or 0))
+    except (TypeError, ValueError):
+        expected_version = 0
+
+    raw_kind = str(raw.get("kind") or "").strip().lower()
+    if raw_kind in _VALID_KINDS:
+        kind = raw_kind
+    elif raw.get("provider"):
+        kind = "invoice"
+    else:
+        kind = "bill"
+    if kind == "sales_receipt" and _safe_uuid(raw.get("bank_account_id")) == _ZERO_UUID:
+        kind = "invoice"
+    if kind in {"customer_credit", "vendor_credit"} and (
+        _safe_uuid(raw.get("original_id")) == _ZERO_UUID
+    ):
+        kind = "invoice" if kind == "customer_credit" else "bill"
+
+    number_candidate = (
+        raw.get("number")
+        or raw.get("document_number")
+        or (
+            f"{raw['provider']}-{raw.get('payout_date', '')}".strip("-")
+            if raw.get("provider")
+            else ""
+        )
+        or f"DRAFT-{str(item.id)[:8].upper()}"
+    )
+    number = str(number_candidate).strip()[:80] or f"DRAFT-{str(item.id)[:8].upper()}"
+
+    today = date.today()
+    accounting_dt = _safe_date(
+        raw.get("accounting_date") or raw.get("issue_date") or raw.get("payout_date"),
+        default=today,
+    )
+    due_dt = _safe_date(raw.get("due_date"), default=accounting_dt)
+    if due_dt < accounting_dt:
+        due_dt = accounting_dt
+
+    ccy_raw = str(raw.get("document_currency") or raw.get("currency") or "").strip().upper()
+    doc_currency = ccy_raw if len(ccy_raw) == 3 and ccy_raw.isalpha() else None
+
+    amount = _safe_money(
+        raw.get("subtotal")
+        or raw.get("total")
+        or raw.get("amount")
+        or raw.get("gross_sales")
+        or raw.get("net_payout_clearing"),
+        default="0.00",
+    )
+    tax_amount = _safe_money(raw.get("tax_amount"), default="0.00")
+
+    desc_parts = [
+        str(raw.get(k)).strip()
+        for k in (
+            "vendor_name",
+            "party_name",
+            "vendor_or_customer",
+            "provider",
+            "memo",
+            "transcript",
+            "channel",
+            "source",
+        )
+        if raw.get(k)
+    ]
+    description = (" — ".join(desc_parts) if desc_parts else "Captured source draft")[:300]
+
+    synthesized: dict[str, Any] = {
+        "idempotency_key": safe_key,
+        "expected_version": expected_version,
+        "kind": kind,
+        "number": number,
+        "party_id": str(_safe_uuid(raw.get("party_id"))),
+        "accounting_date": accounting_dt.isoformat(),
+        "due_date": due_dt.isoformat(),
+        "control_account_id": str(_safe_uuid(raw.get("control_account_id"))),
+        "document_currency": doc_currency,
+        "lines": [
+            {
+                "account_id": str(_ZERO_UUID),
+                "description": description,
+                "amount": amount,
+                "tax_amount": tax_amount,
+            }
+        ],
+    }
+    return DocumentCreate.model_validate(synthesized).model_dump(mode="json")
+
+
 def read(item: SourceDraft) -> dict[str, Any]:
     return {
         "id": str(item.id),
-        "payload": item.payload,
+        "payload": _normalize_read_payload(item),
         "status": item.status,
         "version": item.version,
         "document_id": str(item.document_id) if item.document_id else None,
@@ -114,9 +260,22 @@ def publish(
     if reserved is not None:
         projects.gate(settings, bid, db)
         source = projects.check_reserved_source(db, bid, reserved)
-    payload = DocumentCreate.model_validate(
-        {**item.payload, "expected_version": data.expected_business_version}
-    )
+    try:
+        payload = DocumentCreate.model_validate(
+            {**item.payload, "expected_version": data.expected_business_version}
+        )
+    except ValidationError as exc:
+        raise DomainError(
+            "ERR_DRAFT_INCOMPLETE",
+            "This captured draft requires a party and ledger accounts before issuing.",
+            422,
+        ) from exc
+    if payload.party_id == _ZERO_UUID or payload.control_account_id == _ZERO_UUID:
+        raise DomainError(
+            "ERR_DRAFT_INCOMPLETE",
+            "This captured draft requires a party and ledger accounts before issuing.",
+            422,
+        )
     posted = create_document(db, who, bid, payload)
     item.status, item.document_id = "issued", UUID(str(posted["id"]))
     item.version += 1

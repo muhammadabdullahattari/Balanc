@@ -86,7 +86,8 @@ def balances(
 ) -> dict[UUID, Decimal]:
     if as_of >= date.today():
         try:
-            return get_materialized_balances(db, bid, account_ids)
+            with db.begin_nested():
+                return get_materialized_balances(db, bid, account_ids)
         except Exception:
             pass
 
