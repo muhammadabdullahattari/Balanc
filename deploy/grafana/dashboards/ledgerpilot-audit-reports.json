@@ -24,15 +24,15 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "#11896f",
+                "color": "#2f6b45",
                 "value": null
               },
               {
-                "color": "#c7772f",
+                "color": "#d08a1c",
                 "value": 1
               },
               {
-                "color": "#c23a45",
+                "color": "#c2410c",
                 "value": 5
               }
             ]
@@ -95,11 +95,11 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "#11896f",
+                "color": "#2f6b45",
                 "value": null
               },
               {
-                "color": "#c23a45",
+                "color": "#c2410c",
                 "value": 1
               }
             ]
@@ -162,11 +162,11 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "#11896f",
+                "color": "#2f6b45",
                 "value": null
               },
               {
-                "color": "#c7772f",
+                "color": "#d08a1c",
                 "value": 1
               }
             ]
@@ -221,7 +221,7 @@
       "fieldConfig": {
         "defaults": {
           "color": {
-            "fixedColor": "#2f5fa7",
+            "fixedColor": "#2b3a67",
             "mode": "fixed"
           },
           "decimals": 0,
@@ -295,7 +295,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#c23a45",
+                  "fixedColor": "#c2410c",
                   "mode": "fixed"
                 }
               }
@@ -310,7 +310,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#c7772f",
+                  "fixedColor": "#d08a1c",
                   "mode": "fixed"
                 }
               }
@@ -325,7 +325,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#6a7fa3",
+                  "fixedColor": "#7a6553",
                   "mode": "fixed"
                 }
               }
@@ -340,7 +340,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#11896f",
+                  "fixedColor": "#2f6b45",
                   "mode": "fixed"
                 }
               }
@@ -400,7 +400,7 @@
       "fieldConfig": {
         "defaults": {
           "color": {
-            "fixedColor": "#2f5fa7",
+            "fixedColor": "#2b3a67",
             "mode": "fixed"
           },
           "decimals": 0,
@@ -497,7 +497,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#c23a45",
+                  "fixedColor": "#c2410c",
                   "mode": "fixed"
                 }
               }
@@ -516,7 +516,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#c7772f",
+                  "fixedColor": "#d08a1c",
                   "mode": "fixed"
                 }
               }
@@ -535,7 +535,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#6a7fa3",
+                  "fixedColor": "#7a6553",
                   "mode": "fixed"
                 }
               }
@@ -554,7 +554,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#11896f",
+                  "fixedColor": "#2f6b45",
                   "mode": "fixed"
                 }
               }

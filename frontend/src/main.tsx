@@ -3,6 +3,9 @@ import ReactDOM from "react-dom/client";
 import { openPickersOnClick } from "./pickers";
 import { registerServiceWorker } from "./lib/pwa";
 import { returningDevice } from "./returning";
+import "@fontsource/gloock/latin-400.css";
+import "@fontsource-variable/schibsted-grotesk/wght.css";
+import "@fontsource/fragment-mono/latin-400.css";
 import "./styles.css";
 
 openPickersOnClick();
