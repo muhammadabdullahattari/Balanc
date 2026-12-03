@@ -113,6 +113,10 @@ class FoundationMiddleware:
             request.url.path == f"{settings.api_v1_prefix}/billing/stripe/webhook"
             or request.url.path == f"{settings.api_v1_prefix}/webhooks/inbound-email"
             or request.url.path == f"{settings.api_v1_prefix}/webhooks/email-events"
+            or request.url.path == f"{settings.api_v1_prefix}/webhooks/whatsapp"
+            or request.url.path == f"{settings.api_v1_prefix}/webhooks/payments/safepay"
+            or request.url.path == f"{settings.api_v1_prefix}/webhooks/payments/payfast"
+            or request.url.path.startswith(f"{settings.api_v1_prefix}/webhooks/ecommerce/")
             or request.url.path.startswith(f"{settings.api_v1_prefix}/public-uploads/")
             or request.url.path.startswith("/public/v1/")
         )
@@ -201,6 +205,10 @@ class FoundationMiddleware:
             or public_upload
             or scope["path"] == f"{settings.api_v1_prefix}/webhooks/inbound-email"
             or scope["path"] == f"{settings.api_v1_prefix}/webhooks/email-events"
+            or scope["path"] == f"{settings.api_v1_prefix}/webhooks/whatsapp"
+            or scope["path"] == f"{settings.api_v1_prefix}/webhooks/payments/safepay"
+            or scope["path"] == f"{settings.api_v1_prefix}/webhooks/payments/payfast"
+            or scope["path"].startswith(f"{settings.api_v1_prefix}/webhooks/ecommerce/")
         )
         if rate_guarded_public:
             # Counters commit independently so failed requests cannot roll them back.

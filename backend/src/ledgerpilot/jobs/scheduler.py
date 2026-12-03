@@ -34,6 +34,7 @@ ScheduledJobKind = Literal[
     "tax_filing_reminders",
     "scheduled_reports",
     "fx_rate_refresh",
+    "whatsapp_weekly_digest",
 ]
 
 DEFAULT_CRON_BY_KIND: dict[ScheduledJobKind, str] = {
@@ -47,6 +48,7 @@ DEFAULT_CRON_BY_KIND: dict[ScheduledJobKind, str] = {
     "tax_filing_reminders": "30 7 * * *",
     "scheduled_reports": "0 8 * * *",
     "fx_rate_refresh": "15 5 * * *",
+    "whatsapp_weekly_digest": "0 9 * * 1",
 }
 
 
@@ -65,6 +67,14 @@ def compute_next_run(
     """Compute the next deterministic UTC trigger timestamp honoring workspace timezone."""
     tz = _safe_zone(timezone)
     local_now = (from_dt or datetime.now(UTC)).astimezone(tz)
+    if job_kind == "whatsapp_weekly_digest":
+        days_ahead = (0 - local_now.weekday()) % 7
+        target = (local_now + timedelta(days=days_ahead)).replace(
+            hour=9, minute=0, second=0, microsecond=0
+        )
+        if target <= local_now:
+            target = target + timedelta(days=7)
+        return target.astimezone(UTC)
     if job_kind == "document_chase_24h":
         return (local_now + timedelta(hours=6)).astimezone(UTC)
     if job_kind in {
@@ -666,6 +676,14 @@ def dispatch_scheduled_job(
 
         summary = refresh_fx_rates_live(db)
         return "completed", int(summary.get("currencies_updated", 0)), summary
+
+    if job_kind == "whatsapp_weekly_digest":
+        from ledgerpilot.workspace.whatsapp_two_way import run_weekly_whatsapp_digest
+
+        count, summary = run_weekly_whatsapp_digest(
+            db, settings, business_id, actor_id, today_local
+        )
+        return "completed", count, summary
 
     raise ValueError(f"Unsupported scheduled job kind: {job_kind}")
 

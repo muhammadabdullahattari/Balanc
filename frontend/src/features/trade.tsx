@@ -8,6 +8,7 @@ import {
   RecurringInvoicesPanel,
   ZatcaQrInlineCard,
 } from "./trade-extensions";
+import { PaymentLinksPanel } from "./payment-links";
 import { useState, useRef } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -324,6 +325,7 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
           kind === "invoice"
             ? [
                 ["documents", "Invoices & credits"],
+                ["payment-links", "Payment links"],
                 ["estimates", "Estimates & quotes"],
                 ["recurring", "Recurring schedules"],
               ]
@@ -334,6 +336,12 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
         }
       />
       {kind === "bill" && <FraudShieldBanner />}
+      {tradeTab === "payment-links" && kind === "invoice" && (
+        <PaymentLinksPanel
+          accounts={accounts.data?.items ?? []}
+          documents={docs.data?.items ?? []}
+        />
+      )}
       {tradeTab === "estimates" && kind === "invoice" && (
         <EstimatesPanel
           accounts={accounts.data?.items ?? []}

@@ -1121,6 +1121,17 @@ def process_stripe_event(db: DB, settings: Settings, event: dict[str, Any]) -> N
     if not isinstance(data_object, dict):
         return
 
+    raw_meta_early = data_object.get("metadata")
+    if (
+        event_type == "checkout.session.completed"
+        and isinstance(raw_meta_early, dict)
+        and raw_meta_early.get("ledgerpilot_kind") == "invoice_payment_link"
+    ):
+        from ledgerpilot.trade.payment_links import handle_stripe_checkout_completed
+
+        handle_stripe_checkout_completed(db, settings, event)
+        return
+
     if _handle_onboarding_webhook(db, settings, event_type, data_object):
         return
 

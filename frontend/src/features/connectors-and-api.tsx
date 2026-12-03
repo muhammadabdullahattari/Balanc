@@ -14,6 +14,10 @@ import {
 } from "../components/ui";
 import { useBusiness } from "./context";
 import { RegionalPayrollCard } from "./regional-payroll";
+import {
+  EcommerceWebhooksPanel,
+  ZapierMakePackCard,
+} from "./ecommerce-webhooks-panel";
 import { FeedAccountSelect } from "./feed-account-select";
 
 type ConnectorTab = "connectors" | "developer";
@@ -614,6 +618,7 @@ export function ConnectorsAndApi({
                 </Empty>
               )}
             </section>
+            <EcommerceWebhooksPanel />
             <RegionalPayrollCard />
           </div>
         )
@@ -814,6 +819,7 @@ export function ConnectorsAndApi({
               </Empty>
             )}
           </section>
+          <ZapierMakePackCard />
         </div>
       )}
     </>

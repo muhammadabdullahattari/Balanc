@@ -312,3 +312,97 @@ export function FxRatesSettingsCard() {
     </section>
   );
 }
+
+export function RegionalDemoSeedCard() {
+  const b = useBusiness();
+  const [preset, setPreset] = useState<"pakistan_pkr" | "gulf_aed">(
+    "pakistan_pkr",
+  );
+  const [allowAppend, setAllowAppend] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  const seedDemo = useMutation({
+    mutationFn: () =>
+      result(
+        api.POST("/api/v1/businesses/{business_id}/demo/seed-regional", {
+          params: { path: { business_id: b.id } },
+          body: { preset, allow_append: allowAppend },
+        }),
+      ),
+    onSuccess: (res) => {
+      const r = res as unknown as {
+        preset?: string;
+        invoice_ids?: string[];
+        inventory_sku?: string;
+      };
+      setNotice(
+        `Loaded ${r.preset === "gulf_aed" ? "Gulf SME (AED)" : "Pakistan SME (PKR)"} demo dataset (${(r.invoice_ids || []).length} invoices, bill, estimate, cash-flow alerts & low-stock SKU ${r.inventory_sku || ""}).`,
+      );
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
+    },
+  });
+
+  return (
+    <section
+      style={{
+        marginTop: "20px",
+        padding: "16px",
+        border: "1px solid var(--border)",
+        borderRadius: "10px",
+      }}
+    >
+      <h3 style={{ margin: 0 }}>Realistic Regional Demo Dataset</h3>
+      <p className="muted" style={{ margin: "4px 0 12px" }}>
+        Populate an empty or sandbox workspace in one click with balanced
+        opening capital, regional bank accounts, issued invoices, supplier bill,
+        estimate, low-stock inventory, and Cash-Flow Early Warning thresholds.
+      </p>
+      <ErrorNotice error={seedDemo.error} />
+      {notice && (
+        <p className="notice" role="status">
+          {notice}
+        </p>
+      )}
+      <div
+        style={{
+          display: "flex",
+          gap: "12px",
+          alignItems: "end",
+          flexWrap: "wrap",
+        }}
+      >
+        <Field label="Regional SME Preset">
+          <select
+            value={preset}
+            onChange={(e) =>
+              setPreset(e.target.value as "pakistan_pkr" | "gulf_aed")
+            }
+          >
+            <option value="pakistan_pkr">
+              Pakistan SME (Meezan Bank · FBR/SRB · Lahore Trading)
+            </option>
+            <option value="gulf_aed">
+              Gulf / UAE SME (Emirates NBD · UAE VAT · Dubai Services)
+            </option>
+          </select>
+        </Field>
+        <label className="checkbox" style={{ marginBottom: "8px" }}>
+          <input
+            type="checkbox"
+            checked={allowAppend}
+            onChange={(e) => setAllowAppend(e.target.checked)}
+          />{" "}
+          Append to existing journals
+        </label>
+        <Button
+          type="button"
+          variant="secondary"
+          busy={seedDemo.isPending}
+          onClick={() => seedDemo.mutate()}
+        >
+          Load regional demo data
+        </Button>
+      </div>
+    </section>
+  );
+}

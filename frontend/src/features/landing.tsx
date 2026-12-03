@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
-  BookOpen,
   Bot,
-  FileText,
+  CreditCard,
+  Globe,
   Landmark,
   ListChecks,
+  MessageSquare,
+  Receipt,
   ShieldCheck,
 } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -24,33 +26,43 @@ interface PublicPlan {
 const FEATURES = [
   {
     icon: Landmark,
-    title: "Bank activity, reconciled",
-    body: "Import statements, apply your rules and match each line to its invoice, bill or payment.",
+    title: "Pakistan & Gulf bank auto-parsers",
+    body: "Import PDF or CSV statements from Meezan, HBL, UBL, MCB, Bank Alfalah, SadaPay, NayaPay, Emirates NBD, FAB, and Al Rajhi with automatic running-balance verification.",
   },
   {
-    icon: FileText,
-    title: "Invoices and bills",
-    body: "Send invoices, track supplier bills and see exactly what is still owed on each.",
+    icon: Receipt,
+    title: "Pakistan tax & Gulf VAT + ZATCA QR",
+    body: "Prepare FBR / SRB / PRA / KPRA / BRA returns, WHT Sec 153 schedules, UAE FTA VAT 201, and KSA ZATCA Phase-1/2 QR codes and UBL XML directly from your ledger.",
   },
   {
-    icon: BookOpen,
-    title: "Receipts with the entry",
-    body: "Upload or forward documents; the text is read and kept beside the record it supports.",
+    icon: MessageSquare,
+    title: "2-Way WhatsApp & Urdu / Roman Urdu RTL",
+    body: "Forward receipt photos into reviewable draft bills, approve payment runs with your authenticator code, answer clarifications into transaction threads, and switch the full workspace to Urdu RTL.",
   },
   {
-    icon: ListChecks,
-    title: "A month-end you can finish",
-    body: "A checklist of what is still open, from unreviewed bank lines to missing receipts.",
-  },
-  {
-    icon: ShieldCheck,
-    title: "Two people for every payment",
-    body: "Bank details are checked by a second person, and whoever prepares a payment cannot release it.",
+    icon: CreditCard,
+    title: "Get paid via Stripe & Pakistan Raast",
+    body: "Send multi-currency Stripe links (USD, AED, GBP, EUR) or PKR Raast P2M, JazzCash, and Easypaisa links via Safepay and PayFast with automatic AR reconciliation.",
   },
   {
     icon: Bot,
-    title: "AI that shows its working",
-    body: "Explanations use only the numbers in your books, and nothing posts without your approval.",
+    title: "AI you can check + cash-flow early warning",
+    body: "Every explanation is verified against your posted ledger with source drill-downs, paired with a 13-week forecast that flags payroll buffer shortfalls weeks ahead.",
+  },
+  {
+    icon: ListChecks,
+    title: "Close in a day & no lock-in archive",
+    body: "Track live close readiness from 0–100%, lock and Ed25519-sign periods in one click, and export your entire workspace (CSV, JSON, and evidence) anytime.",
+  },
+  {
+    icon: ShieldCheck,
+    title: "Payment fraud shield & dual approval",
+    body: "Catch duplicate bills, unusual amount spikes, and changed supplier bank details automatically, with two-person approval on every payment run.",
+  },
+  {
+    icon: Globe,
+    title: "Multi-currency FX, inventory & firm workspace",
+    body: "Invoice in any currency with automatic realized/unrealized FX revaluation, track trader stock reorder points, and manage 500+ client books in one firm triage queue.",
   },
 ];
 
@@ -87,12 +99,16 @@ export function Landing() {
       </header>
       <main>
         <section className="landing-hero" aria-labelledby="landing-title">
-          <p className="eyebrow">Bookkeeping for small businesses</p>
+          <p className="eyebrow">
+            Built for Pakistan, UAE, KSA &amp; Global SMEs · PKR · AED · SAR ·
+            USD · GBP · EUR
+          </p>
           <h1 id="landing-title">Books you can trust, closed on time.</h1>
           <p className="landing-lede">
-            LedgerPilot keeps a proper double-entry ledger behind simple
-            everyday screens, so your bank, invoices, bills and receipts stay
-            reconciled and your accountant can sign off without a scramble.
+            LedgerPilot combines a strict double-entry general ledger with local
+            bank PDF/CSV parsers, FBR &amp; Gulf VAT compliance, 2-way WhatsApp
+            bookkeeping, Urdu RTL support, and AI verified against your exact
+            books.
           </p>
           <div className="landing-actions">
             <Link to="/sign-up" className="button primary">
@@ -109,7 +125,7 @@ export function Landing() {
           className="landing-section"
           aria-labelledby="features-title"
         >
-          <h2 id="features-title">Everything the month needs, in one place</h2>
+          <h2 id="features-title">Everything your finance office needs</h2>
           <ul className="landing-features">
             {FEATURES.map((feature) => (
               <li key={feature.title}>
@@ -127,9 +143,10 @@ export function Landing() {
         >
           <h2 id="trust-title">Built for control, not just convenience</h2>
           <p>
-            Every business&apos;s records are kept apart at the database level,
-            sign-in uses an authenticator app, and posted entries are never
-            edited: corrections are new, traceable entries.
+            Every business&apos;s records are isolated with PostgreSQL row-level
+            security, sign-in and WhatsApp approvals use an authenticator app,
+            posted journals are immutable, and full workspace archives are
+            cryptographically signed with Ed25519.
           </p>
         </section>
 
@@ -181,8 +198,8 @@ export function Landing() {
         <section className="landing-section landing-final">
           <h2>Ready when you are</h2>
           <p>
-            Create your account, add your business, and import your first
-            statement.
+            Create your account, load a realistic PKR or AED demo workspace, or
+            import your first bank statement in seconds.
           </p>
           <Link to="/sign-up" className="button primary">
             Start your books <ArrowRight size={16} aria-hidden="true" />

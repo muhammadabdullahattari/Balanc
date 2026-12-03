@@ -57,6 +57,7 @@ import {
 import { Button, ErrorNotice, Loading, Modal } from "./components/ui";
 import { Auth } from "./features/auth";
 import { Landing } from "./features/landing";
+import { PublicPayLink } from "./features/public-pay-link";
 import { rememberReturningDevice, returningDevice } from "./returning";
 import { AUTOMATION_PAGE_CONFIG } from "./features/automation-routes";
 import { BusinessContext, AccessContext } from "./features/context";
@@ -566,6 +567,13 @@ function Workspace() {
       location.pathname.slice("/upload/".length),
     );
     return <PublicReceiptUpload token={token} />;
+  }
+  if (location.pathname.startsWith("/pay/")) {
+    return (
+      <Routes>
+        <Route path="/pay/:token" element={<PublicPayLink />} />
+      </Routes>
+    );
   }
   if (session.isPending)
     return (

@@ -664,6 +664,201 @@ def public_balance_sheet(
     return report_service.financial(db, bid, date(1900, 1, 1), as_of, "accrual", "balance-sheet")
 
 
+@public_router.get(
+    "/invoices",
+    openapi_extra={"security": [{"PersonalAccessToken": []}]},
+)
+def public_list_invoices(
+    db: DB,
+    limit: int = Query(default=50, ge=1, le=200),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Zapier / Make polling trigger for issued sales invoices."""
+    bid, _uid, _kid = _authenticate_public_token(db, authorization, "read:journals")
+    rows = (
+        db.execute(
+            text(
+                """
+                SELECT d.id, d.number, d.accounting_date, d.due_date, d.total, d.tax,
+                       d.document_currency, d.foreign_total, p.name AS customer_name
+                FROM app.trade_documents d
+                LEFT JOIN app.parties p
+                  ON p.business_id = d.business_id AND p.id = d.party_id
+                WHERE d.business_id = :b AND d.kind = 'invoice'
+                ORDER BY d.accounting_date DESC, d.id DESC
+                LIMIT :lim
+                """
+            ),
+            {"b": bid, "lim": limit},
+        )
+        .mappings()
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "id": str(r["id"]),
+                "number": str(r["number"]),
+                "customer_name": str(r["customer_name"] or ""),
+                "accounting_date": r["accounting_date"].isoformat(),
+                "due_date": r["due_date"].isoformat(),
+                "total": str(r["total"]),
+                "tax": str(r["tax"]),
+                "document_currency": r["document_currency"],
+                "foreign_total": str(r["foreign_total"])
+                if r["foreign_total"] is not None
+                else None,
+            }
+            for r in rows
+        ]
+    }
+
+
+@public_router.get(
+    "/contacts",
+    openapi_extra={"security": [{"PersonalAccessToken": []}]},
+)
+def public_list_contacts(
+    db: DB,
+    limit: int = Query(default=100, ge=1, le=250),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Zapier / Make lookup & trigger for customers and suppliers."""
+    bid, _uid, _kid = _authenticate_public_token(db, authorization, "read:accounts")
+    rows = (
+        db.execute(
+            text(
+                """
+                SELECT id, name, email, roles, active
+                FROM app.parties
+                WHERE business_id = :b AND active = true
+                ORDER BY name ASC
+                LIMIT :lim
+                """
+            ),
+            {"b": bid, "lim": limit},
+        )
+        .mappings()
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "id": str(r["id"]),
+                "name": str(r["name"]),
+                "email": r["email"],
+                "roles": list(r["roles"] or []),
+                "active": bool(r["active"]),
+            }
+            for r in rows
+        ]
+    }
+
+
+@mgmt_router.get("/zapier-make-pack")
+def get_zapier_make_pack(
+    business_id: UUID,
+    request: Request,
+    identity: Identity,
+    db: DB,
+) -> dict[str, Any]:
+    """Generate ready-to-import Zapier CLI JSON & Make.com Custom App Blueprint."""
+    authorize(db, identity, business_id, {"owner", "accountant"})
+    base_url = str(request.base_url).rstrip("/")
+    api_base = f"{base_url}/public/v1"
+    return {
+        "business_id": str(business_id),
+        "api_base_url": api_base,
+        "openapi_url": f"{api_base}/openapi.json",
+        "auth_scheme": {
+            "type": "bearer",
+            "header": "Authorization",
+            "format": "Bearer lp_pat_<your_token>",
+            "scopes": sorted(VALID_SCOPES),
+        },
+        "zapier_app_definition": {
+            "version": "1.0.0",
+            "platformVersion": "15.0.0",
+            "authentication": {
+                "type": "custom",
+                "fields": [
+                    {
+                        "key": "api_token",
+                        "label": "Balanc Personal Access Token (lp_pat_...)",
+                        "required": True,
+                    }
+                ],
+                "test": {
+                    "url": f"{api_base}/accounts",
+                    "headers": {"Authorization": "Bearer {{bundle.authData.api_token}}"},
+                },
+            },
+            "triggers": {
+                "new_invoice": {
+                    "key": "new_invoice",
+                    "noun": "Invoice",
+                    "display": {
+                        "label": "New Issued Invoice",
+                        "description": "Triggers when a new sales invoice is issued.",
+                    },
+                    "operation": {"perform": {"url": f"{api_base}/invoices"}},
+                },
+                "new_contact": {
+                    "key": "new_contact",
+                    "noun": "Contact",
+                    "display": {
+                        "label": "New Customer or Supplier",
+                        "description": "Triggers when a contact is added.",
+                    },
+                    "operation": {"perform": {"url": f"{api_base}/contacts"}},
+                },
+            },
+            "creates": {
+                "create_draft": {
+                    "key": "create_draft",
+                    "noun": "Draft",
+                    "display": {
+                        "label": "Create Reviewable Draft",
+                        "description": "Creates an unposted invoice/bill draft for human review.",
+                    },
+                    "operation": {"perform": {"method": "POST", "url": f"{api_base}/drafts"}},
+                }
+            },
+        },
+        "make_blueprint": {
+            "name": "Balanc LedgerPilot",
+            "baseUrl": api_base,
+            "communication": {
+                "headers": {"Authorization": "Bearer {{connection.apiToken}}"},
+            },
+            "modules": [
+                {"name": "listInvoices", "type": "trigger", "method": "GET", "url": "/invoices"},
+                {"name": "listContacts", "type": "search", "method": "GET", "url": "/contacts"},
+                {
+                    "name": "getProfitAndLoss",
+                    "type": "action",
+                    "method": "GET",
+                    "url": "/reports/profit-loss",
+                },
+                {
+                    "name": "createReviewableDraft",
+                    "type": "action",
+                    "method": "POST",
+                    "url": "/drafts",
+                },
+            ],
+        },
+        "webhook_events": [
+            "invoice.issued",
+            "bill.posted",
+            "payment.posted",
+            "payment_link.settled",
+            "whatsapp.receipt_ingested",
+            "ecommerce.shopify.webhook_received",
+        ],
+    }
+
+
 @public_router.post(
     "/drafts",
     status_code=201,

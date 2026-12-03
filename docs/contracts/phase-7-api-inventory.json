@@ -1,7 +1,7 @@
 {
   "scope": "Static frontend call-site/contract inventory; not runtime acceptance",
-  "call_sites": 429,
-  "distinct_operations": 370,
+  "call_sites": 445,
+  "distinct_operations": 386,
   "operations": [
     {
       "file": "App.tsx",
@@ -819,6 +819,26 @@
       "path": "/api/v1/businesses/{business_id}/source-drafts/{draft_id}"
     },
     {
+      "file": "features/ecommerce-webhooks-panel.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/connectors/ecommerce-webhooks"
+    },
+    {
+      "file": "features/ecommerce-webhooks-panel.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/connectors/ecommerce-webhooks"
+    },
+    {
+      "file": "features/ecommerce-webhooks-panel.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/connectors/ecommerce-webhooks/{connection_id}/simulate"
+    },
+    {
+      "file": "features/ecommerce-webhooks-panel.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/developer/zapier-make-pack"
+    },
+    {
       "file": "features/email-operations.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/email-operations"
@@ -1439,6 +1459,26 @@
       "path": "/api/v1/businesses/{business_id}/p4/group-consolidation/run"
     },
     {
+      "file": "features/payment-links.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/payment-links"
+    },
+    {
+      "file": "features/payment-links.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/invoices/{document_id}/payment-link"
+    },
+    {
+      "file": "features/payment-links.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/payment-links/{link_id}/simulate-settle"
+    },
+    {
+      "file": "features/payment-links.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/whatsapp/send-invoice"
+    },
+    {
       "file": "features/portfolio-triage.tsx",
       "method": "GET",
       "path": "/api/v1/portfolio/firm-workspace"
@@ -1562,6 +1602,11 @@
       "file": "features/projects.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/projects/billable-drafts"
+    },
+    {
+      "file": "features/public-pay-link.tsx",
+      "method": "GET",
+      "path": "/api/v1/public/pay-links/{public_token}"
     },
     {
       "file": "features/public-upload.tsx",
@@ -1939,6 +1984,11 @@
       "path": "/api/v1/businesses/{business_id}/fx/rates"
     },
     {
+      "file": "features/settings-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/demo/seed-regional"
+    },
+    {
       "file": "features/settings.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/memberships"
@@ -2147,6 +2197,36 @@
       "file": "features/trade.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}"
+    },
+    {
+      "file": "features/whatsapp-workspace.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/whatsapp/status"
+    },
+    {
+      "file": "features/whatsapp-workspace.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/whatsapp/bindings"
+    },
+    {
+      "file": "features/whatsapp-workspace.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/whatsapp/messages"
+    },
+    {
+      "file": "features/whatsapp-workspace.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/whatsapp/bindings"
+    },
+    {
+      "file": "features/whatsapp-workspace.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/whatsapp/send-digest-now"
+    },
+    {
+      "file": "features/whatsapp-workspace.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/whatsapp/simulate-inbound"
     }
   ]
 }

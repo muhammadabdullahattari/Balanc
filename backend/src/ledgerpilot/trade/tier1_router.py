@@ -22,6 +22,7 @@ from ledgerpilot.trade import estimates as estimates_mod
 from ledgerpilot.trade import fraud_shield as fraud_mod
 from ledgerpilot.trade import recurring as recurring_mod
 from ledgerpilot.workspace import close_day as close_day_mod
+from ledgerpilot.workspace import demo_seed
 from ledgerpilot.workspace.exports import build_full_workspace_archive
 
 router = APIRouter(prefix="/businesses/{business_id}", tags=["tier1-sprint2"])
@@ -259,8 +260,7 @@ def request_full_archive_endpoint(
             "status": "queued",
             "job_id": str(job.id),
             "download_path": (
-                f"/api/v1/businesses/{business_id}/exports/full-archive/download"
-                f"?job_id={job.id}"
+                f"/api/v1/businesses/{business_id}/exports/full-archive/download?job_id={job.id}"
             ),
         }
 
@@ -330,3 +330,18 @@ def download_full_archive_endpoint(
             "Cache-Control": "no-store",
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Tier 2 Sprint 9 — Realistic Regional Demo Seed (PKR / AED)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/demo/seed-regional", status_code=201)
+def seed_regional_demo_endpoint(
+    business_id: UUID,
+    data: demo_seed.DemoSeedInput,
+    identity: Identity,
+    db: DB,
+) -> dict[str, Any]:
+    return demo_seed.seed_regional_demo_workspace(db, identity, business_id, data)

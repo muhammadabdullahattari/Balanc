@@ -7,7 +7,9 @@ import { RolePermissions } from "./role-permissions";
 import {
   FullWorkspaceExportCard,
   FxRatesSettingsCard,
+  RegionalDemoSeedCard,
 } from "./settings-extensions";
+import { WhatsAppTwoWayPanel } from "./whatsapp-workspace";
 import {
   HumanApprovedSupplierPayments,
   MultichannelReminders,
@@ -201,6 +203,7 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
             </dl>
             <FullWorkspaceExportCard />
             <FxRatesSettingsCard />
+            <RegionalDemoSeedCard />
           </>
         )}
         {section === "team" && (
@@ -297,7 +300,10 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
         {section === "permissions" && <RolePermissions />}
         {section === "integrations" && <QuickBooksImport />}
         {(section === "whatsapp" || section === "reminders") && (
-          <MultichannelReminders channelFilter="whatsapp" />
+          <>
+            <WhatsAppTwoWayPanel />
+            <MultichannelReminders channelFilter="whatsapp" />
+          </>
         )}
         {section === "slack" && <MultichannelReminders channelFilter="slack" />}
         {section === "portals" && <SupplierPortalConnectors />}
