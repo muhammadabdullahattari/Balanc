@@ -23,6 +23,11 @@ class Party(TenantRecord, Base):
     name: Mapped[str] = mapped_column(String(160))
     email: Mapped[str | None] = mapped_column(String(254))
     roles: Mapped[list[str]] = mapped_column(JSONB)
+    # Withholding depends on whether the counterparty is an active tax filer.
+    tax_number: Mapped[str | None] = mapped_column(String(64))
+    filer_status: Mapped[str] = mapped_column(
+        String(16), default="unknown", server_default=text("'unknown'")
+    )
     active: Mapped[bool] = mapped_column(default=True)
     version: Mapped[int] = mapped_column(default=0)
 
