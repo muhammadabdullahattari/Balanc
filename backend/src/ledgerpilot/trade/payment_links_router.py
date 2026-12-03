@@ -222,9 +222,9 @@ async def payfast_payment_webhook(
     set_context(db, actor_id, bid)
     who = svc._principal_for_actor(db, actor_id)
 
-    tx_amt = payload.get("transaction_amount") or payload.get("TXNAMT")
-    paid_dec = svc._q2(tx_amt) if tx_amt else None
     tx_id = str(payload.get("transaction_id") or payload.get("TRANSACTION_ID") or basket_id)
+    # PayFast's validation hash does not cover the transaction amount, so it is not
+    # trusted: settle the link's own amount, which PayFast charged for this basket.
     res = svc.settle_payment_link(
         db,
         who,
@@ -232,7 +232,7 @@ async def payfast_payment_webhook(
         lid,
         provider_event_id=f"pf-{tx_id}",
         event_type="payfast.ipn_settled",
-        paid_amount=paid_dec,
+        paid_amount=None,
         raw_payload={"basket_id": basket_id, "transaction_id": tx_id},
     )
     return {"received": True, **res}
