@@ -190,8 +190,7 @@ def finish_job(
         return bool(
             db.execute(
                 text(
-                    "SELECT app.finish_background_job_scrub("
-                    ":id, :token, CAST(:res AS jsonb), true)"
+                    "SELECT app.finish_background_job_scrub(:id, :token, CAST(:res AS jsonb), true)"
                 ),
                 {
                     "id": job_id,

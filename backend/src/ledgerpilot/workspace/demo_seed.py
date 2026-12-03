@@ -174,11 +174,7 @@ def _ensure_account(
         .first()
     )
     if row is not None:
-        if (
-            bool(row["active"])
-            and str(row["kind"]) == kind
-            and (row["control"] or None) == control
-        ):
+        if bool(row["active"]) and str(row["kind"]) == kind and (row["control"] or None) == control:
             return UUID(str(row["id"]))
         # Code is occupied by an incompatible/inactive account; use a dedicated demo code.
         demo_code = f"DEMO-{code}"[:30]
@@ -349,8 +345,7 @@ def seed_regional_demo_workspace(
     opening_key = f"demo-seed-{prefix}-opening-capital-v1"
     existing_opening = db.scalar(
         text(
-            "SELECT id FROM app.journals "
-            "WHERE business_id = :bid AND idempotency_key = :k LIMIT 1"
+            "SELECT id FROM app.journals WHERE business_id = :bid AND idempotency_key = :k LIMIT 1"
         ),
         {"bid": bid, "k": opening_key},
     )

@@ -63,7 +63,9 @@ def test_require_restricted_db_role_rejects_postgres_even_on_railway(
         Settings(
             app_env="production",
             app_db_user="postgres",
-            database_url=SecretStr("postgresql+psycopg://postgres:secret@db.railway.internal:5432/railway"),
+            database_url=SecretStr(
+                "postgresql+psycopg://postgres:secret@db.railway.internal:5432/railway"
+            ),
             require_restricted_db_role=True,
             mfa_encryption_key=SecretStr(Fernet.generate_key().decode()),
             evidence_encryption_key=SecretStr(Fernet.generate_key().decode()),
@@ -75,7 +77,9 @@ def test_require_restricted_db_role_rejects_postgres_even_on_railway(
 def test_startup_migrations_disabled_for_restricted_runtime_role() -> None:
     restricted = _hosted_settings(
         app_db_user="ledgerpilot_app",
-        database_url=SecretStr("postgresql+psycopg://ledgerpilot_app:pw@db.railway.internal:5432/ledgerpilot"),
+        database_url=SecretStr(
+            "postgresql+psycopg://ledgerpilot_app:pw@db.railway.internal:5432/ledgerpilot"
+        ),
     )
     assert startup_migrations_enabled({"RAILWAY_ENVIRONMENT": "production"}, restricted) is False
     assert (
@@ -119,7 +123,7 @@ def test_scheduler_dispatches_real_domain_handlers_and_enforces_auto_post_off(
     called: list[str] = []
     monkeypatch.setattr(
         "ledgerpilot.workspace.accruals.scan_month_end_accruals",
-        lambda _db, _b, _pe, _u: (called.append("scan") or [{"id": "1"}]),
+        lambda _db, _b, _pe, _u: called.append("scan") or [{"id": "1"}],
     )
     status, cnt, summary = scheduler_mod.dispatch_scheduled_job(
         db,
@@ -157,7 +161,7 @@ def test_p2_notification_worker_prefers_https_provider_over_raw_smtp(
     monkeypatch.setattr(
         mail_mod,
         "_deliver_raw",
-        lambda _s, to, subj, _body, **_k: (sent.append((to, subj)) or []),
+        lambda _s, to, subj, _body, **_k: sent.append((to, subj)) or [],
     )
     delivery = notif_worker.Delivery(
         job_id=uuid4(),
@@ -215,7 +219,7 @@ def test_async_enqueue_mail_for_system_identity_does_not_double_send(
 
     monkeypatch.setattr(
         "ledgerpilot.jobs.service.enqueue_system",
-        lambda _db, **kw: (queued.append(kw) or uuid4()),
+        lambda _db, **kw: queued.append(kw) or uuid4(),
     )
     monkeypatch.setattr(mail_mod, "deliver", lambda *_a: direct.append("direct"))
 
@@ -328,7 +332,7 @@ def test_public_upload_unlocked_on_hosted_and_rejects_replayed_or_used_tokens() 
 
 
 def test_supplier_payment_csv_cell_neutralizes_formula_injection() -> None:
-    assert p3_mod._safe_csv_cell("=HYPERLINK(\"http://evil\")").startswith("'=")
+    assert p3_mod._safe_csv_cell('=HYPERLINK("http://evil")').startswith("'=")
     assert p3_mod._safe_csv_cell("+SUM(A1:A2)").startswith("'+")
     assert p3_mod._safe_csv_cell("-100").startswith("'-")
     assert p3_mod._safe_csv_cell("@cmd").startswith("'@")
@@ -388,7 +392,7 @@ def test_bulk_ingestion_records_honest_zero_progress_and_queues_chunks(
     enqueued_chunks: list[int] = []
     monkeypatch.setattr(
         "ledgerpilot.documents.fair_share_queue.enqueue_ingestion_job",
-        lambda _db, **kw: (enqueued_chunks.append(int(kw["page_count"])) or uuid4()),
+        lambda _db, **kw: enqueued_chunks.append(int(kw["page_count"])) or uuid4(),
     )
     user = MagicMock()
     user.user.id = uuid4()

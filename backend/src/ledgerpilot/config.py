@@ -472,8 +472,10 @@ class Settings(BaseSettings):
                 (os.environ.get("BREVO_API_KEY") or "").strip()
                 or (os.environ.get("SENDGRID_API_KEY") or "").strip()
             )
-            if resend_key and not has_other_https and (
-                not resend_from or "onboarding@resend.dev" in resend_from
+            if (
+                resend_key
+                and not has_other_https
+                and (not resend_from or "onboarding@resend.dev" in resend_from)
             ):
                 raise ValueError(
                     "Production email delivery requires a verified RESEND_FROM domain "
@@ -546,8 +548,7 @@ class Settings(BaseSettings):
                 "localhost",
                 "ocr",
             } or (
-                ocr_host.endswith(".railway.internal")
-                and len(ocr_host) > len(".railway.internal")
+                ocr_host.endswith(".railway.internal") and len(ocr_host) > len(".railway.internal")
             )
             if (
                 ocr_url.scheme != "http"

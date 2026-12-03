@@ -41,10 +41,14 @@ def scan_cloudmersive(content: bytes, settings: Settings) -> str:
 
     boundary = f"----LedgerPilotScan{uuid4().hex}"
     body = (
-        f"--{boundary}\r\n"
-        'Content-Disposition: form-data; name="inputFile"; filename="upload.bin"\r\n'
-        "Content-Type: application/octet-stream\r\n\r\n"
-    ).encode("ascii") + content + f"\r\n--{boundary}--\r\n".encode("ascii")
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="inputFile"; filename="upload.bin"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode("ascii")
+        + content
+        + f"\r\n--{boundary}--\r\n".encode("ascii")
+    )
 
     endpoint = settings.cloudmersive_base_url.rstrip("/") + "/virus/scan/file"
     req = urllib.request.Request(

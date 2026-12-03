@@ -383,9 +383,7 @@ def test_explain_month_rejects_fabricated_numbers_and_returns_ledger_citations(
 
     req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=MagicMock())))
     user = SimpleNamespace(user=SimpleNamespace(id=uuid4()))
-    out = ai_router_mod.explain_month_verified(
-        bid, req, user, db, month="2026-02", locale="en"
-    )
+    out = ai_router_mod.explain_month_verified(bid, req, user, db, month="2026-02", locale="en")
     assert out["verified_against_ledger"] is True
     assert out["verification_badge"] == "Verified against your ledger"
     assert out["metrics"]["revenue"] == "500000.00"
