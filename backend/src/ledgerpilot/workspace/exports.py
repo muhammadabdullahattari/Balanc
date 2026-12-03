@@ -6,6 +6,7 @@ import io
 import json
 import logging
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -512,3 +513,455 @@ def pack(
         for name, body in files.items():
             archive.writestr(name, body)
     return output.getvalue()
+
+
+def _csv_bytes(headers: list[str], rows: list[list[Any]]) -> bytes:
+    import csv
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
+    for row in rows:
+        safe_row: list[str] = []
+        for val in row:
+            s = "" if val is None else str(val)
+            if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+                s = "'" + s
+            safe_row.append(s)
+        writer.writerow(safe_row)
+    return buf.getvalue().encode("utf-8")
+
+
+def build_full_workspace_archive(
+    db: Session,
+    settings: Settings,
+    bid: UUID,
+    actor_id: UUID,
+    *,
+    include_evidence: bool = True,
+) -> tuple[bytes, dict[str, Any]]:
+    """Build a complete No-Lock-In signed workspace archive (CSV + JSON + optional evidence)."""
+    from datetime import UTC, datetime
+
+    business = get_business(db, bid)
+    today_dt = date.today()
+    start_dt = date(2000, 1, 1)
+    files: dict[str, bytes] = {}
+
+    # 1. Chart of accounts
+    coa_rows = (
+        db.execute(
+            text(
+                """
+            SELECT id, code, name, kind, control, active, version
+            FROM app.accounts
+            WHERE business_id = :bid
+            ORDER BY code ASC
+            LIMIT 5000
+            """
+            ),
+            {"bid": bid},
+        )
+        .mappings()
+        .all()
+    )
+    files["chart_of_accounts.csv"] = _csv_bytes(
+        ["id", "code", "name", "kind", "control", "active", "version"],
+        [
+            [r["id"], r["code"], r["name"], r["kind"], r["control"], r["active"], r["version"]]
+            for r in coa_rows
+        ],
+    )
+
+    # 2. General ledger & Journals JSON
+    gl_rows = (
+        db.execute(
+            text(
+                """
+            SELECT j.id AS journal_id, j.accounting_date, j.memo, j.status, j.source_kind,
+                   a.code AS account_code, a.name AS account_name, l.position, l.debit, l.credit
+            FROM app.journal_lines l
+            JOIN app.journals j ON j.business_id = l.business_id AND j.id = l.journal_id
+            JOIN app.accounts a ON a.business_id = l.business_id AND a.id = l.account_id
+            WHERE l.business_id = :bid
+            ORDER BY j.accounting_date ASC, j.id ASC, l.position ASC
+            LIMIT 50000
+            """
+            ),
+            {"bid": bid},
+        )
+        .mappings()
+        .all()
+    )
+    files["general_ledger.csv"] = _csv_bytes(
+        [
+            "journal_id",
+            "accounting_date",
+            "memo",
+            "status",
+            "source_kind",
+            "account_code",
+            "account_name",
+            "position",
+            "debit",
+            "credit",
+        ],
+        [
+            [
+                r["journal_id"],
+                r["accounting_date"],
+                r["memo"],
+                r["status"],
+                r["source_kind"],
+                r["account_code"],
+                r["account_name"],
+                r["position"],
+                r["debit"],
+                r["credit"],
+            ]
+            for r in gl_rows
+        ],
+    )
+    journal_rows = (
+        db.execute(
+            text(
+                """
+            SELECT id, accounting_date, memo, status, source_kind, source_id, posted_at
+            FROM app.journals
+            WHERE business_id = :bid
+            ORDER BY accounting_date ASC, id ASC
+            LIMIT 20000
+            """
+            ),
+            {"bid": bid},
+        )
+        .mappings()
+        .all()
+    )
+    files["journals.json"] = json.dumps(
+        jsonable_encoder([dict(r) for r in journal_rows]), sort_keys=True, indent=2
+    ).encode("utf-8")
+
+    # 3. Parties
+    party_rows = (
+        db.execute(
+            text(
+                """
+            SELECT id, name, email, roles, active
+            FROM app.parties
+            WHERE business_id = :bid
+            ORDER BY name ASC
+            LIMIT 5000
+            """
+            ),
+            {"bid": bid},
+        )
+        .mappings()
+        .all()
+    )
+    files["parties.csv"] = _csv_bytes(
+        ["id", "name", "email", "roles", "active"],
+        [[r["id"], r["name"], r["email"], json.dumps(r["roles"]), r["active"]] for r in party_rows],
+    )
+
+    # 4. Trade documents
+    doc_rows = (
+        db.execute(
+            text(
+                """
+            SELECT id, kind, number, party_id, accounting_date, due_date, total, tax, disputed
+            FROM app.trade_documents
+            WHERE business_id = :bid
+            ORDER BY accounting_date ASC, id ASC
+            LIMIT 20000
+            """
+            ),
+            {"bid": bid},
+        )
+        .mappings()
+        .all()
+    )
+    files["trade_documents.csv"] = _csv_bytes(
+        [
+            "id",
+            "kind",
+            "number",
+            "party_id",
+            "accounting_date",
+            "due_date",
+            "total",
+            "tax",
+            "disputed",
+        ],
+        [
+            [
+                r["id"],
+                r["kind"],
+                r["number"],
+                r["party_id"],
+                r["accounting_date"],
+                r["due_date"],
+                r["total"],
+                r["tax"],
+                r["disputed"],
+            ]
+            for r in doc_rows
+        ],
+    )
+
+    # 5. Payments
+    pay_rows = (
+        db.execute(
+            text(
+                """
+            SELECT id, kind, party_id, accounting_date, bank_account_id,
+                   control_account_id, total, fee_amount
+            FROM app.payments
+            WHERE business_id = :bid
+            ORDER BY accounting_date ASC, id ASC
+            LIMIT 20000
+            """
+            ),
+            {"bid": bid},
+        )
+        .mappings()
+        .all()
+    )
+    files["payments.csv"] = _csv_bytes(
+        [
+            "id",
+            "kind",
+            "party_id",
+            "accounting_date",
+            "bank_account_id",
+            "control_account_id",
+            "total",
+            "fee_amount",
+        ],
+        [
+            [
+                r["id"],
+                r["kind"],
+                r["party_id"],
+                r["accounting_date"],
+                r["bank_account_id"],
+                r["control_account_id"],
+                r["total"],
+                r["fee_amount"],
+            ]
+            for r in pay_rows
+        ],
+    )
+
+    # 6. Bank transactions
+    bank_rows = (
+        db.execute(
+            text(
+                """
+            SELECT id, accounting_date, description, amount, state, external_id
+            FROM app.bank_rows
+            WHERE business_id = :bid
+            ORDER BY accounting_date ASC, id ASC
+            LIMIT 30000
+            """
+            ),
+            {"bid": bid},
+        )
+        .mappings()
+        .all()
+    )
+    files["bank_transactions.csv"] = _csv_bytes(
+        ["id", "accounting_date", "description", "amount", "state", "external_id"],
+        [
+            [
+                r["id"],
+                r["accounting_date"],
+                r["description"],
+                r["amount"],
+                r["state"],
+                r["external_id"],
+            ]
+            for r in bank_rows
+        ],
+    )
+
+    # 7. Estimates (if table present)
+    try:
+        with db.begin_nested():
+            est_rows = (
+                db.execute(
+                    text(
+                        """
+                    SELECT id, number, customer_id, issue_date, expiry_date,
+                           status, currency, subtotal, tax, total
+                    FROM app.estimates
+                    WHERE business_id = :bid
+                    ORDER BY issue_date ASC
+                    LIMIT 10000
+                    """
+                    ),
+                    {"bid": bid},
+                )
+                .mappings()
+                .all()
+            )
+    except Exception:
+        est_rows = []
+    files["estimates.csv"] = _csv_bytes(
+        [
+            "id",
+            "number",
+            "customer_id",
+            "issue_date",
+            "expiry_date",
+            "status",
+            "currency",
+            "subtotal",
+            "tax",
+            "total",
+        ],
+        [
+            [
+                r["id"],
+                r["number"],
+                r["customer_id"],
+                r["issue_date"],
+                r["expiry_date"],
+                r["status"],
+                r["currency"],
+                r["subtotal"],
+                r["tax"],
+                r["total"],
+            ]
+            for r in est_rows
+        ],
+    )
+
+    # 8. Financial reports (Trial Balance, P&L, Balance Sheet)
+    bal_map = reports.balances(db, bid, today_dt)
+    tb_csv_rows: list[list[Any]] = []
+    for r in coa_rows:
+        bal = bal_map.get(UUID(str(r["id"])), Decimal("0.00"))
+        dr = bal if bal > Decimal("0.00") else Decimal("0.00")
+        cr = abs(bal) if bal < Decimal("0.00") else Decimal("0.00")
+        tb_csv_rows.append([r["code"], r["name"], r["kind"], str(dr), str(cr)])
+    files["reports/trial_balance.csv"] = _csv_bytes(
+        ["account_code", "account_name", "kind", "debit", "credit"],
+        tb_csv_rows,
+    )
+    pnl = reports.financial(db, bid, start_dt, today_dt, "accrual", "profit-loss")
+    pnl_rows = pnl.get("rows") or pnl.get("lines") or []
+    files["reports/profit_loss.csv"] = _csv_bytes(
+        ["section", "account_code", "account_name", "amount"],
+        [
+            [
+                r.get("section") or r.get("kind", ""),
+                r.get("code", ""),
+                r.get("name", ""),
+                r.get("amount") or r.get("balance", "0"),
+            ]
+            for r in pnl_rows
+        ],
+    )
+    bs = reports.financial(db, bid, start_dt, today_dt, "accrual", "balance-sheet")
+    bs_rows = bs.get("rows") or bs.get("lines") or []
+    files["reports/balance_sheet.csv"] = _csv_bytes(
+        ["section", "account_code", "account_name", "amount"],
+        [
+            [
+                r.get("section") or r.get("kind", ""),
+                r.get("code", ""),
+                r.get("name", ""),
+                r.get("amount") or r.get("balance", "0"),
+            ]
+            for r in bs_rows
+        ],
+    )
+
+    # 9. Audit events
+    audit_rows = (
+        db.execute(
+            text(
+                """
+            SELECT id, actor_id, action, resource_id, created_at
+            FROM app.audit_events
+            WHERE business_id = :bid
+            ORDER BY created_at DESC
+            LIMIT 25000
+            """
+            ),
+            {"bid": bid},
+        )
+        .mappings()
+        .all()
+    )
+    files["audit_events.json"] = json.dumps(
+        jsonable_encoder([dict(r) for r in audit_rows]), sort_keys=True, indent=2
+    ).encode("utf-8")
+
+    # 10. Optional clean/extracted evidence attachments (bounded to 150 MiB total)
+    evidence_included = 0
+    if include_evidence:
+        ev_items = list(
+            db.scalars(
+                select(Evidence)
+                .where(
+                    Evidence.business_id == bid,
+                    Evidence.status.in_(["clean", "unsupported", "extracted"]),
+                )
+                .order_by(Evidence.id.desc())
+                .limit(500)
+            )
+        )
+        ev_budget = 150 * 1024 * 1024
+        used = 0
+        for ev in ev_items:
+            if used + ev.size > ev_budget:
+                break
+            try:
+                blob = storage.get(settings, ev.object_key, ev.content_hash)
+            except Exception:
+                continue
+            ext = Path(ev.filename).suffix.lower() or ".bin"
+            files[f"evidence/{ev.id}{ext}"] = blob
+            used += len(blob)
+            evidence_included += 1
+
+    verification_key: dict[str, str] | None = None
+    if settings.export_signing_private_key is not None:
+        verification_key = public_key(settings)
+
+    manifest_doc: dict[str, Any] = {
+        "schema": "ledgerpilot.full_workspace_archive.v1",
+        "business_id": str(bid),
+        "business_name": business.name,
+        "currency": business.currency,
+        "exported_by": str(actor_id),
+        "exported_at": datetime.now(UTC).isoformat(),
+        "evidence_files_included": evidence_included,
+        "files": {
+            name: {"sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}
+            for name, body in sorted(files.items())
+        },
+        "verification_key": verification_key,
+    }
+    manifest_bytes = json.dumps(manifest_doc, sort_keys=True, indent=2).encode("utf-8")
+    files["manifest.json"] = manifest_bytes
+    if settings.export_signing_private_key is not None:
+        files["manifest.sig"] = signing_key(settings).sign(manifest_bytes)
+
+    output = io.BytesIO()
+    with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+        for name in sorted(files.keys()):
+            archive.writestr(name, files[name])
+    raw_zip = output.getvalue()
+    summary = {
+        "business_id": str(bid),
+        "file_count": len(files),
+        "evidence_files_included": evidence_included,
+        "archive_bytes": len(raw_zip),
+        "archive_sha256": hashlib.sha256(raw_zip).hexdigest(),
+        "signed": "manifest.sig" in files,
+        "verification_key": verification_key,
+    }
+    return raw_zip, summary

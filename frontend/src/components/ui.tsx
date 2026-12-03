@@ -297,7 +297,7 @@ export function Badge({
   tone = "neutral",
 }: {
   children: ReactNode;
-  tone?: "neutral" | "good" | "warning";
+  tone?: "neutral" | "good" | "warning" | "danger";
 }) {
   const shown =
     typeof children === "string" &&
@@ -379,7 +379,11 @@ export function Table<T>({
   emptyText = "No records yet.",
 }: {
   rows: T[];
-  columns: { label: string; render: (row: T) => ReactNode }[];
+  columns: {
+    label: string;
+    align?: "left" | "right";
+    render: (row: T) => ReactNode;
+  }[];
   rowKey: (row: T, index: number) => string;
   caption: string;
   emptyText?: string;

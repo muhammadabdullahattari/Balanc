@@ -1,5 +1,13 @@
 import { LookupMore } from "./lookup-more";
 import { AiDraftPanel } from "../components/ai-draft";
+import { CommentThreadDrawer } from "../components/comment-drawer";
+import {
+  EstimatesPanel,
+  FraudShieldBanner,
+  PaymentRunsPanel,
+  RecurringInvoicesPanel,
+  ZatcaQrInlineCard,
+} from "./trade-extensions";
 import { useState, useRef } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -15,6 +23,7 @@ import {
   Modal,
   NextPage,
   PageHeading,
+  SectionTabs,
   Table,
   money,
 } from "../components/ui";
@@ -32,6 +41,8 @@ type Draft = {
   accounting_date: string;
   due_date: string;
   control_account_id: string;
+  document_currency: string;
+  fx_rate: string;
   lines: {
     account_id: string;
     description: string;
@@ -43,6 +54,7 @@ type Draft = {
 };
 export function Trade({ kind }: { kind: "invoice" | "bill" }) {
   const b = useBusiness();
+  const [tradeTab, setTradeTab] = useState("documents");
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState<string | undefined>();
   const [selected, setSelected] = useState<Document | null>(null);
@@ -96,6 +108,8 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
       accounting_date: today(b.timezone),
       due_date: today(b.timezone),
       control_account_id: "",
+      document_currency: b.currency,
+      fx_rate: "1",
       lines: [
         {
           account_id: "",
@@ -119,9 +133,14 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
           params: { path: { business_id: b.id } },
         }),
       );
-      const { subtype, ...documentValues } = values;
+      const { subtype, document_currency, fx_rate, ...documentValues } = values;
+      const isForeign =
+        !!document_currency &&
+        document_currency.toUpperCase() !== b.currency.toUpperCase();
       const body = {
         ...documentValues,
+        document_currency: document_currency || b.currency,
+        fx_rate: isForeign && fx_rate ? fx_rate : null,
         bank_account_id: values.bank_account_id || null,
         original_id: values.original_id || null,
         lines: values.lines.map((line) => ({
@@ -229,6 +248,10 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
           params: { path: { business_id: b.id } },
         }),
       );
+      const payCcy = String(
+        v.get("payment_currency") || b.currency,
+      ).toUpperCase();
+      const payFx = String(v.get("fx_rate") || "").trim();
       const body: components["schemas"]["PaymentCreate"] = {
         idempotency_key: crypto.randomUUID(),
         expected_version: current.version,
@@ -238,6 +261,8 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
         bank_account_id: String(v.get("bank")),
         control_account_id: selected.control_account_id,
         amount: String(v.get("amount")),
+        payment_currency: payCcy,
+        fx_rate: payCcy !== b.currency.toUpperCase() && payFx ? payFx : null,
         fee_amount: String(v.get("fee_amount") || "0"),
         fee_account_id: String(v.get("fee_account") || "") || null,
         allocations: [
@@ -290,109 +315,156 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
           </Button>
         }
       />
-      <div className="filterbar">
-        <Field label="Document type filter">
-          <select
-            value={documentKind}
-            onChange={(e) => {
-              setDocumentKind(e.target.value as typeof documentKind);
-              setCursor(undefined);
-            }}
-          >
-            <option value={kind}>
-              {kind === "invoice" ? "Invoices" : "Bills"}
-            </option>
-            {kind === "invoice" ? (
+      <SectionTabs
+        id={`trade-${kind}`}
+        label={kind === "invoice" ? "Sales sections" : "Purchases sections"}
+        value={tradeTab}
+        onChange={setTradeTab}
+        items={
+          kind === "invoice"
+            ? [
+                ["documents", "Invoices & credits"],
+                ["estimates", "Estimates & quotes"],
+                ["recurring", "Recurring schedules"],
+              ]
+            : [
+                ["documents", "Supplier bills"],
+                ["payment-runs", "Payment runs"],
+              ]
+        }
+      />
+      {kind === "bill" && <FraudShieldBanner />}
+      {tradeTab === "estimates" && kind === "invoice" && (
+        <EstimatesPanel
+          accounts={accounts.data?.items ?? []}
+          parties={parties.data?.items ?? []}
+        />
+      )}
+      {tradeTab === "recurring" && kind === "invoice" && (
+        <RecurringInvoicesPanel
+          accounts={accounts.data?.items ?? []}
+          parties={parties.data?.items ?? []}
+        />
+      )}
+      {tradeTab === "payment-runs" && kind === "bill" && (
+        <PaymentRunsPanel openBills={docs.data?.items ?? []} />
+      )}
+      {tradeTab === "documents" && (
+        <>
+          <div className="filterbar">
+            <Field label="Document type filter">
+              <select
+                value={documentKind}
+                onChange={(e) => {
+                  setDocumentKind(e.target.value as typeof documentKind);
+                  setCursor(undefined);
+                }}
+              >
+                <option value={kind}>
+                  {kind === "invoice" ? "Invoices" : "Bills"}
+                </option>
+                {kind === "invoice" ? (
+                  <>
+                    <option value="sales_receipt">Sales receipts</option>
+                    <option value="customer_credit">
+                      Customer credit notes
+                    </option>
+                  </>
+                ) : (
+                  <option value="vendor_credit">Supplier credit notes</option>
+                )}
+              </select>
+            </Field>
+            <Field label="Balances as of">
+              <input
+                type="date"
+                value={asOf}
+                onChange={(e) => {
+                  setAsOf(e.target.value);
+                  setCursor(undefined);
+                }}
+              />
+            </Field>
+            <Badge>
+              {b.currency} · {b.basis}
+            </Badge>
+          </div>
+          <ErrorNotice error={docs.error || accounts.error || parties.error} />
+          <section className="panel">
+            {docs.isPending ? (
+              <Loading />
+            ) : docs.data?.items.length ? (
               <>
-                <option value="sales_receipt">Sales receipts</option>
-                <option value="customer_credit">Customer credit notes</option>
+                <Table
+                  caption={
+                    kind === "invoice" ? "Customer invoices" : "Supplier bills"
+                  }
+                  rows={docs.data.items}
+                  rowKey={(d) => d.id}
+                  columns={[
+                    {
+                      label: "Number",
+                      render: (d) => <strong>{d.number}</strong>,
+                    },
+                    { label: "Issued", render: (d) => d.accounting_date },
+                    { label: "Due", render: (d) => d.due_date },
+                    {
+                      label: "Total",
+                      render: (d) => money(d.total, b.currency),
+                    },
+                    {
+                      label: "Outstanding",
+                      render: (d) =>
+                        d.outstanding === null
+                          ? "Unavailable"
+                          : money(d.outstanding, b.currency),
+                    },
+                    {
+                      label: "Status",
+                      render: (d) => (
+                        <Badge tone={d.disputed ? "warning" : "neutral"}>
+                          {d.disputed
+                            ? "Disputed"
+                            : d.outstanding &&
+                                /^0(?:\.0+)?$/.test(d.outstanding)
+                              ? "Paid"
+                              : "Open"}
+                        </Badge>
+                      ),
+                    },
+                    {
+                      label: "Action",
+                      render: (d) => (
+                        <Button
+                          variant="ghost"
+                          onClick={() => {
+                            setSelected(d);
+                            setPaymentBody(undefined);
+                            setPreparationError(undefined);
+                            pay.reset();
+                          }}
+                        >
+                          View & record <ArrowUpRight size={14} />
+                        </Button>
+                      ),
+                    },
+                  ]}
+                />
+                <NextPage
+                  cursor={docs.data.next_cursor}
+                  onNext={() => setCursor(docs.data?.next_cursor || undefined)}
+                  onReset={() => setCursor(undefined)}
+                />
               </>
             ) : (
-              <option value="vendor_credit">Supplier credit notes</option>
+              <Empty title={`Your first ${kind} starts here.`}>
+                Add a contact and the relevant accounts, then create a reviewed
+                entry.
+              </Empty>
             )}
-          </select>
-        </Field>
-        <Field label="Balances as of">
-          <input
-            type="date"
-            value={asOf}
-            onChange={(e) => {
-              setAsOf(e.target.value);
-              setCursor(undefined);
-            }}
-          />
-        </Field>
-        <Badge>
-          {b.currency} · {b.basis}
-        </Badge>
-      </div>
-      <ErrorNotice error={docs.error || accounts.error || parties.error} />
-      <section className="panel">
-        {docs.isPending ? (
-          <Loading />
-        ) : docs.data?.items.length ? (
-          <>
-            <Table
-              caption={
-                kind === "invoice" ? "Customer invoices" : "Supplier bills"
-              }
-              rows={docs.data.items}
-              rowKey={(d) => d.id}
-              columns={[
-                { label: "Number", render: (d) => <strong>{d.number}</strong> },
-                { label: "Issued", render: (d) => d.accounting_date },
-                { label: "Due", render: (d) => d.due_date },
-                { label: "Total", render: (d) => money(d.total, b.currency) },
-                {
-                  label: "Outstanding",
-                  render: (d) =>
-                    d.outstanding === null
-                      ? "Unavailable"
-                      : money(d.outstanding, b.currency),
-                },
-                {
-                  label: "Status",
-                  render: (d) => (
-                    <Badge tone={d.disputed ? "warning" : "neutral"}>
-                      {d.disputed
-                        ? "Disputed"
-                        : d.outstanding && /^0(?:\.0+)?$/.test(d.outstanding)
-                          ? "Paid"
-                          : "Open"}
-                    </Badge>
-                  ),
-                },
-                {
-                  label: "Action",
-                  render: (d) => (
-                    <Button
-                      variant="ghost"
-                      onClick={() => {
-                        setSelected(d);
-                        setPaymentBody(undefined);
-                        setPreparationError(undefined);
-                        pay.reset();
-                      }}
-                    >
-                      View & record <ArrowUpRight size={14} />
-                    </Button>
-                  ),
-                },
-              ]}
-            />
-            <NextPage
-              cursor={docs.data.next_cursor}
-              onNext={() => setCursor(docs.data?.next_cursor || undefined)}
-              onReset={() => setCursor(undefined)}
-            />
-          </>
-        ) : (
-          <Empty title={`Your first ${kind} starts here.`}>
-            Add a contact and the relevant accounts, then create a reviewed
-            entry.
-          </Empty>
-        )}
-      </section>
+          </section>
+        </>
+      )}
       <Modal
         open={open}
         onClose={() => {
@@ -574,6 +646,30 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
                 <Field label="Due date">
                   <input type="date" required {...form.register("due_date")} />
                 </Field>
+                <Field label="Document currency">
+                  <select {...form.register("document_currency")}>
+                    {[
+                      b.currency,
+                      ...["USD", "PKR", "AED", "SAR", "GBP", "EUR"].filter(
+                        (c) => c !== b.currency,
+                      ),
+                    ].map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field
+                  label={`FX rate to ${b.currency}`}
+                  hint="Leave blank to auto-fetch daily spot rate for foreign currency"
+                >
+                  <input
+                    inputMode="decimal"
+                    placeholder="1.0000"
+                    {...form.register("fx_rate")}
+                  />
+                </Field>
               </div>
               <Field
                 label={
@@ -685,7 +781,28 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
               </dd>
               <dt>Due</dt>
               <dd>{selected.due_date}</dd>
+              {selected.document_currency &&
+                selected.document_currency !== b.currency && (
+                  <>
+                    <dt>Foreign total</dt>
+                    <dd>
+                      {selected.document_currency}{" "}
+                      {selected.foreign_total ?? selected.total} (rate{" "}
+                      {Number(selected.fx_rate || 1).toFixed(4)})
+                    </dd>
+                  </>
+                )}
             </dl>
+            <div style={{ marginBottom: "10px" }}>
+              <CommentThreadDrawer
+                resourceKind="trade_document"
+                resourceId={selected.id}
+                title={`Comments on ${selected.number}`}
+              />
+            </div>
+            {kind === "invoice" && (
+              <ZatcaQrInlineCard documentId={selected.id} />
+            )}
             <details>
               <summary>
                 {selected.disputed
@@ -784,6 +901,33 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
                         inputMode="decimal"
                         pattern="[0-9]+(\.[0-9]{1,6})?"
                         defaultValue={selected.outstanding || ""}
+                      />
+                    </Field>
+                    <Field label="Settlement currency">
+                      <select
+                        name="payment_currency"
+                        defaultValue={selected.document_currency || b.currency}
+                      >
+                        {[
+                          b.currency,
+                          ...["USD", "PKR", "AED", "SAR", "GBP", "EUR"].filter(
+                            (c) => c !== b.currency,
+                          ),
+                        ].map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    <Field
+                      label={`Settlement FX rate to ${b.currency}`}
+                      hint="Auto-books realized FX gain/loss on foreign docs"
+                    >
+                      <input
+                        name="fx_rate"
+                        inputMode="decimal"
+                        placeholder="Auto spot rate"
                       />
                     </Field>
                   </div>

@@ -30,6 +30,10 @@ ScheduledJobKind = Literal[
     "flux_day1_analysis",
     "document_chase_24h",
     "cash_flow_early_warning",
+    "recurring_invoices",
+    "tax_filing_reminders",
+    "scheduled_reports",
+    "fx_rate_refresh",
 ]
 
 DEFAULT_CRON_BY_KIND: dict[ScheduledJobKind, str] = {
@@ -39,6 +43,10 @@ DEFAULT_CRON_BY_KIND: dict[ScheduledJobKind, str] = {
     "flux_day1_analysis": "15 0 1 * *",
     "document_chase_24h": "0 */6 * * *",
     "cash_flow_early_warning": "0 7 * * *",
+    "recurring_invoices": "0 6 * * *",
+    "tax_filing_reminders": "30 7 * * *",
+    "scheduled_reports": "0 8 * * *",
+    "fx_rate_refresh": "15 5 * * *",
 }
 
 
@@ -59,8 +67,22 @@ def compute_next_run(
     local_now = (from_dt or datetime.now(UTC)).astimezone(tz)
     if job_kind == "document_chase_24h":
         return (local_now + timedelta(hours=6)).astimezone(UTC)
-    if job_kind == "cash_flow_early_warning":
-        target = local_now.replace(hour=7, minute=0, second=0, microsecond=0)
+    if job_kind in {
+        "cash_flow_early_warning",
+        "recurring_invoices",
+        "tax_filing_reminders",
+        "scheduled_reports",
+        "fx_rate_refresh",
+    }:
+        hour_map = {
+            "fx_rate_refresh": (5, 15),
+            "recurring_invoices": (6, 0),
+            "cash_flow_early_warning": (7, 0),
+            "tax_filing_reminders": (7, 30),
+            "scheduled_reports": (8, 0),
+        }
+        hr, mn = hour_map[job_kind]
+        target = local_now.replace(hour=hr, minute=mn, second=0, microsecond=0)
         if target <= local_now:
             target = target + timedelta(days=1)
         return target.astimezone(UTC)
@@ -615,6 +637,35 @@ def dispatch_scheduled_job(
             db, settings, business_id, actor_id, today_local
         )
         return "completed", count, summary
+
+    if job_kind == "recurring_invoices":
+        from ledgerpilot.trade.recurring import run_due_recurring_invoices
+
+        principal = _build_scheduled_principal(db, actor_id=actor_id, mfa_authorized=True)
+        count, summary = run_due_recurring_invoices(
+            db, settings, principal, business_id, today_local
+        )
+        return "completed", count, summary
+
+    if job_kind == "tax_filing_reminders":
+        from ledgerpilot.accounting.regional_tax import run_tax_filing_reminders_scheduled
+
+        count, summary = run_tax_filing_reminders_scheduled(
+            db, settings, business_id, actor_id, today_local
+        )
+        return "completed", count, summary
+
+    if job_kind == "scheduled_reports":
+        from ledgerpilot.reports.builder import run_scheduled_reports
+
+        count, summary = run_scheduled_reports(db, settings, business_id, actor_id, today_local)
+        return "completed", count, summary
+
+    if job_kind == "fx_rate_refresh":
+        from ledgerpilot.accounting.fx import refresh_fx_rates_live
+
+        summary = refresh_fx_rates_live(db)
+        return "completed", int(summary.get("currencies_updated", 0)), summary
 
     raise ValueError(f"Unsupported scheduled job kind: {job_kind}")
 

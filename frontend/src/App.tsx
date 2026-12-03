@@ -45,6 +45,7 @@ import {
   Download,
 } from "lucide-react";
 import { usePwaInstall } from "./lib/pwa";
+import { LocaleProvider, useT, type AppLocale } from "./i18n";
 import {
   api,
   ApiError,
@@ -182,6 +183,16 @@ const PublicReceiptUpload = lazy(() =>
     default: m.PublicReceiptUpload,
   })),
 );
+const TaxReturns = lazy(() =>
+  import("./features/tax-returns").then((m) => ({
+    default: m.TaxReturns,
+  })),
+);
+const TraderInventory = lazy(() =>
+  import("./features/inventory").then((m) => ({
+    default: m.Inventory,
+  })),
+);
 const navigation = [
   { to: "/review", label: "Quick review", icon: ListChecks },
   { to: "/autonomous-office", label: "Autonomous office", icon: CheckSquare },
@@ -213,6 +224,8 @@ const navigation = [
   { to: "/loans", label: "Loans", icon: Landmark },
   { to: "/evidence", label: "Documents", icon: FolderOpen },
   { to: "/reports", label: "Reports", icon: BarChart3 },
+  { to: "/tax", label: "Tax returns", icon: FileText },
+  { to: "/portfolio", label: "Firm workspace", icon: Users },
   { to: "/projects", label: "Projects", icon: FolderOpen },
   { to: "/prepaids", label: "Prepaid expenses", icon: BookOpen },
   { to: "/accounts", label: "Accounts", icon: BookOpen },
@@ -499,6 +512,31 @@ function Workspace() {
       void queryClient.invalidateQueries({ queryKey: keys.businesses });
     }
   }, [businessId, membership.error]);
+  const { locale, setLocale } = useT();
+  const saveLocale = useMutation({
+    mutationFn: (next: AppLocale) =>
+      result(
+        api.PATCH("/api/v1/auth/me/preferences", {
+          body: { preferred_locale: next },
+        }),
+      ),
+  });
+  const handleLocaleChange = (next: AppLocale) => {
+    setLocale(next);
+    if (session.data) saveLocale.mutate(next);
+  };
+  useEffect(() => {
+    const serverLocale = (
+      session.data as { preferred_locale?: string } | undefined
+    )?.preferred_locale;
+    if (
+      serverLocale === "en" ||
+      serverLocale === "ur" ||
+      serverLocale === "ur-Latn"
+    ) {
+      setLocale(serverLocale);
+    }
+  }, [session.data, setLocale]);
   const logout = useMutation({
     mutationFn: () => result(api.POST("/api/v1/auth/logout")),
     onSuccess: () => {
@@ -672,6 +710,8 @@ function Workspace() {
                       : []),
                     "/evidence",
                     "/reports",
+                    "/tax",
+                    "/inventory",
                   ],
                 },
                 {
@@ -691,6 +731,7 @@ function Workspace() {
                 {
                   title: "Manage",
                   paths: [
+                    "/portfolio",
                     "/ai-assistant",
                     "/autonomous-office",
                     "/rules",
@@ -709,7 +750,6 @@ function Workspace() {
                     "/data-migration",
                     "/bulk-import",
                     "/disaster-recovery",
-                    "/inventory",
                     "/group-reporting",
                   ],
                 },
@@ -819,6 +859,18 @@ function Workspace() {
                     Install app
                   </button>
                 )}
+                <select
+                  aria-label="Language"
+                  className="locale-select"
+                  value={locale}
+                  onChange={(e) =>
+                    handleLocaleChange(e.target.value as AppLocale)
+                  }
+                >
+                  <option value="en">EN</option>
+                  <option value="ur">اردو</option>
+                  <option value="ur-Latn">Roman Urdu</option>
+                </select>
                 <button
                   className="icon-button"
                   aria-label={
@@ -879,6 +931,7 @@ function Workspace() {
                     <Route path="/loans" element={<Loans />} />
                     <Route path="/evidence" element={<Evidence />} />
                     <Route path="/reports" element={<Reports />} />
+                    <Route path="/tax" element={<TaxReturns />} />
                     <Route path="/projects" element={<Projects />} />
                     <Route path="/prepaids" element={<Prepaids />} />
                     <Route path="/accounts" element={<Accounts />} />
@@ -1062,16 +1115,7 @@ function Workspace() {
                         />
                       }
                     />
-                    <Route
-                      path="/inventory"
-                      element={
-                        <P3AutomationHub
-                          initialTab="p4-inventory"
-                          standalone
-                          onRouteChange={navigate}
-                        />
-                      }
-                    />
+                    <Route path="/inventory" element={<TraderInventory />} />
                     <Route
                       path="/group-reporting"
                       element={
@@ -1409,13 +1453,15 @@ function Workspace() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <Suspense fallback={<Loading />}>
-            <Workspace />
-          </Suspense>
-        </BrowserRouter>
-      </QueryClientProvider>
+      <LocaleProvider>
+        <QueryClientProvider client={queryClient}>
+          <BrowserRouter>
+            <Suspense fallback={<Loading />}>
+              <Workspace />
+            </Suspense>
+          </BrowserRouter>
+        </QueryClientProvider>
+      </LocaleProvider>
       <SpeedInsights />
     </ErrorBoundary>
   );

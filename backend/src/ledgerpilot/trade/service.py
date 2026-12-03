@@ -95,6 +95,36 @@ def update_party(db: Session, who: Principal, bid: UUID, pid: UUID, data: PartyU
     return item
 
 
+def _resolve_doc_fx(
+    db: Session,
+    business: Business,
+    data: DocumentCreate,
+) -> tuple[str, Decimal]:
+    """Return (document_currency, fx_rate) where 1 doc_currency = fx_rate base currency."""
+    base_ccy = business.currency.upper()
+    doc_ccy = (data.document_currency or base_ccy).strip().upper()
+    if doc_ccy == base_ccy:
+        if data.fx_rate is not None:
+            parsed = Decimal(str(data.fx_rate))
+            if parsed != Decimal("1"):
+                raise DomainError("ERR_FX", "FX rate must be 1 for base-currency documents.", 422)
+        return base_ccy, Decimal("1")
+    if data.fx_rate is not None:
+        rate = Decimal(str(data.fx_rate))
+        if rate <= Decimal("0"):
+            raise DomainError("ERR_FX", "FX rate must be strictly positive.", 422)
+        return doc_ccy, rate.quantize(Decimal("0.0000000001"))
+    from ledgerpilot.accounting.fx import resolve_fx_rate
+
+    quote = resolve_fx_rate(db, business.id, doc_ccy, base_ccy, data.accounting_date)
+    return doc_ccy, Decimal(str(quote["rate"])).quantize(Decimal("0.0000000001"))
+
+
+def _quantize_base(value: Decimal, business: Business) -> Decimal:
+    step = Decimal("1").scaleb(-business.currency_precision)
+    return value.quantize(step)
+
+
 def document_impact(
     db: Session,
     business: Business,
@@ -106,6 +136,8 @@ def document_impact(
     bid = business.id
     sale = data.kind in {"invoice", "sales_receipt", "customer_credit"}
     credit = data.kind in {"customer_credit", "vendor_credit"}
+    doc_ccy, fx_rate = _resolve_doc_fx(db, business, data)
+    is_foreign = doc_ccy != business.currency.upper()
     if parties is None:
         repo.party(db, bid, data.party_id, "customer" if sale else "supplier")
     else:
@@ -147,8 +179,10 @@ def document_impact(
     lines = []
     total, tax_total = Decimal(0), Decimal(0)
     for source in data.lines:
-        amount = ops.money(source.amount, business)
-        tax = ops.money(source.tax_amount, business, positive=False)
+        raw_amount = ops.money(source.amount, business)
+        raw_tax = ops.money(source.tax_amount, business, positive=False)
+        amount = _quantize_base(raw_amount * fx_rate, business) if is_foreign else raw_amount
+        tax = _quantize_base(raw_tax * fx_rate, business) if is_foreign else raw_tax
         ops.validate_account(
             accounts.get(source.account_id),
             {"income"} if sale else {"expense", "asset"},
@@ -222,6 +256,14 @@ def create_document(
     if previous is not None:
         return previous
     lines, total, tax_total = document_impact(db, business, data)
+    doc_ccy, fx_rate = _resolve_doc_fx(db, business, data)
+    foreign_total = sum(
+        (ops.money(r.amount, business) + ops.money(r.tax_amount, business, positive=False))
+        for r in data.lines
+    )
+    foreign_tax = sum(
+        (ops.money(r.tax_amount, business, positive=False) for r in data.lines), Decimal(0)
+    )
     jid = ops.publish(
         db, who, business, data, data.accounting_date, f"{data.kind}: {data.number}", lines
     )
@@ -238,6 +280,10 @@ def create_document(
         journal_id=jid,
         total=total,
         tax=tax_total,
+        document_currency=doc_ccy,
+        fx_rate=fx_rate,
+        foreign_total=foreign_total,
+        foreign_tax=foreign_tax,
         lines=[r.model_dump(mode="json") for r in data.lines],
         original_id=data.original_id,
     )
@@ -387,7 +433,46 @@ def create_payment(
     if fee:
         assert data.fee_account_id
         ops.account(db, bid, data.fee_account_id, {"expense"}, plain=True)
-    bank_amount = amount - fee if sale and not refund else amount + fee
+    base_ccy = business.currency.upper()
+    pay_ccy = (data.payment_currency or base_ccy).strip().upper()
+    settlement_rate = Decimal("1")
+    settled_base_total = amount
+    foreign_pay_total = amount
+    realized_fx = Decimal("0")
+
+    if not refund and (pay_ccy != base_ccy or data.fx_rate is not None):
+        if data.fx_rate is not None:
+            settlement_rate = Decimal(str(data.fx_rate))
+            if settlement_rate <= Decimal("0"):
+                raise DomainError("ERR_FX", "Settlement FX rate must be strictly positive.", 422)
+        else:
+            from ledgerpilot.accounting.fx import resolve_fx_rate
+
+            quote = resolve_fx_rate(db, bid, pay_ccy, base_ccy, data.accounting_date)
+            settlement_rate = Decimal(str(quote["rate"]))
+        settlement_rate = settlement_rate.quantize(Decimal("0.0000000001"))
+
+        # Compute exact realized FX difference across allocated foreign-currency documents
+        settled_base_acc = Decimal("0")
+        foreign_acc = Decimal("0")
+        for allocation in data.allocations:
+            doc = repo.require_document(documents, allocation.document_id)
+            carrying_base = ops.money(allocation.amount, business)
+            booking_rate = Decimal(str(getattr(doc, "fx_rate", None) or Decimal("1")))
+            doc_ccy = str(getattr(doc, "document_currency", None) or base_ccy).upper()
+            if doc_ccy != base_ccy and booking_rate > Decimal("0"):
+                settled_foreign = carrying_base / booking_rate
+                settled_doc_base = _quantize_base(settled_foreign * settlement_rate, business)
+                settled_base_acc += settled_doc_base
+                foreign_acc += _quantize_base(settled_foreign, business)
+            else:
+                settled_base_acc += carrying_base
+                foreign_acc += carrying_base
+        settled_base_total = settled_base_acc
+        foreign_pay_total = foreign_acc
+        realized_fx = (settled_base_total - amount) if sale else (amount - settled_base_total)
+
+    bank_amount = settled_base_total - fee if sale and not refund else settled_base_total + fee
     if bank_amount <= 0:
         raise DomainError("ERR_FEE", "The net bank settlement must be positive.")
     payment_lines = [
@@ -397,6 +482,19 @@ def create_payment(
     if fee:
         assert data.fee_account_id
         payment_lines.append(ops.line(data.fee_account_id, fee, debit=True))
+    if realized_fx != Decimal("0"):
+        from ledgerpilot.accounting.fx import _pick_fx_account
+
+        fx_acc = _pick_fx_account(
+            db,
+            bid,
+            "income" if realized_fx > Decimal("0") else "expense",
+            data.fx_gain_loss_account_id,
+        )
+        # Gain (>0) is Credited (debit=False); Loss (<0) is Debited (debit=True).
+        payment_lines.append(
+            ops.line(fx_acc.id, abs(realized_fx), debit=realized_fx < Decimal("0"))
+        )
     jid = ops.publish(
         db,
         who,
@@ -415,6 +513,10 @@ def create_payment(
         bank_account_id=data.bank_account_id,
         control_account_id=data.control_account_id,
         total=amount,
+        payment_currency=pay_ccy,
+        fx_rate=settlement_rate,
+        foreign_total=foreign_pay_total,
+        realized_fx_gain_loss=realized_fx,
         fee_amount=fee,
         fee_account_id=data.fee_account_id,
         journal_id=jid,

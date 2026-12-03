@@ -59,6 +59,8 @@ class DocumentCreate(Command):
     control_account_id: UUID
     bank_account_id: UUID | None = None
     original_id: UUID | None = None
+    document_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    fx_rate: str | None = None
     lines: list[SourceLine] = Field(min_length=1, max_length=90)
 
     @model_validator(mode="after")
@@ -92,6 +94,9 @@ class PaymentCreate(Command):
     amount: str
     fee_amount: str = "0"
     fee_account_id: UUID | None = None
+    payment_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    fx_rate: str | None = None
+    fx_gain_loss_account_id: UUID | None = None
     allocations: list[AllocationCreate] = Field(default_factory=list, max_length=90)
     original_payment_id: UUID | None = None
     _amount = field_validator("amount", "fee_amount")(exact_amount)

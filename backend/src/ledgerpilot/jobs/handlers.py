@@ -217,6 +217,35 @@ def handle_webhook_delivery(
     return outcome
 
 
+def handle_full_workspace_archive(
+    db: Session,
+    business_id: UUID | None,
+    created_by: UUID | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Build signed No-Lock-In Full Workspace Archive and store it in private object storage."""
+    if business_id is None or created_by is None:
+        raise ValueError("Full workspace archive job requires business_id and created_by")
+    from ledgerpilot.database import set_context
+    from ledgerpilot.documents import storage
+    from ledgerpilot.workspace.exports import build_full_workspace_archive
+
+    set_context(db, created_by, business_id)
+    settings = get_settings()
+    include_evidence = bool(payload.get("include_evidence", True))
+    archive_bytes, summary = build_full_workspace_archive(
+        db, settings, business_id, created_by, include_evidence=include_evidence
+    )
+    archive_uuid = UUID(str(payload["archive_id"])) if payload.get("archive_id") else business_id
+    object_key, content_hash = storage.put(settings, business_id, archive_uuid, archive_bytes)
+    return {
+        **summary,
+        "object_key": object_key,
+        "content_hash": content_hash,
+        "download_ready": True,
+    }
+
+
 def register_default_handlers() -> None:
     """Register all standard background job handlers."""
     from ledgerpilot.jobs.worker import register_handler
@@ -231,3 +260,4 @@ def register_default_handlers() -> None:
     register_handler("webhook_delivery", handle_webhook_delivery)
     register_handler("financial_audit", handle_financial_audit)
     register_handler("rate_limit_janitor", handle_rate_limit_janitor)
+    register_handler("full_workspace_archive", handle_full_workspace_archive)

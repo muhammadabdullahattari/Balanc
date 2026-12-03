@@ -13,6 +13,7 @@ import {
   humanize,
 } from "../components/ui";
 import { useBusiness } from "./context";
+import { RegionalPayrollCard } from "./regional-payroll";
 import { FeedAccountSelect } from "./feed-account-select";
 
 type ConnectorTab = "connectors" | "developer";
@@ -613,6 +614,7 @@ export function ConnectorsAndApi({
                 </Empty>
               )}
             </section>
+            <RegionalPayrollCard />
           </div>
         )
       ) : devPlatform.isPending ? (

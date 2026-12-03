@@ -5068,3 +5068,61 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .copy-reference:hover span {
   background: var(--accent-soft);
 }
+
+/* ── RTL / Urdu Typography & Shared KPI / Panel Utilities ────────────── */
+[dir="rtl"] {
+  font-family:
+    "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Segoe UI", system-ui, sans-serif;
+}
+[dir="rtl"] .sidebar {
+  border-inline-end: 1px solid var(--line);
+  border-inline-start: none;
+}
+[dir="rtl"] table th,
+[dir="rtl"] table td {
+  text-align: start;
+}
+.locale-select {
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+}
+.kpi-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-alt, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.kpi-card small {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.kpi-card strong {
+  font-size: 1.15rem;
+}
+
+.badge.danger {
+  background: var(--danger-soft, rgba(220, 38, 38, 0.14));
+  color: var(--danger, #dc2626);
+}

@@ -17,6 +17,7 @@ import {
   money,
 } from "../components/ui";
 import { today, useAccess, useBusiness } from "./context";
+import { ProjectProfitabilityAndTags } from "./projects-extensions";
 
 type Line = components["schemas"]["LedgerProjectLine"];
 type Action =
@@ -184,6 +185,7 @@ export function Projects() {
         }
       />
       <ErrorNotice error={projects.error || lines.error || totals.error} />
+      <ProjectProfitabilityAndTags />
       <div className="filterbar">
         <Field label="Project">
           <select

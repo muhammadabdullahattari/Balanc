@@ -1,6 +1,9 @@
 """Browser authentication endpoints. Secure cookies are mandatory in every profile."""
 
+from typing import Literal
+
 from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel
 
 from ledgerpilot.audit.service import record
 from ledgerpilot.identity import google, service
@@ -225,7 +228,28 @@ def me(identity: Identity, db: DB) -> dict[str, object]:
         "verified": identity.user.verified,
         "mfa": identity.family.mfa,
         "google_linked": google_linked,
+        "preferred_locale": getattr(identity.user, "preferred_locale", "en") or "en",
     }
+
+
+class UserPreferencesUpdate(BaseModel):
+    preferred_locale: Literal["en", "ur", "ur-Latn"]
+
+
+class UserPreferencesRead(BaseModel):
+    preferred_locale: Literal["en", "ur", "ur-Latn"]
+
+
+@router.patch("/me/preferences", response_model=UserPreferencesRead)
+def update_my_preferences(
+    data: UserPreferencesUpdate,
+    identity: Identity,
+    db: DB,
+) -> dict[str, str]:
+    identity.user.preferred_locale = data.preferred_locale
+    db.flush()
+    record(db, identity.user.id, "user.preferences_updated", resource_id=identity.user.id)
+    return {"preferred_locale": identity.user.preferred_locale}
 
 
 @router.post(

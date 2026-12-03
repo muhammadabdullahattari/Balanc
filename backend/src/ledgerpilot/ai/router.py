@@ -3013,7 +3013,7 @@ def explain_month_verified(
     user: Identity,
     db: DB,
     month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
-    locale: Literal["en", "ur", "ur-Latn"] = Query(default="en"),
+    locale: Literal["en", "ur", "ur-Latn"] | None = Query(default=None),
 ) -> dict[str, Any]:
     """'AI You Can Check': Ledger-verified monthly summary with clickable drill-down citations."""
     from calendar import monthrange
@@ -3021,6 +3021,16 @@ def explain_month_verified(
     from ledgerpilot.tenancy.service import get_business
 
     authorize(db, user, business_id)
+    resolved_locale: Literal["en", "ur", "ur-Latn"] = (
+        locale
+        if locale in ("en", "ur", "ur-Latn")
+        else (
+            getattr(user.user, "preferred_locale", "en")
+            if getattr(user.user, "preferred_locale", "en") in ("en", "ur", "ur-Latn")
+            else "en"
+        )
+    )
+    locale = resolved_locale
     business = get_business(db, business_id)
     settings: Settings = request.app.state.settings
 

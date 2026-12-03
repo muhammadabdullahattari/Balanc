@@ -1,7 +1,7 @@
 {
   "scope": "Static frontend call-site/contract inventory; not runtime acceptance",
-  "call_sites": 372,
-  "distinct_operations": 318,
+  "call_sites": 429,
+  "distinct_operations": 370,
   "operations": [
     {
       "file": "App.tsx",
@@ -20,6 +20,11 @@
     },
     {
       "file": "App.tsx",
+      "method": "PATCH",
+      "path": "/api/v1/auth/me/preferences"
+    },
+    {
+      "file": "App.tsx",
       "method": "POST",
       "path": "/api/v1/auth/logout"
     },
@@ -27,6 +32,26 @@
       "file": "components/ai-draft.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/ai/form-drafts"
+    },
+    {
+      "file": "components/comment-drawer.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/comments"
+    },
+    {
+      "file": "components/comment-drawer.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/memberships"
+    },
+    {
+      "file": "components/comment-drawer.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/comments"
+    },
+    {
+      "file": "components/comment-drawer.tsx",
+      "method": "PATCH",
+      "path": "/api/v1/businesses/{business_id}/comments/{comment_id}/resolve"
     },
     {
       "file": "features/accountant-tools.tsx",
@@ -549,6 +574,26 @@
       "path": "/api/v1/businesses/{business_id}/retention/cleanup/requests/{request_id}/confirm"
     },
     {
+      "file": "features/close-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/close/live-readiness"
+    },
+    {
+      "file": "features/close-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/close/finalize-period"
+    },
+    {
+      "file": "features/close-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/fx/revaluation-preview"
+    },
+    {
+      "file": "features/close-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/fx/revalue"
+    },
+    {
       "file": "features/close-packages.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/close-packages"
@@ -917,6 +962,31 @@
       "file": "features/google-signin.tsx",
       "method": "POST",
       "path": "/api/v1/auth/google/login"
+    },
+    {
+      "file": "features/inventory.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/inventory/summary"
+    },
+    {
+      "file": "features/inventory.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/parties"
+    },
+    {
+      "file": "features/inventory.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/inventory/items"
+    },
+    {
+      "file": "features/inventory.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/inventory/items/{item_id}/adjust"
+    },
+    {
+      "file": "features/inventory.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/inventory/items/{item_id}/draft-reorder-po"
     },
     {
       "file": "features/landing-shell.tsx",
@@ -1371,6 +1441,21 @@
     {
       "file": "features/portfolio-triage.tsx",
       "method": "GET",
+      "path": "/api/v1/portfolio/firm-workspace"
+    },
+    {
+      "file": "features/portfolio-triage.tsx",
+      "method": "PATCH",
+      "path": "/api/v1/portfolio/assignments/{business_id}"
+    },
+    {
+      "file": "features/portfolio-triage.tsx",
+      "method": "POST",
+      "path": "/api/v1/portfolio/bulk-chase"
+    },
+    {
+      "file": "features/portfolio-triage.tsx",
+      "method": "GET",
       "path": "/api/v1/portfolio"
     },
     {
@@ -1422,6 +1507,21 @@
       "file": "features/prepaids.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/prepaids/{schedule_id}/recognize"
+    },
+    {
+      "file": "features/projects-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/projects/profitability"
+    },
+    {
+      "file": "features/projects-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/tags"
+    },
+    {
+      "file": "features/projects-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/tags"
     },
     {
       "file": "features/projects.tsx",
@@ -1599,6 +1699,66 @@
       "path": "/api/v1/businesses/{business_id}/payments"
     },
     {
+      "file": "features/regional-payroll.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/connectors/payroll/templates/{regime}"
+    },
+    {
+      "file": "features/regional-payroll.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/connectors/payroll/parse"
+    },
+    {
+      "file": "features/regional-payroll.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/connectors/payroll/parse-file"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/accounts"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/budgets"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/reports/budget-vs-actual"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/budgets"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/saved-reports/schema"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/saved-reports"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/saved-reports/preview"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/saved-reports"
+    },
+    {
+      "file": "features/reports-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/saved-reports/{report_id}/export.csv"
+    },
+    {
       "file": "features/reports.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/reports/profit-loss"
@@ -1754,6 +1914,31 @@
       "path": "/api/v1/businesses/{business_id}/bank-rules/{rule_id}/shadow-evaluation"
     },
     {
+      "file": "features/settings-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/exports/verification-key"
+    },
+    {
+      "file": "features/settings-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/exports/full-archive/download"
+    },
+    {
+      "file": "features/settings-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/fx/rates"
+    },
+    {
+      "file": "features/settings-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/fx/rates/refresh"
+    },
+    {
+      "file": "features/settings-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/fx/rates"
+    },
+    {
       "file": "features/settings.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/memberships"
@@ -1812,6 +1997,106 @@
       "file": "features/swipe-review.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/bank-accounts/{account_id}/imports/ofx"
+    },
+    {
+      "file": "features/tax-returns.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/tax/returns"
+    },
+    {
+      "file": "features/tax-returns.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/tax/calendar"
+    },
+    {
+      "file": "features/tax-returns.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/trade-documents"
+    },
+    {
+      "file": "features/tax-returns.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/tax/zatca/{document_id}"
+    },
+    {
+      "file": "features/tax-returns.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/tax/presets"
+    },
+    {
+      "file": "features/tax-returns.tsx",
+      "method": "PATCH",
+      "path": "/api/v1/businesses/{business_id}/tax/calendar/{entry_id}"
+    },
+    {
+      "file": "features/tax-returns.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/tax/returns/export"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/estimates"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/estimates"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/estimates/{estimate_id}/convert-to-invoice"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/recurring-invoices"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/recurring-invoices"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "PATCH",
+      "path": "/api/v1/businesses/{business_id}/recurring-invoices/{template_id}"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/recurring-invoices/{template_id}/generate-now"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/fraud-shield/alerts"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/payment-runs"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/payment-runs"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "POST",
+      "path": "/api/v1/businesses/{business_id}/payment-runs/{run_id}/approve"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/payment-runs/{run_id}/export.csv"
+    },
+    {
+      "file": "features/trade-extensions.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/tax/zatca/{document_id}"
     },
     {
       "file": "features/trade.tsx",

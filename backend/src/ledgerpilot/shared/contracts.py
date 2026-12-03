@@ -550,7 +550,13 @@ responses: dict[str, Any] = {
     "identity.google_login": obj("GoogleLoginRead", status=str),
     "identity.csrf": obj("CSRFRead", csrf_token=str),
     "identity.me": obj(
-        "IdentityRead", id=UUID, email=str, verified=bool, mfa=bool, google_linked=opt(bool)
+        "IdentityRead",
+        id=UUID,
+        email=str,
+        verified=bool,
+        mfa=bool,
+        google_linked=opt(bool),
+        preferred_locale=opt(str),
     ),
     "identity.enroll": obj("MFAEnrollment", secret=str, provisioning_uri=str),
     "identity.confirm": obj("MFARecoveryCodes", recovery_codes=many(str)),

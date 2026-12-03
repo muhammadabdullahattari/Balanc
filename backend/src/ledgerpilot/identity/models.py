@@ -22,6 +22,7 @@ class User(Base):
     verification_attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     verification_blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verification_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    preferred_locale: Mapped[str] = mapped_column(String(16), default="en", server_default="en")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )

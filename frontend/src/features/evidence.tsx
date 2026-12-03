@@ -19,6 +19,7 @@ import {
   Table,
 } from "../components/ui";
 import { useBusiness } from "./context";
+import { CommentThreadDrawer } from "../components/comment-drawer";
 
 export function Evidence() {
   const b = useBusiness();
@@ -246,11 +247,26 @@ export function Evidence() {
                 {
                   label: "Status",
                   render: (f) => (
-                    <Badge
-                      tone={f.status === "quarantined" ? "warning" : "neutral"}
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: "6px",
+                        alignItems: "center",
+                      }}
                     >
-                      {f.status.replaceAll("_", " ")}
-                    </Badge>
+                      <Badge
+                        tone={
+                          f.status === "quarantined" ? "warning" : "neutral"
+                        }
+                      >
+                        {f.status.replaceAll("_", " ")}
+                      </Badge>
+                      <CommentThreadDrawer
+                        resourceKind="evidence"
+                        resourceId={f.id}
+                        title={`Comments on ${f.filename}`}
+                      />
+                    </div>
                   ),
                 },
               ]}

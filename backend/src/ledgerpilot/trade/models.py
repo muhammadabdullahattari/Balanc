@@ -55,6 +55,12 @@ class TradeDocument(TenantRecord, Base):
     journal_id: Mapped[UUID]
     total: Mapped[Decimal] = mapped_column(Numeric(24, 6))
     tax: Mapped[Decimal] = mapped_column(Numeric(24, 6))
+    document_currency: Mapped[str | None] = mapped_column(String(3), default=None)
+    fx_rate: Mapped[Decimal] = mapped_column(
+        Numeric(24, 10), default=Decimal("1"), server_default="1"
+    )
+    foreign_total: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), default=None)
+    foreign_tax: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), default=None)
     lines: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     original_id: Mapped[UUID | None]
     disputed: Mapped[bool] = mapped_column(default=False)
@@ -81,6 +87,14 @@ class Payment(TenantRecord, Base):
     bank_account_id: Mapped[UUID]
     control_account_id: Mapped[UUID]
     total: Mapped[Decimal] = mapped_column(Numeric(24, 6))
+    payment_currency: Mapped[str | None] = mapped_column(String(3), default=None)
+    fx_rate: Mapped[Decimal] = mapped_column(
+        Numeric(24, 10), default=Decimal("1"), server_default="1"
+    )
+    foreign_total: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), default=None)
+    realized_fx_gain_loss: Mapped[Decimal] = mapped_column(
+        Numeric(24, 6), default=Decimal("0"), server_default="0"
+    )
     fee_amount: Mapped[Decimal] = mapped_column(
         Numeric(24, 6), default=Decimal(0), server_default="0"
     )

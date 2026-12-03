@@ -19,6 +19,7 @@ import {
   Badge,
 } from "../components/ui";
 import { today, useBusiness } from "./context";
+import { CommentThreadDrawer } from "../components/comment-drawer";
 export function Ledger() {
   const b = useBusiness();
   const path = { business_id: b.id };
@@ -252,12 +253,21 @@ export function Ledger() {
                 {
                   label: "Evidence trail",
                   render: (r) => (
-                    <Button
-                      variant="ghost"
-                      onClick={() => setJournal(r.journal_id)}
+                    <div
+                      style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}
                     >
-                      View journal
-                    </Button>
+                      <Button
+                        variant="ghost"
+                        onClick={() => setJournal(r.journal_id)}
+                      >
+                        View journal
+                      </Button>
+                      <CommentThreadDrawer
+                        resourceKind="journal"
+                        resourceId={r.journal_id}
+                        title="Journal comments"
+                      />
+                    </div>
                   ),
                 },
               ]}

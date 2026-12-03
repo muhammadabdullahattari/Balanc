@@ -5,6 +5,10 @@ import { BillingSettings } from "./billing";
 import { QuickBooksImport } from "./quickbooks-import";
 import { RolePermissions } from "./role-permissions";
 import {
+  FullWorkspaceExportCard,
+  FxRatesSettingsCard,
+} from "./settings-extensions";
+import {
   HumanApprovedSupplierPayments,
   MultichannelReminders,
   SupplierPortalConnectors,
@@ -195,6 +199,8 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
                 ).toLocaleString("en-US", { month: "long", timeZone: "UTC" })}
               </dd>
             </dl>
+            <FullWorkspaceExportCard />
+            <FxRatesSettingsCard />
           </>
         )}
         {section === "team" && (

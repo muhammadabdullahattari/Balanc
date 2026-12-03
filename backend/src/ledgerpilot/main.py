@@ -482,14 +482,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(audit_access_router, prefix=configured.api_v1_prefix)
     application.include_router(provider_router, prefix=configured.api_v1_prefix)
     application.include_router(evidence_router, prefix=configured.api_v1_prefix)
+    from ledgerpilot.accounting.fx_router import router as fx_router
+    from ledgerpilot.accounting.regional_tax_router import router as regional_tax_router
     from ledgerpilot.ai.form_drafts import router as ai_form_drafts_router
     from ledgerpilot.ai.router import router as ai_router
     from ledgerpilot.audit.router import router as financial_audit_router
     from ledgerpilot.autonomous.router import router as autonomous_router
     from ledgerpilot.connectors.router import router as connectors_router
+    from ledgerpilot.inventory.router import router as trader_inventory_router
     from ledgerpilot.public_api.router import mgmt_router as public_api_mgmt_router
     from ledgerpilot.public_api.router import public_router
     from ledgerpilot.purchases.router import router as purchases_router
+    from ledgerpilot.reports.builder import router as custom_reports_router
+    from ledgerpilot.trade.tier1_router import router as tier1_sprint2_router
+    from ledgerpilot.workspace.budgets_and_tags import router as budgets_and_tags_router
+    from ledgerpilot.workspace.comments import router as comments_router
+    from ledgerpilot.workspace.firm_workspace import router as firm_workspace_router
     from ledgerpilot.workspace.p3_automation import router as p3_automation_router
 
     application.include_router(p3_automation_router, prefix=configured.api_v1_prefix)
@@ -501,6 +509,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(ai_router, prefix=configured.api_v1_prefix)
     application.include_router(ai_form_drafts_router, prefix=configured.api_v1_prefix)
     application.include_router(financial_audit_router, prefix=configured.api_v1_prefix)
+    application.include_router(tier1_sprint2_router, prefix=configured.api_v1_prefix)
+    application.include_router(regional_tax_router, prefix=configured.api_v1_prefix)
+    application.include_router(comments_router, prefix=configured.api_v1_prefix)
+    application.include_router(firm_workspace_router, prefix=configured.api_v1_prefix)
+    application.include_router(budgets_and_tags_router, prefix=configured.api_v1_prefix)
+    application.include_router(trader_inventory_router, prefix=configured.api_v1_prefix)
+    application.include_router(custom_reports_router, prefix=configured.api_v1_prefix)
+    application.include_router(fx_router, prefix=configured.api_v1_prefix)
     application.include_router(observability_router)
     return application
 

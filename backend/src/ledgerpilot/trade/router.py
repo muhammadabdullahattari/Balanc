@@ -360,6 +360,20 @@ def document_read(item: TradeDocument, due: Decimal | None = None) -> dict[str, 
         "outstanding": str(due) if due is not None else None,
     }
     result["total"], result["tax"] = str(item.total), str(item.tax)
+    result["document_currency"] = getattr(item, "document_currency", None)
+    result["fx_rate"] = (
+        str(item.fx_rate) if getattr(item, "fx_rate", None) is not None else None
+    )
+    result["foreign_total"] = (
+        str(item.foreign_total)
+        if getattr(item, "foreign_total", None) is not None
+        else None
+    )
+    result["foreign_tax"] = (
+        str(item.foreign_tax)
+        if getattr(item, "foreign_tax", None) is not None
+        else None
+    )
     return result
 
 

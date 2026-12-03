@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, File, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -914,6 +914,53 @@ def post_parse_payroll(
         payload.csv_text,
         provider=payload.provider,
         bank_withdrawal_amount=payload.bank_withdrawal_amount,
+    )
+
+
+@router.get(
+    "/businesses/{business_id}/connectors/payroll/templates/{regime}",
+    responses={200: {"content": {"text/csv": {"schema": {"type": "string"}}}}},
+)
+def get_payroll_template(
+    business_id: UUID,
+    regime: str,
+    identity: Identity,
+    db: DB,
+) -> Response:
+    from ledgerpilot.connectors.payroll import payroll_template_csv
+
+    authorize(db, identity, business_id, _ALL_ROLES)
+    fname, csv_body = payroll_template_csv(regime)
+    return Response(
+        csv_body.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/businesses/{business_id}/connectors/payroll/parse-file")
+async def post_parse_payroll_file(
+    business_id: UUID,
+    identity: Identity,
+    db: DB,
+    file: Annotated[UploadFile, File(...)],
+    provider: Annotated[str, Query(max_length=32)] = "pakistan",
+    bank_withdrawal_amount: Annotated[Decimal | None, Query()] = None,
+) -> dict[str, Any]:
+    from ledgerpilot.connectors.payroll import parse_payroll_register_bytes
+
+    authorize(db, identity, business_id, _WRITE_ROLES)
+    raw = await file.read(5 * 1024 * 1024 + 1)
+    if len(raw) > 5 * 1024 * 1024:
+        raise DomainError("ERR_PAYLOAD_TOO_LARGE", "Payroll file exceeds 5 MiB limit.", 413)
+    return parse_payroll_register_bytes(
+        raw,
+        filename=file.filename or "payroll.csv",
+        provider=provider,
+        bank_withdrawal_amount=bank_withdrawal_amount,
     )
 
 

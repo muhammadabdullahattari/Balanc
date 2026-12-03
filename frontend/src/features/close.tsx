@@ -1,5 +1,9 @@
 import { useState } from "react";
 import { ClosePackages } from "./close-packages";
+import {
+  LiveCloseReadinessCard,
+  MonthEndFxRevaluationCard,
+} from "./close-extensions";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { CheckCircle2, Plus } from "lucide-react";
 import { api, keys, queryClient, result } from "../api/runtime";
@@ -187,6 +191,8 @@ export function Close() {
           </Button>
         )}
       </div>
+      <LiveCloseReadinessCard periodId={period} />
+      <MonthEndFxRevaluationCard asOfDate={readinessDate} periodId={period} />
       {readiness.data && (
         <section className="readiness-banner">
           <CheckCircle2 />

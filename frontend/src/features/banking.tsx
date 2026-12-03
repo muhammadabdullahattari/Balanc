@@ -18,6 +18,7 @@ import {
   money,
 } from "../components/ui";
 import { useBusiness } from "./context";
+import { CommentThreadDrawer } from "../components/comment-drawer";
 import type { components } from "../api/generated/schema";
 
 export function Banking() {
@@ -337,18 +338,27 @@ export function Banking() {
                 {
                   label: "Review",
                   render: (r) => (
-                    <Button
-                      variant="ghost"
-                      disabled={r.state !== "for_review"}
-                      onClick={() => {
-                        setRow(r);
-                        setCommand(undefined);
-                        review.reset();
-                        disposition.reset();
-                      }}
+                    <div
+                      style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}
                     >
-                      Review <ArrowRight size={14} />
-                    </Button>
+                      <Button
+                        variant="ghost"
+                        disabled={r.state !== "for_review"}
+                        onClick={() => {
+                          setRow(r);
+                          setCommand(undefined);
+                          review.reset();
+                          disposition.reset();
+                        }}
+                      >
+                        Review <ArrowRight size={14} />
+                      </Button>
+                      <CommentThreadDrawer
+                        resourceKind="bank_transaction"
+                        resourceId={r.id}
+                        title="Bank row comments"
+                      />
+                    </div>
                   ),
                 },
               ]}
