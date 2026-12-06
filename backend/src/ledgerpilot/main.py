@@ -383,12 +383,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             code = "ERR_PREPAID_PENDING"
             message = "Approve due prepaid installments before locking this period."
         status = 503 if code == "ERR_DEPENDENCY" else 409
+        orig = getattr(error, "orig", None)
         logging.getLogger("ledgerpilot.errors").warning(
             json.dumps(
                 {
                     "event": "database_failure",
                     "code": code,
                     "sqlstate": state,
+                    "error_type": type(error).__name__,
+                    "orig_type": type(orig).__name__ if orig is not None else "",
                     "request_id": getattr(request.state, "request_id", None),
                 }
             )

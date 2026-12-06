@@ -66,3 +66,218 @@ def test_a_changed_entry_is_listed_as_a_conflict_and_not_posted(
     assert result["imported_invoices"] == 0
     posted = [c for c in db.execute.call_args_list if "post_journal" in str(c.args[0])]
     assert posted == []
+
+
+def test_quickbooks_dry_run_counts_accounts_parties_and_skips_zero_payments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import date
+
+    key = Fernet.generate_key()
+    settings = Settings(app_env="test").model_copy(
+        update={"mfa_encryption_key": SecretStr(key.decode())}
+    )
+    current = {
+        "realm_id": "9341458840889269",
+        "environment": "sandbox",
+        "tokens": Fernet(key).encrypt(json.dumps({"access_token": "t"}).encode()).decode(),
+    }
+    sample_data: dict[str, list[dict[str, Any]]] = {
+        "Account": [
+            {
+                "Id": "1",
+                "Name": "Accounts Receivable (A/R)",
+                "Classification": "Asset",
+                "AccountType": "Accounts Receivable",
+            },
+            {
+                "Id": "2",
+                "Name": "Accounts Payable (A/P)",
+                "Classification": "Liability",
+                "AccountType": "Accounts Payable",
+            },
+            {
+                "Id": "3",
+                "Name": "Checking",
+                "Classification": "Asset",
+                "AccountType": "Bank",
+            },
+            {
+                "Id": "4",
+                "Name": "Services",
+                "Classification": "Revenue",
+                "AccountType": "Income",
+            },
+            {
+                "Id": "5",
+                "Name": "Sales of Product Income",
+                "Classification": "Revenue",
+                "AccountType": "Income",
+            },
+            {
+                "Id": "6",
+                "Name": "Balanc Test Cloud Hosting",
+                "Classification": "Expense",
+                "AccountType": "Expense",
+            },
+            {
+                "Id": "7",
+                "Name": "Balanc Test Software Subscriptions",
+                "Classification": "Expense",
+                "AccountType": "Expense",
+            },
+        ],
+        "Customer": [
+            {
+                "Id": "58",
+                "DisplayName": "Balanc Test Customer LLC",
+                "PrimaryEmailAddr": {"Address": "billing@balanctestcustomer.example"},
+            },
+        ],
+        "Vendor": [
+            {
+                "Id": "59",
+                "DisplayName": "Balanc Test Supplier Co",
+                "PrimaryEmailAddr": {"Address": "ap@balanctestsupplier.example"},
+            },
+        ],
+        "JournalEntry": [
+            {
+                "Id": "10",
+                "DocNumber": "BT-JE-001",
+                "TxnDate": "2026-12-06",
+                "Line": [
+                    {
+                        "Amount": 150.0,
+                        "DetailType": "JournalEntryLineDetail",
+                        "JournalEntryLineDetail": {
+                            "PostingType": "Debit",
+                            "AccountRef": {"value": "6", "name": "Balanc Test Cloud Hosting"},
+                        },
+                    },
+                    {
+                        "Amount": 150.0,
+                        "DetailType": "JournalEntryLineDetail",
+                        "JournalEntryLineDetail": {
+                            "PostingType": "Credit",
+                            "AccountRef": {"value": "3", "name": "Checking"},
+                        },
+                    },
+                    {"DetailType": "DescriptionOnly", "Description": "Header note"},
+                ],
+            }
+        ],
+        "Invoice": [
+            {
+                "Id": "1038",
+                "DocNumber": "1038",
+                "TxnDate": "2026-12-06",
+                "DueDate": "2026-12-20",
+                "TotalAmt": 1296.0,
+                "CustomerRef": {"name": "Balanc Test Customer LLC"},
+                "Line": [
+                    {
+                        "Amount": 1200.0,
+                        "SalesItemLineDetail": {
+                            "ItemAccountRef": {"value": "4", "name": "Services"}
+                        },
+                    }
+                ],
+            }
+        ],
+        "Bill": [
+            {
+                "Id": "201",
+                "DocNumber": "BT-BILL-001",
+                "TxnDate": "2026-12-06",
+                "DueDate": "2026-12-20",
+                "TotalAmt": 500.0,
+                "VendorRef": {"name": "Balanc Test Supplier Co"},
+                "Line": [
+                    {
+                        "Amount": 500.0,
+                        "AccountBasedExpenseLineDetail": {
+                            "AccountRef": {"value": "6", "name": "Balanc Test Cloud Hosting"}
+                        },
+                    }
+                ],
+            }
+        ],
+        "Payment": [
+            # Auto-applied $0 credit-memo payment from QuickBooks must be skipped cleanly
+            {
+                "Id": "900",
+                "TxnDate": "2026-12-06",
+                "TotalAmt": 0.0,
+                "CustomerRef": {"name": "Balanc Test Customer LLC"},
+            },
+            {
+                "Id": "901",
+                "TxnDate": "2026-12-06",
+                "TotalAmt": 700.0,
+                "CustomerRef": {"name": "Balanc Test Customer LLC"},
+                "DepositToAccountRef": {"value": "3", "name": "Checking"},
+            },
+        ],
+    }
+
+    class EmptyResult:
+        def scalars(self) -> "EmptyResult":
+            return self
+
+        def mappings(self) -> "EmptyResult":
+            return self
+
+        def first(self) -> None:
+            return None
+
+        def all(self) -> list[Any]:
+            return []
+
+        def scalar_one_or_none(self) -> None:
+            return None
+
+    class EmptyDB:
+        def execute(self, *_args: Any, **_kwargs: Any) -> EmptyResult:
+            return EmptyResult()
+
+    monkeypatch.setattr(
+        qb,
+        "fetch_qb_pages",
+        lambda provider_fn, realm, token, entity, **_: list(sample_data.get(entity, [])),
+    )
+    res = qb.execute_quickbooks_import(
+        EmptyDB(),  # type: ignore[arg-type]
+        settings,
+        uuid4(),
+        current,
+        cutover_date=date(2026, 12, 6),
+        entities=["Account", "Customer", "Vendor", "JournalEntry", "Invoice", "Bill", "Payment"],
+        dry_run=True,
+        user_id=uuid4(),
+    )
+    assert res["reconciled"] is True
+    assert res["unmapped_accounts"] == []
+    assert res["imported_accounts"] == 7
+    assert res["imported_parties"] == 2
+    assert res["imported_journals"] == 1
+    assert res["imported_invoices"] == 1
+    assert res["imported_bills"] == 1
+    assert res["imported_payments"] == 1
+    assert res["total_debit"] == "2646.0"
+    assert res["total_credit"] == "2646.0"
+
+
+def test_quickbooks_posting_date_keeps_open_period_and_clamps_pre_cutover() -> None:
+    from datetime import date
+
+    periods = [(date(2026, 12, 1), date(2026, 12, 31))]
+    exact, adjusted = qb._qb_resolve_posting_date(
+        date(2026, 12, 4), periods, date(2026, 12, 6), dry_run=False
+    )
+    assert exact == date(2026, 12, 4) and adjusted is False
+
+    clamped, adjusted2 = qb._qb_resolve_posting_date(
+        date(2025, 8, 15), periods, date(2026, 12, 6), dry_run=False
+    )
+    assert clamped == date(2026, 12, 6) and adjusted2 is True

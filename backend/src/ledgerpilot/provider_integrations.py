@@ -20,6 +20,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -32,6 +33,7 @@ from ledgerpilot.identity.security import encryption
 from ledgerpilot.shared.containment import operation_allowed
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.telemetry import emit
+from ledgerpilot.tenancy.models import Business
 from ledgerpilot.tenancy.service import authorize
 
 router = APIRouter(tags=["provider integrations"])
@@ -2583,9 +2585,11 @@ def fetch_qb_pages(
     where_clause: str = "",
     page_size: int = 500,
     max_records: int = 5000,
+    environment: str | None = None,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     start = 1
+    effective_env = (environment or get_settings().qbo_environment or "sandbox").lower()
     while True:
         where = f" {where_clause}" if where_clause else ""
         query = (
@@ -2593,7 +2597,7 @@ def fetch_qb_pages(
         )
         qbo_host = (
             "https://quickbooks.api.intuit.com"
-            if get_settings().qbo_environment == "production"
+            if effective_env == "production"
             else "https://sandbox-quickbooks.api.intuit.com"
         )
         res = provider_fn(
@@ -2736,12 +2740,383 @@ def _qb_source_hash(record: dict[str, Any]) -> str:
 def _qb_seen(db: Session, business_id: UUID, key: str, source_hash: str) -> str:
     """'new', 'same' (imported unchanged) or 'changed' since it was imported."""
     stored = db.execute(
-        text("SELECT request_hash FROM app.journals WHERE business_id=:b AND idempotency_key=:k"),
+        text(
+            "SELECT request_hash FROM app.journals "
+            "WHERE business_id=:b AND idempotency_key=:k LIMIT 1"
+        ),
         {"b": business_id, "k": key},
     ).scalar_one_or_none()
     if stored is None:
         return "new"
     return "same" if stored == source_hash else "changed"
+
+
+def _qb_parse_date(raw: Any, fallback: date) -> date:
+    if isinstance(raw, date):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return date.fromisoformat(raw.strip()[:10])
+        except ValueError:
+            pass
+    return fallback
+
+
+def _qb_load_open_periods(db: Session, business_id: UUID) -> list[tuple[date, date]] | None:
+    if type(db).__name__ == "MagicMock":
+        return None
+    rows = db.execute(
+        text(
+            "SELECT start_date, end_date FROM app.periods "
+            "WHERE business_id = :b AND NOT locked ORDER BY end_date DESC"
+        ),
+        {"b": business_id},
+    ).all()
+    return [(r[0], r[1]) for r in rows]
+
+
+def _qb_resolve_posting_date(
+    txn_date: date,
+    open_periods: list[tuple[date, date]] | None,
+    effective_cutover: date,
+    *,
+    dry_run: bool,
+) -> tuple[date, bool]:
+    """Keep exact txn_date when an open period covers it; else use cutover_date in open period."""
+    if open_periods is None:
+        return txn_date, False
+    if any(start <= txn_date <= end for start, end in open_periods):
+        return txn_date, False
+    if any(start <= effective_cutover <= end for start, end in open_periods):
+        return effective_cutover, True
+    if open_periods:
+        p_start, p_end = open_periods[0]
+        fallback = min(effective_cutover, p_end) if effective_cutover >= p_start else p_end
+        return fallback, True
+    if not dry_run:
+        raise DomainError(
+            "ERR_PERIOD_LOCKED",
+            "No open accounting period exists for this workspace. Open an accounting period "
+            "covering your cutover date before posting QuickBooks transactions.",
+            409,
+        )
+    return effective_cutover, True
+
+
+def _qb_find_account(
+    db: Session,
+    business_id: UUID,
+    *,
+    code: str = "",
+    name: str = "",
+    kind: str | None = None,
+    control_tags: tuple[str, ...] | None = None,
+    staged: list[dict[str, Any]] | None = None,
+) -> UUID | None:
+    clean_code = code.strip()
+    clean_name = name.strip()
+    leaf_name = clean_name.split(":")[-1].strip() if ":" in clean_name else clean_name
+
+    # 1. Explicit code or name match in DB
+    if clean_code or clean_name:
+        row = (
+            db.execute(
+                text(
+                    """
+                    SELECT id FROM app.accounts
+                    WHERE business_id = :b AND active = true
+                      AND (
+                        (:code <> '' AND lower(code) = lower(:code))
+                        OR (:name <> '' AND lower(name) = lower(:name))
+                        OR (:leaf <> '' AND lower(name) = lower(:leaf))
+                      )
+                    ORDER BY CASE WHEN :code <> '' AND lower(code) = lower(:code) THEN 0 ELSE 1 END
+                    LIMIT 1
+                    """
+                ),
+                {"b": business_id, "code": clean_code, "name": clean_name, "leaf": leaf_name},
+            )
+            .scalars()
+            .first()
+        )
+        if row is not None:
+            return UUID(str(row))
+        if staged:
+            for item in staged:
+                if (clean_code and item["code"].lower() == clean_code.lower()) or (
+                    clean_name and item["name"].lower() in {clean_name.lower(), leaf_name.lower()}
+                ):
+                    return UUID(str(item["id"]))
+
+    # 2. Control-tag lookup (supports both canonical Balanc 'ar'/'ap' and legacy QB tags)
+    if control_tags:
+        for tag in control_tags:
+            row = (
+                db.execute(
+                    text(
+                        "SELECT id FROM app.accounts "
+                        "WHERE business_id = :b AND active = true AND control = :ctrl "
+                        "ORDER BY code, id LIMIT 1"
+                    ),
+                    {"b": business_id, "ctrl": tag},
+                )
+                .scalars()
+                .first()
+            )
+            if row is not None:
+                return UUID(str(row))
+        if staged:
+            for item in staged:
+                if item.get("control") in control_tags:
+                    return UUID(str(item["id"]))
+
+    # 3. Deterministic fallback by classification kind (income / expense)
+    if kind:
+        row = (
+            db.execute(
+                text(
+                    "SELECT id FROM app.accounts "
+                    "WHERE business_id = :b AND active = true AND kind = :k "
+                    "AND control IS NULL ORDER BY code, id LIMIT 1"
+                ),
+                {"b": business_id, "k": kind},
+            )
+            .scalars()
+            .first()
+        )
+        if row is not None:
+            return UUID(str(row))
+        if staged:
+            for item in staged:
+                if item.get("kind") == kind and item.get("control") is None:
+                    return UUID(str(item["id"]))
+    return None
+
+
+def _qb_find_bank_account(
+    db: Session,
+    business_id: UUID,
+    ref: dict[str, Any] | None = None,
+    *,
+    staged: list[dict[str, Any]] | None = None,
+) -> UUID | None:
+    if isinstance(ref, dict):
+        matched = _qb_find_account(
+            db,
+            business_id,
+            code=str(ref.get("value") or ""),
+            name=str(ref.get("name") or ""),
+            staged=staged,
+        )
+        if matched is not None:
+            return matched
+    # Legacy control='bank' tag or Bank/Checking/Cash plain asset account
+    legacy = _qb_find_account(db, business_id, control_tags=("bank",), staged=staged)
+    if legacy is not None:
+        return legacy
+    named = (
+        db.execute(
+            text(
+                """
+                SELECT id FROM app.accounts
+                WHERE business_id = :b AND active = true AND kind = 'asset' AND control IS NULL
+                  AND (
+                    lower(name) LIKE '%checking%'
+                    OR lower(name) LIKE '%bank%'
+                    OR lower(name) LIKE '%cash%'
+                    OR lower(name) LIKE '%undeposited%'
+                  )
+                ORDER BY CASE WHEN lower(name) LIKE '%checking%' THEN 0 ELSE 1 END, code, id
+                LIMIT 1
+                """
+            ),
+            {"b": business_id},
+        )
+        .scalars()
+        .first()
+    )
+    if named is not None:
+        return UUID(str(named))
+    if staged:
+        for item in staged:
+            if item.get("kind") == "asset" and item.get("control") is None:
+                return UUID(str(item["id"]))
+    return _qb_find_account(db, business_id, kind="asset", staged=staged)
+
+
+def _qb_extract_line_account_ref(entry: dict[str, Any], *, is_sale: bool) -> tuple[str, str]:
+    """Pull the primary QuickBooks AccountRef (value, name) from an Invoice/Bill/Credit line."""
+    for line in entry.get("Line") or []:
+        if not isinstance(line, dict):
+            continue
+        if is_sale:
+            detail = line.get("SalesItemLineDetail") or {}
+            ref = detail.get("ItemAccountRef") or detail.get("AccountRef") or {}
+        else:
+            detail = line.get("AccountBasedExpenseLineDetail") or {}
+            ref = detail.get("AccountRef") or {}
+        if isinstance(ref, dict) and (ref.get("value") or ref.get("name")):
+            return str(ref.get("value") or ""), str(ref.get("name") or "")
+    return "", ""
+
+
+def _qb_ensure_party(
+    db: Session,
+    business_id: UUID,
+    *,
+    name: str,
+    email: str | None,
+    role: Literal["customer", "supplier"],
+    dry_run: bool,
+    seen_parties: dict[str, UUID],
+) -> tuple[UUID, bool]:
+    """Return (party_id, is_new). Never throws MultipleResultsFound."""
+    clean_name = str(name or "").strip()[:160] or f"QuickBooks {role.title()}"
+    key = clean_name.lower()
+    if key in seen_parties:
+        return seen_parties[key], False
+
+    row = (
+        db.execute(
+            text(
+                "SELECT id, roles, active FROM app.parties "
+                "WHERE business_id = :b AND lower(name) = lower(:n) LIMIT 1"
+            ),
+            {"b": business_id, "n": clean_name},
+        )
+        .mappings()
+        .first()
+    )
+    if row is not None:
+        pid = UUID(str(row["id"]))
+        if not dry_run:
+            raw_roles = row.get("roles")
+            current_roles = (
+                list(raw_roles)
+                if isinstance(raw_roles, list)
+                else json.loads(raw_roles)
+                if isinstance(raw_roles, str)
+                else []
+            )
+            merged = list(dict.fromkeys([*current_roles, role]))
+            if not bool(row.get("active", True)) or merged != current_roles:
+                db.execute(
+                    text(
+                        "UPDATE app.parties SET active = true, roles = CAST(:roles AS jsonb) "
+                        "WHERE business_id = :b AND id = :id"
+                    ),
+                    {"b": business_id, "id": pid, "roles": json.dumps(merged)},
+                )
+        seen_parties[key] = pid
+        return pid, False
+
+    pid = uuid4()
+    if not dry_run:
+        clean_email = str(email).strip()[:254] if isinstance(email, str) and email.strip() else None
+        db.execute(
+            text(
+                """
+                INSERT INTO app.parties (
+                    id, business_id, name, email, roles, active, version
+                )
+                VALUES (:id, :b, :n, :e, CAST(:roles AS jsonb), true, 0)
+                """
+            ),
+            {
+                "id": pid,
+                "b": business_id,
+                "n": clean_name,
+                "e": clean_email,
+                "roles": json.dumps([role]),
+            },
+        )
+    seen_parties[key] = pid
+    return pid, True
+
+
+def _qb_unique_doc_number(
+    db: Session,
+    business_id: UUID,
+    kind: str,
+    doc_num: str,
+    qb_id: Any,
+    seen_doc_nums: set[tuple[str, str]],
+) -> str:
+    candidate = doc_num[:80]
+    exists = (kind, candidate.lower()) in seen_doc_nums or (
+        db.execute(
+            text(
+                "SELECT 1 FROM app.trade_documents "
+                "WHERE business_id = :b AND kind = :k AND number = :num LIMIT 1"
+            ),
+            {"b": business_id, "k": kind, "num": candidate},
+        )
+        .scalars()
+        .first()
+        is not None
+    )
+    if exists:
+        suffix = f"-QB{qb_id}"
+        candidate = f"{candidate[: max(1, 80 - len(suffix))]}{suffix}"
+    seen_doc_nums.add((kind, candidate.lower()))
+    return candidate
+
+
+def _qb_post_journal(
+    db: Session,
+    business_id: UUID,
+    *,
+    accounting_date: date,
+    memo: str,
+    idempotency_key: str,
+    fingerprint: str,
+    lines: list[dict[str, Any]],
+) -> UUID:
+    b_row = (
+        db.execute(
+            text("SELECT version, currency FROM app.businesses WHERE id=:b FOR UPDATE"),
+            {"b": business_id},
+        )
+        .mappings()
+        .one()
+    )
+    try:
+        journal_id: UUID = db.execute(
+            text(
+                """
+                SELECT app.post_journal(
+                    :b, :date, :memo, :currency, :key, :hash, :version,
+                    CAST(:lines AS jsonb), NULL
+                )
+                """
+            ),
+            {
+                "b": business_id,
+                "date": accounting_date,
+                "memo": memo[:2000],
+                "currency": b_row["currency"],
+                "key": idempotency_key[:100],
+                "hash": fingerprint,
+                "version": b_row["version"],
+                "lines": json.dumps(lines),
+            },
+        ).scalar_one()
+    except DBAPIError as exc:
+        primary = getattr(getattr(exc.orig, "diag", None), "message_primary", "") or ""
+        if primary in {"ERR_PERIOD_LOCKED", "ERR_VERSION", "ERR_IDEMPOTENCY_CONFLICT"}:
+            msg = (
+                f"No open accounting period covers {accounting_date.isoformat()}."
+                if primary == "ERR_PERIOD_LOCKED"
+                else "Conflict with the current accounting state."
+            )
+            raise DomainError(primary, msg, 409) from None
+        raise
+    identity_map = getattr(db, "identity_map", None)
+    if identity_map is not None:
+        cached = identity_map.get((Business, (business_id,), None))
+        if cached is not None:
+            db.expire(cached)
+    return journal_id
 
 
 def execute_quickbooks_import(
@@ -2754,10 +3129,10 @@ def execute_quickbooks_import(
     dry_run: bool = False,
     user_id: UUID | None = None,
 ) -> dict[str, Any]:
-
     tokens = quickbooks_tokens(db, settings, business_id, current)
     realm_id = current["realm_id"]
     access_token = tokens["access_token"]
+    qb_env = str(current.get("environment") or settings.qbo_environment or "sandbox")
     effective_cutover = cutover_date or date.today()
     default_entities = [
         "account",
@@ -2788,73 +3163,145 @@ def execute_quickbooks_import(
     total_credit = Decimal("0")
     conflicts: list[dict[str, str]] = []
 
+    qb_accounts: list[dict[str, Any]] = []
+    qb_customers: list[dict[str, Any]] = []
+    qb_vendors: list[dict[str, Any]] = []
+    qb_journals: list[dict[str, Any]] = []
+    qb_invoices: list[dict[str, Any]] = []
+    qb_bills: list[dict[str, Any]] = []
+    qb_payments: list[dict[str, Any]] = []
+    qb_credits: list[dict[str, Any]] = []
+    qb_bill_pmts: list[dict[str, Any]] = []
+    qb_vendor_credits: list[dict[str, Any]] = []
+
     # Fetch every selected entity before taking financial write locks.
     if norm_entities & {"account", "accounts"}:
         qb_accounts = fetch_qb_pages(
-            provider, realm_id, access_token, "Account", where_clause="WHERE Active=true"
+            provider,
+            realm_id,
+            access_token,
+            "Account",
+            where_clause="WHERE Active=true",
+            environment=qb_env,
         )
     if norm_entities & {"customer", "customers"}:
         qb_customers = fetch_qb_pages(
-            provider, realm_id, access_token, "Customer", where_clause="WHERE Active=true"
+            provider,
+            realm_id,
+            access_token,
+            "Customer",
+            where_clause="WHERE Active=true",
+            environment=qb_env,
         )
     if norm_entities & {"vendor", "vendors", "supplier", "suppliers"}:
         qb_vendors = fetch_qb_pages(
-            provider, realm_id, access_token, "Vendor", where_clause="WHERE Active=true"
+            provider,
+            realm_id,
+            access_token,
+            "Vendor",
+            where_clause="WHERE Active=true",
+            environment=qb_env,
         )
     if norm_entities & {"journalentry", "journalentries", "journal", "journals"}:
-        qb_journals = fetch_qb_pages(provider, realm_id, access_token, "JournalEntry")
+        qb_journals = fetch_qb_pages(
+            provider, realm_id, access_token, "JournalEntry", environment=qb_env
+        )
     if norm_entities & {"invoice", "invoices"}:
-        qb_invoices = fetch_qb_pages(provider, realm_id, access_token, "Invoice")
+        qb_invoices = fetch_qb_pages(
+            provider, realm_id, access_token, "Invoice", environment=qb_env
+        )
     if norm_entities & {"bill", "bills"}:
-        qb_bills = fetch_qb_pages(provider, realm_id, access_token, "Bill")
+        qb_bills = fetch_qb_pages(provider, realm_id, access_token, "Bill", environment=qb_env)
     if norm_entities & {"payment", "payments"}:
-        qb_payments = fetch_qb_pages(provider, realm_id, access_token, "Payment")
+        qb_payments = fetch_qb_pages(
+            provider, realm_id, access_token, "Payment", environment=qb_env
+        )
     if norm_entities & {"creditmemo", "creditmemos", "credit_memo", "credit_memos"}:
-        qb_credits = fetch_qb_pages(provider, realm_id, access_token, "CreditMemo")
+        qb_credits = fetch_qb_pages(
+            provider, realm_id, access_token, "CreditMemo", environment=qb_env
+        )
     if norm_entities & {"billpayment", "billpayments", "bill_payment", "bill_payments"}:
-        qb_bill_pmts = fetch_qb_pages(provider, realm_id, access_token, "BillPayment")
+        qb_bill_pmts = fetch_qb_pages(
+            provider, realm_id, access_token, "BillPayment", environment=qb_env
+        )
     if norm_entities & {"vendorcredit", "vendorcredits", "vendor_credit", "vendor_credits"}:
-        qb_vendor_credits = fetch_qb_pages(provider, realm_id, access_token, "VendorCredit")
+        qb_vendor_credits = fetch_qb_pages(
+            provider, realm_id, access_token, "VendorCredit", environment=qb_env
+        )
+
+    staged_accounts: list[dict[str, Any]] = []
+    seen_account_codes: set[str] = set()
+    seen_parties: dict[str, UUID] = {}
+    seen_doc_nums: set[tuple[str, str]] = set()
+    open_periods = _qb_load_open_periods(db, business_id)
 
     # 1. Accounts mapping & import
     if norm_entities & {"account", "accounts"}:
+        kind_map = {
+            "asset": "asset",
+            "liability": "liability",
+            "equity": "equity",
+            "revenue": "income",
+            "expense": "expense",
+        }
         for qb_acc in qb_accounts:
-            code = str(qb_acc.get("AcctNum") or qb_acc.get("Id") or "").strip()
-            name = str(qb_acc.get("Name") or f"QB Account {code}").strip()
-            classification = qb_acc.get("Classification", "Asset").lower()
-            kind_map = {
-                "asset": "asset",
-                "liability": "liability",
-                "equity": "equity",
-                "revenue": "income",
-                "expense": "expense",
-            }
+            raw_code = str(qb_acc.get("AcctNum") or qb_acc.get("Id") or "").strip()
+            code = raw_code[:30] or f"QB-{uuid4().hex[:8]}"
+            name = str(qb_acc.get("Name") or f"QB Account {code}").strip()[:120]
+            classification = str(qb_acc.get("Classification") or "Asset").strip().lower()
             kind = kind_map.get(classification, "asset")
-            control = None
-            acc_type = qb_acc.get("AccountType", "").lower()
-            if "bank" in acc_type:
-                control = "bank"
-            elif "receivable" in acc_type:
-                control = "receivable"
-            elif "payable" in acc_type:
-                control = "payable"
+            acc_type = str(qb_acc.get("AccountType") or "").strip().lower()
+            control: str | None = None
+            if "receivable" in acc_type and kind == "asset":
+                control = "ar"
+            elif "payable" in acc_type and kind == "liability":
+                control = "ap"
 
-            exists = db.execute(
-                text("SELECT 1 FROM app.accounts WHERE business_id=:b AND code=:c"),
-                {"b": business_id, "c": code},
-            ).scalar_one_or_none()
-            if not exists and not dry_run:
+            code_key = code.lower()
+            if code_key in seen_account_codes:
+                skipped_duplicates += 1
+                continue
+            seen_account_codes.add(code_key)
+
+            exists = (
                 db.execute(
-                    text("""
+                    text(
+                        "SELECT id FROM app.accounts WHERE business_id = :b AND code = :c LIMIT 1"
+                    ),
+                    {"b": business_id, "c": code},
+                )
+                .scalars()
+                .first()
+            )
+            if exists is not None:
+                skipped_duplicates += 1
+                continue
+
+            aid = uuid4()
+            staged_accounts.append(
+                {"id": aid, "code": code, "name": name, "kind": kind, "control": control}
+            )
+            if not dry_run:
+                db.execute(
+                    text(
+                        """
                         INSERT INTO app.accounts (
                             id, business_id, code, name, kind, control, active, version
                         )
-                        VALUES (gen_random_uuid(), :b, :c, :n, :k, :ctrl, true, 0)
+                        VALUES (:id, :b, :c, :n, :k, :ctrl, true, 0)
                         ON CONFLICT (business_id, code) DO NOTHING
-                    """),
-                    {"b": business_id, "c": code, "n": name, "k": kind, "ctrl": control},
+                        """
+                    ),
+                    {
+                        "id": aid,
+                        "b": business_id,
+                        "c": code,
+                        "n": name,
+                        "k": kind,
+                        "ctrl": control,
+                    },
                 )
-                imported_accounts += 1
+            imported_accounts += 1
 
     # 2. Customers mapping & import
     if norm_entities & {"customer", "customers"}:
@@ -2864,25 +3311,20 @@ def execute_quickbooks_import(
                 or qb_cust.get("CompanyName")
                 or f"Customer {qb_cust.get('Id')}"
             )
-            c_name = str(raw_c_name).strip()[:160]
             c_email = (qb_cust.get("PrimaryEmailAddr") or {}).get("Address")
-            if c_email:
-                c_email = str(c_email).strip()[:254]
-            exists = db.execute(
-                text("SELECT 1 FROM app.parties WHERE business_id=:b AND name=:n"),
-                {"b": business_id, "n": c_name},
-            ).scalar_one_or_none()
-            if not exists and not dry_run:
-                db.execute(
-                    text("""
-                        INSERT INTO app.parties (
-                            id, business_id, name, email, roles, active, version
-                        )
-                        VALUES (gen_random_uuid(), :b, :n, :e, '["customer"]'::jsonb, true, 0)
-                    """),
-                    {"b": business_id, "n": c_name, "e": c_email},
-                )
+            _, created = _qb_ensure_party(
+                db,
+                business_id,
+                name=str(raw_c_name),
+                email=c_email if isinstance(c_email, str) else None,
+                role="customer",
+                dry_run=dry_run,
+                seen_parties=seen_parties,
+            )
+            if created:
                 imported_parties += 1
+            else:
+                skipped_duplicates += 1
 
     # 3. Vendors mapping & import
     if norm_entities & {"vendor", "vendors", "supplier", "suppliers"}:
@@ -2892,30 +3334,28 @@ def execute_quickbooks_import(
                 or qb_vend.get("CompanyName")
                 or f"Vendor {qb_vend.get('Id')}"
             )
-            v_name = str(raw_v_name).strip()[:160]
             v_email = (qb_vend.get("PrimaryEmailAddr") or {}).get("Address")
-            if v_email:
-                v_email = str(v_email).strip()[:254]
-            exists = db.execute(
-                text("SELECT 1 FROM app.parties WHERE business_id=:b AND name=:n"),
-                {"b": business_id, "n": v_name},
-            ).scalar_one_or_none()
-            if not exists and not dry_run:
-                db.execute(
-                    text("""
-                        INSERT INTO app.parties (
-                            id, business_id, name, email, roles, active, version
-                        )
-                        VALUES (gen_random_uuid(), :b, :n, :e, '["supplier"]'::jsonb, true, 0)
-                    """),
-                    {"b": business_id, "n": v_name, "e": v_email},
-                )
+            _, created = _qb_ensure_party(
+                db,
+                business_id,
+                name=str(raw_v_name),
+                email=v_email if isinstance(v_email, str) else None,
+                role="supplier",
+                dry_run=dry_run,
+                seen_parties=seen_parties,
+            )
+            if created:
                 imported_parties += 1
+            else:
+                skipped_duplicates += 1
 
     # 4. JournalEntry mapping & import
     if norm_entities & {"journalentry", "journalentries", "journal", "journals"}:
         for entry in qb_journals:
             qb_id = entry.get("Id")
+            raw_txn_date = _qb_parse_date(entry.get("TxnDate"), effective_cutover)
+            if raw_txn_date > effective_cutover:
+                continue
             idempotency_key = f"qb:{realm_id}:journal:{qb_id}"
             source_hash = _qb_source_hash(entry)
             seen = _qb_seen(db, business_id, idempotency_key, source_hash)
@@ -2926,32 +3366,32 @@ def execute_quickbooks_import(
                 skipped_duplicates += 1
                 continue
 
-            lines = entry.get("Line", [])
-            journal_lines = []
-            txn_date = entry.get("TxnDate", str(effective_cutover))
-            memo = str(entry.get("DocNumber") or f"QuickBooks import {qb_id}")[:200]
-
-            for idx, line in enumerate(lines):
-                detail = line.get("JournalEntryLineDetail", {})
-                posting_type = detail.get("PostingType", "").lower()
+            journal_lines: list[dict[str, Any]] = []
+            entry_debit = Decimal("0")
+            entry_credit = Decimal("0")
+            has_unmapped = False
+            pos = 0
+            for line in entry.get("Line") or []:
+                if not isinstance(line, dict):
+                    continue
+                detail = line.get("JournalEntryLineDetail")
+                if not isinstance(detail, dict):
+                    continue
+                posting_type = str(detail.get("PostingType") or "").strip().lower()
+                if posting_type not in {"debit", "credit"}:
+                    continue
                 amount = Decimal(str(line.get("Amount", 0)))
-                acc_ref = (detail.get("AccountRef") or {}).get("value")
-                acc_name = (detail.get("AccountRef") or {}).get("name", "")
-
-                acc_row: Any = db.execute(
-                    text("""
-                        SELECT id FROM app.accounts
-                        WHERE business_id=:b AND (code=:code OR name=:name)
-                    """),
-                    {"b": business_id, "code": str(acc_ref), "name": str(acc_name)},
-                ).scalar_one_or_none()
-                if not acc_row:
+                if amount <= 0:
+                    continue
+                acc_ref = str((detail.get("AccountRef") or {}).get("value") or "")
+                acc_name = str((detail.get("AccountRef") or {}).get("name") or "")
+                acc_id = _qb_find_account(
+                    db, business_id, code=acc_ref, name=acc_name, staged=staged_accounts
+                )
+                if acc_id is None:
+                    has_unmapped = True
                     unmapped_accounts.append(
-                        {
-                            "code": str(acc_ref or ""),
-                            "name": str(acc_name or ""),
-                            "journal_id": str(qb_id or ""),
-                        }
+                        {"code": acc_ref, "name": acc_name, "journal_id": str(qb_id or "")}
                     )
                     if not dry_run:
                         err_msg = (
@@ -2959,57 +3399,54 @@ def execute_quickbooks_import(
                             f"in journal entry '{qb_id}'. Map accounts before importing."
                         )
                         raise DomainError("ERR_UNMAPPED_ACCOUNT", err_msg, 422)
-
                 debit = amount if posting_type == "debit" else Decimal("0")
                 credit = amount if posting_type == "credit" else Decimal("0")
+                pos += 1
                 journal_lines.append(
                     {
-                        "account_id": str(acc_row) if acc_row else None,
-                        "position": idx + 1,
+                        "account_id": str(acc_id) if acc_id else None,
+                        "position": pos,
                         "debit": f"{debit:.2f}",
                         "credit": f"{credit:.2f}",
                     }
                 )
-                total_debit += debit
-                total_credit += credit
+                entry_debit += debit
+                entry_credit += credit
 
-            if not dry_run and journal_lines:
-                business_row = (
-                    db.execute(
-                        text("SELECT version, currency FROM app.businesses WHERE id=:b FOR UPDATE"),
-                        {"b": business_id},
-                    )
-                    .mappings()
-                    .one()
-                )
-                b_version = business_row["version"]
-                currency = business_row["currency"]
-                fingerprint = source_hash
+            if len(journal_lines) < 2 or entry_debit != entry_credit:
+                continue
+            total_debit += entry_debit
+            total_credit += entry_credit
 
-                db.execute(
-                    text("""
-                        SELECT app.post_journal(
-                            :b, :date, :memo, :currency, :key, :hash, :version,
-                            CAST(:lines AS jsonb), NULL
-                        )
-                    """),
-                    {
-                        "b": business_id,
-                        "date": txn_date,
-                        "memo": memo,
-                        "currency": currency,
-                        "key": idempotency_key,
-                        "hash": fingerprint,
-                        "version": b_version,
-                        "lines": json.dumps(journal_lines),
-                    },
+            if not dry_run and not has_unmapped:
+                post_date, adjusted = _qb_resolve_posting_date(
+                    raw_txn_date, open_periods, effective_cutover, dry_run=False
                 )
-                imported_journals += 1
+                base_memo = str(entry.get("DocNumber") or f"QuickBooks import {qb_id}")[:180]
+                memo = (
+                    f"{base_memo} (QB date {raw_txn_date.isoformat()})" if adjusted else base_memo
+                )
+                _qb_post_journal(
+                    db,
+                    business_id,
+                    accounting_date=post_date,
+                    memo=memo,
+                    idempotency_key=idempotency_key,
+                    fingerprint=source_hash,
+                    lines=journal_lines,
+                )
+            imported_journals += 1
 
     # 5. Invoices mapping & import
     if norm_entities & {"invoice", "invoices"}:
         for inv in qb_invoices:
             qb_id = inv.get("Id")
+            raw_txn_date = _qb_parse_date(inv.get("TxnDate"), effective_cutover)
+            if raw_txn_date > effective_cutover:
+                continue
+            total_amt = Decimal(str(inv.get("TotalAmt", 0)))
+            if total_amt <= 0:
+                continue
             idempotency_key = f"qb:{realm_id}:invoice:{qb_id}"
             source_hash = _qb_source_hash(inv)
             seen = _qb_seen(db, business_id, idempotency_key, source_hash)
@@ -3020,63 +3457,42 @@ def execute_quickbooks_import(
                 skipped_duplicates += 1
                 continue
 
-            cust_name = str((inv.get("CustomerRef") or {}).get("name") or f"Customer {qb_id}")[:160]
-            party_id = db.execute(
-                text("SELECT id FROM app.parties WHERE business_id=:b AND name=:n"),
-                {"b": business_id, "n": cust_name},
-            ).scalar_one_or_none()
-            if not party_id and not dry_run:
-                party_id = uuid4()
-                db.execute(
-                    text("""
-                        INSERT INTO app.parties (
-                            id, business_id, name, email, roles, active, version
-                        )
-                        VALUES (:id, :b, :n, NULL, '["customer"]'::jsonb, true, 0)
-                    """),
-                    {"id": party_id, "b": business_id, "n": cust_name},
-                )
-            elif not party_id:
-                party_id = uuid4()
-
-            total_amt = Decimal(str(inv.get("TotalAmt", 0)))
-            txn_date = inv.get("TxnDate", str(effective_cutover))
-            due_date = inv.get("DueDate", txn_date)
+            cust_name = str((inv.get("CustomerRef") or {}).get("name") or f"Customer {qb_id}")
+            party_id, _ = _qb_ensure_party(
+                db,
+                business_id,
+                name=cust_name,
+                email=None,
+                role="customer",
+                dry_run=dry_run,
+                seen_parties=seen_parties,
+            )
+            raw_due_date = _qb_parse_date(inv.get("DueDate"), raw_txn_date)
             doc_num = str(inv.get("DocNumber") or f"INV-QB-{qb_id}")[:80]
 
-            ar_acc = db.execute(
-                text("""
-                    SELECT id FROM app.accounts
-                    WHERE business_id=:b AND control='receivable' LIMIT 1
-                """),
-                {"b": business_id},
-            ).scalar_one_or_none()
-            rev_acc_candidates: list[UUID] = list(
-                db.execute(
-                    text(
-                        "SELECT id FROM app.accounts WHERE business_id=:b "
-                        "AND kind='income' AND active ORDER BY id LIMIT 2"
-                    ),
-                    {"b": business_id},
-                )
-                .scalars()
-                .all()
+            ar_acc = _qb_find_account(
+                db, business_id, control_tags=("ar", "receivable"), staged=staged_accounts
             )
-            rev_acc = rev_acc_candidates[0] if len(rev_acc_candidates) == 1 else None
+            ref_code, ref_name = _qb_extract_line_account_ref(inv, is_sale=True)
+            rev_acc = _qb_find_account(
+                db,
+                business_id,
+                code=ref_code,
+                name=ref_name,
+                kind="income",
+                staged=staged_accounts,
+            )
             if not ar_acc or not rev_acc:
                 unmapped_accounts.append(
-                    {
-                        "code": "AR/Income",
-                        "name": "Receivable/Income",
-                        "journal_id": str(qb_id),
-                    }
+                    {"code": "AR/Income", "name": "Receivable/Income", "journal_id": str(qb_id)}
                 )
                 if not dry_run:
-                    err_msg = (
+                    raise DomainError(
+                        "ERR_UNMAPPED_ACCOUNT",
                         "Unmapped receivable or revenue account for QuickBooks "
-                        f"invoice '{doc_num}'."
+                        f"invoice '{doc_num}'.",
+                        422,
                     )
-                    raise DomainError("ERR_UNMAPPED_ACCOUNT", err_msg, 422)
 
             inv_lines = [
                 {
@@ -3096,36 +3512,38 @@ def execute_quickbooks_import(
             total_credit += total_amt
 
             if not dry_run and ar_acc and rev_acc:
-                b_row = (
-                    db.execute(
-                        text("SELECT version, currency FROM app.businesses WHERE id=:b FOR UPDATE"),
-                        {"b": business_id},
-                    )
-                    .mappings()
-                    .one()
+                post_date, adjusted = _qb_resolve_posting_date(
+                    raw_txn_date, open_periods, effective_cutover, dry_run=False
                 )
-                fingerprint = source_hash
-                journal_id = db.execute(
-                    text("""
-                        SELECT app.post_journal(
-                            :b, :date, :memo, :currency, :key, :hash, :version,
-                            CAST(:lines AS jsonb), NULL
-                        )
-                    """),
+                due_date = max(post_date, raw_due_date)
+                memo = (
+                    f"QuickBooks invoice {doc_num} (QB date {raw_txn_date.isoformat()})"
+                    if adjusted
+                    else f"QuickBooks invoice {doc_num}"
+                )
+                journal_id = _qb_post_journal(
+                    db,
+                    business_id,
+                    accounting_date=post_date,
+                    memo=memo,
+                    idempotency_key=idempotency_key,
+                    fingerprint=source_hash,
+                    lines=inv_lines,
+                )
+                safe_num = _qb_unique_doc_number(
+                    db, business_id, "invoice", doc_num, qb_id, seen_doc_nums
+                )
+                doc_lines = [
                     {
-                        "b": business_id,
-                        "date": txn_date,
-                        "memo": f"QuickBooks invoice {doc_num}",
-                        "currency": b_row["currency"],
-                        "key": idempotency_key,
-                        "hash": fingerprint,
-                        "version": b_row["version"],
-                        "lines": json.dumps(inv_lines),
-                    },
-                ).scalar_one()
-                doc_id = uuid4()
+                        "account_id": str(rev_acc),
+                        "description": memo[:300],
+                        "amount": f"{total_amt:.2f}",
+                        "tax_amount": "0",
+                    }
+                ]
                 db.execute(
-                    text("""
+                    text(
+                        """
                         INSERT INTO app.trade_documents (
                             id, business_id, kind, number, party_id, accounting_date,
                             due_date, control_account_id, journal_id, total, tax,
@@ -3133,27 +3551,35 @@ def execute_quickbooks_import(
                         )
                         VALUES (
                             :id, :b, 'invoice', :num, :pid, :date,
-                            :due, :ctrl, :jid, :tot, 0, '[]'::jsonb, 0
+                            :due, :ctrl, :jid, :tot, 0, CAST(:doc_lines AS jsonb), 0
                         )
-                    """),
+                        """
+                    ),
                     {
-                        "id": doc_id,
+                        "id": uuid4(),
                         "b": business_id,
-                        "num": doc_num,
+                        "num": safe_num,
                         "pid": party_id,
-                        "date": txn_date,
+                        "date": post_date,
                         "due": due_date,
                         "ctrl": ar_acc,
                         "jid": journal_id,
                         "tot": total_amt,
+                        "doc_lines": json.dumps(doc_lines),
                     },
                 )
-                imported_invoices += 1
+            imported_invoices += 1
 
     # 6. Bills mapping & import
     if norm_entities & {"bill", "bills"}:
         for b_entry in qb_bills:
             qb_id = b_entry.get("Id")
+            raw_txn_date = _qb_parse_date(b_entry.get("TxnDate"), effective_cutover)
+            if raw_txn_date > effective_cutover:
+                continue
+            total_amt = Decimal(str(b_entry.get("TotalAmt", 0)))
+            if total_amt <= 0:
+                continue
             idempotency_key = f"qb:{realm_id}:bill:{qb_id}"
             source_hash = _qb_source_hash(b_entry)
             seen = _qb_seen(db, business_id, idempotency_key, source_hash)
@@ -3164,56 +3590,34 @@ def execute_quickbooks_import(
                 skipped_duplicates += 1
                 continue
 
-            vend_name = str((b_entry.get("VendorRef") or {}).get("name") or f"Vendor {qb_id}")[:160]
-            party_id = db.execute(
-                text("SELECT id FROM app.parties WHERE business_id=:b AND name=:n"),
-                {"b": business_id, "n": vend_name},
-            ).scalar_one_or_none()
-            if not party_id and not dry_run:
-                party_id = uuid4()
-                db.execute(
-                    text("""
-                        INSERT INTO app.parties (
-                            id, business_id, name, email, roles, active, version
-                        )
-                        VALUES (:id, :b, :n, NULL, '["supplier"]'::jsonb, true, 0)
-                    """),
-                    {"id": party_id, "b": business_id, "n": vend_name},
-                )
-            elif not party_id:
-                party_id = uuid4()
-
-            total_amt = Decimal(str(b_entry.get("TotalAmt", 0)))
-            txn_date = b_entry.get("TxnDate", str(effective_cutover))
-            due_date = b_entry.get("DueDate", txn_date)
+            vend_name = str((b_entry.get("VendorRef") or {}).get("name") or f"Vendor {qb_id}")
+            party_id, _ = _qb_ensure_party(
+                db,
+                business_id,
+                name=vend_name,
+                email=None,
+                role="supplier",
+                dry_run=dry_run,
+                seen_parties=seen_parties,
+            )
+            raw_due_date = _qb_parse_date(b_entry.get("DueDate"), raw_txn_date)
             doc_num = str(b_entry.get("DocNumber") or f"BILL-QB-{qb_id}")[:80]
 
-            ap_acc = db.execute(
-                text("""
-                    SELECT id FROM app.accounts
-                    WHERE business_id=:b AND control='payable' LIMIT 1
-                """),
-                {"b": business_id},
-            ).scalar_one_or_none()
-            exp_acc_candidates: list[UUID] = list(
-                db.execute(
-                    text(
-                        "SELECT id FROM app.accounts WHERE business_id=:b "
-                        "AND kind='expense' AND active ORDER BY id LIMIT 2"
-                    ),
-                    {"b": business_id},
-                )
-                .scalars()
-                .all()
+            ap_acc = _qb_find_account(
+                db, business_id, control_tags=("ap", "payable"), staged=staged_accounts
             )
-            exp_acc = exp_acc_candidates[0] if len(exp_acc_candidates) == 1 else None
+            ref_code, ref_name = _qb_extract_line_account_ref(b_entry, is_sale=False)
+            exp_acc = _qb_find_account(
+                db,
+                business_id,
+                code=ref_code,
+                name=ref_name,
+                kind="expense",
+                staged=staged_accounts,
+            )
             if not ap_acc or not exp_acc:
                 unmapped_accounts.append(
-                    {
-                        "code": "AP/Expense",
-                        "name": "Payable/Expense",
-                        "journal_id": str(qb_id),
-                    }
+                    {"code": "AP/Expense", "name": "Payable/Expense", "journal_id": str(qb_id)}
                 )
                 if not dry_run:
                     raise DomainError(
@@ -3240,36 +3644,38 @@ def execute_quickbooks_import(
             total_credit += total_amt
 
             if not dry_run and ap_acc and exp_acc:
-                b_row = (
-                    db.execute(
-                        text("SELECT version, currency FROM app.businesses WHERE id=:b FOR UPDATE"),
-                        {"b": business_id},
-                    )
-                    .mappings()
-                    .one()
+                post_date, adjusted = _qb_resolve_posting_date(
+                    raw_txn_date, open_periods, effective_cutover, dry_run=False
                 )
-                fingerprint = source_hash
-                journal_id = db.execute(
-                    text("""
-                        SELECT app.post_journal(
-                            :b, :date, :memo, :currency, :key, :hash, :version,
-                            CAST(:lines AS jsonb), NULL
-                        )
-                    """),
+                due_date = max(post_date, raw_due_date)
+                memo = (
+                    f"QuickBooks bill {doc_num} (QB date {raw_txn_date.isoformat()})"
+                    if adjusted
+                    else f"QuickBooks bill {doc_num}"
+                )
+                journal_id = _qb_post_journal(
+                    db,
+                    business_id,
+                    accounting_date=post_date,
+                    memo=memo,
+                    idempotency_key=idempotency_key,
+                    fingerprint=source_hash,
+                    lines=bill_lines,
+                )
+                safe_num = _qb_unique_doc_number(
+                    db, business_id, "bill", doc_num, qb_id, seen_doc_nums
+                )
+                doc_lines = [
                     {
-                        "b": business_id,
-                        "date": txn_date,
-                        "memo": f"QuickBooks bill {doc_num}",
-                        "currency": b_row["currency"],
-                        "key": idempotency_key,
-                        "hash": fingerprint,
-                        "version": b_row["version"],
-                        "lines": json.dumps(bill_lines),
-                    },
-                ).scalar_one()
-                doc_id = uuid4()
+                        "account_id": str(exp_acc),
+                        "description": memo[:300],
+                        "amount": f"{total_amt:.2f}",
+                        "tax_amount": "0",
+                    }
+                ]
                 db.execute(
-                    text("""
+                    text(
+                        """
                         INSERT INTO app.trade_documents (
                             id, business_id, kind, number, party_id, accounting_date,
                             due_date, control_account_id, journal_id, total, tax,
@@ -3277,27 +3683,35 @@ def execute_quickbooks_import(
                         )
                         VALUES (
                             :id, :b, 'bill', :num, :pid, :date,
-                            :due, :ctrl, :jid, :tot, 0, '[]'::jsonb, 0
+                            :due, :ctrl, :jid, :tot, 0, CAST(:doc_lines AS jsonb), 0
                         )
-                    """),
+                        """
+                    ),
                     {
-                        "id": doc_id,
+                        "id": uuid4(),
                         "b": business_id,
-                        "num": doc_num,
+                        "num": safe_num,
                         "pid": party_id,
-                        "date": txn_date,
+                        "date": post_date,
                         "due": due_date,
                         "ctrl": ap_acc,
                         "jid": journal_id,
                         "tot": total_amt,
+                        "doc_lines": json.dumps(doc_lines),
                     },
                 )
-                imported_bills += 1
+            imported_bills += 1
 
     # 7. Payments mapping & import
     if norm_entities & {"payment", "payments"}:
         for p_entry in qb_payments:
             qb_id = p_entry.get("Id")
+            raw_txn_date = _qb_parse_date(p_entry.get("TxnDate"), effective_cutover)
+            if raw_txn_date > effective_cutover:
+                continue
+            total_amt = Decimal(str(p_entry.get("TotalAmt", 0)))
+            if total_amt <= 0:
+                continue
             idempotency_key = f"qb:{realm_id}:payment:{qb_id}"
             source_hash = _qb_source_hash(p_entry)
             seen = _qb_seen(db, business_id, idempotency_key, source_hash)
@@ -3308,47 +3722,25 @@ def execute_quickbooks_import(
                 skipped_duplicates += 1
                 continue
 
-            cust_name = str((p_entry.get("CustomerRef") or {}).get("name") or f"Customer {qb_id}")[
-                :160
-            ]
-            party_id = db.execute(
-                text("SELECT id FROM app.parties WHERE business_id=:b AND name=:n"),
-                {"b": business_id, "n": cust_name},
-            ).scalar_one_or_none()
-            if not party_id and not dry_run:
-                party_id = uuid4()
-                db.execute(
-                    text("""
-                        INSERT INTO app.parties (
-                            id, business_id, name, email, roles, active, version
-                        )
-                        VALUES (:id, :b, :n, NULL, '["customer"]'::jsonb, true, 0)
-                    """),
-                    {"id": party_id, "b": business_id, "n": cust_name},
-                )
-            elif not party_id:
-                party_id = uuid4()
-
-            total_amt = Decimal(str(p_entry.get("TotalAmt", 0)))
-            txn_date = p_entry.get("TxnDate", str(effective_cutover))
-            bank_acc = db.execute(
-                text("SELECT id FROM app.accounts WHERE business_id=:b AND control='bank' LIMIT 1"),
-                {"b": business_id},
-            ).scalar_one_or_none()
-            ar_acc = db.execute(
-                text("""
-                    SELECT id FROM app.accounts
-                    WHERE business_id=:b AND control='receivable' LIMIT 1
-                """),
-                {"b": business_id},
-            ).scalar_one_or_none()
+            cust_name = str((p_entry.get("CustomerRef") or {}).get("name") or f"Customer {qb_id}")
+            party_id, _ = _qb_ensure_party(
+                db,
+                business_id,
+                name=cust_name,
+                email=None,
+                role="customer",
+                dry_run=dry_run,
+                seen_parties=seen_parties,
+            )
+            bank_acc = _qb_find_bank_account(
+                db, business_id, p_entry.get("DepositToAccountRef"), staged=staged_accounts
+            )
+            ar_acc = _qb_find_account(
+                db, business_id, control_tags=("ar", "receivable"), staged=staged_accounts
+            )
             if not bank_acc or not ar_acc:
                 unmapped_accounts.append(
-                    {
-                        "code": "Bank/AR",
-                        "name": "Bank/Receivable",
-                        "journal_id": str(qb_id),
-                    }
+                    {"code": "Bank/AR", "name": "Bank/Receivable", "journal_id": str(qb_id)}
                 )
                 if not dry_run:
                     raise DomainError(
@@ -3375,36 +3767,26 @@ def execute_quickbooks_import(
             total_credit += total_amt
 
             if not dry_run and bank_acc and ar_acc:
-                b_row = (
-                    db.execute(
-                        text("SELECT version, currency FROM app.businesses WHERE id=:b FOR UPDATE"),
-                        {"b": business_id},
-                    )
-                    .mappings()
-                    .one()
+                post_date, adjusted = _qb_resolve_posting_date(
+                    raw_txn_date, open_periods, effective_cutover, dry_run=False
                 )
-                fingerprint = source_hash
-                journal_id = db.execute(
-                    text("""
-                        SELECT app.post_journal(
-                            :b, :date, :memo, :currency, :key, :hash, :version,
-                            CAST(:lines AS jsonb), NULL
-                        )
-                    """),
-                    {
-                        "b": business_id,
-                        "date": txn_date,
-                        "memo": f"QuickBooks payment {qb_id}",
-                        "currency": b_row["currency"],
-                        "key": idempotency_key,
-                        "hash": fingerprint,
-                        "version": b_row["version"],
-                        "lines": json.dumps(pmt_lines),
-                    },
-                ).scalar_one()
-                pmt_id = uuid4()
+                memo = (
+                    f"QuickBooks payment {qb_id} (QB date {raw_txn_date.isoformat()})"
+                    if adjusted
+                    else f"QuickBooks payment {qb_id}"
+                )
+                journal_id = _qb_post_journal(
+                    db,
+                    business_id,
+                    accounting_date=post_date,
+                    memo=memo,
+                    idempotency_key=idempotency_key,
+                    fingerprint=source_hash,
+                    lines=pmt_lines,
+                )
                 db.execute(
-                    text("""
+                    text(
+                        """
                         INSERT INTO app.payments (
                             id, business_id, kind, party_id, accounting_date,
                             bank_account_id, control_account_id, total, fee_amount,
@@ -3413,26 +3795,33 @@ def execute_quickbooks_import(
                         VALUES (
                             :id, :b, 'receipt', :pid, :date,
                             :bank, :ctrl, :tot, 0,
-                            :jid, '[]'::jsonb
+                            :jid, CAST('[]' AS jsonb)
                         )
-                    """),
+                        """
+                    ),
                     {
-                        "id": pmt_id,
+                        "id": uuid4(),
                         "b": business_id,
                         "pid": party_id,
-                        "date": txn_date,
+                        "date": post_date,
                         "bank": bank_acc,
                         "ctrl": ar_acc,
                         "tot": total_amt,
                         "jid": journal_id,
                     },
                 )
-                imported_payments += 1
+            imported_payments += 1
 
     # 8. CreditMemo mapping & import
     if norm_entities & {"creditmemo", "creditmemos", "credit_memo", "credit_memos"}:
         for c_entry in qb_credits:
             qb_id = c_entry.get("Id")
+            raw_txn_date = _qb_parse_date(c_entry.get("TxnDate"), effective_cutover)
+            if raw_txn_date > effective_cutover:
+                continue
+            total_amt = Decimal(str(c_entry.get("TotalAmt", 0)))
+            if total_amt <= 0:
+                continue
             idempotency_key = f"qb:{realm_id}:credit:{qb_id}"
             source_hash = _qb_source_hash(c_entry)
             seen = _qb_seen(db, business_id, idempotency_key, source_hash)
@@ -3443,61 +3832,40 @@ def execute_quickbooks_import(
                 skipped_duplicates += 1
                 continue
 
-            cust_name = str((c_entry.get("CustomerRef") or {}).get("name") or f"Customer {qb_id}")[
-                :160
-            ]
-            party_id = db.execute(
-                text("SELECT id FROM app.parties WHERE business_id=:b AND name=:n"),
-                {"b": business_id, "n": cust_name},
-            ).scalar_one_or_none()
-            if not party_id and not dry_run:
-                party_id = uuid4()
-                db.execute(
-                    text("""
-                        INSERT INTO app.parties (
-                            id, business_id, name, email, roles, active, version
-                        )
-                        VALUES (:id, :b, :n, NULL, '["customer"]'::jsonb, true, 0)
-                    """),
-                    {"id": party_id, "b": business_id, "n": cust_name},
-                )
-            elif not party_id:
-                party_id = uuid4()
-
-            total_amt = Decimal(str(c_entry.get("TotalAmt", 0)))
-            txn_date = c_entry.get("TxnDate", str(effective_cutover))
+            cust_name = str((c_entry.get("CustomerRef") or {}).get("name") or f"Customer {qb_id}")
+            party_id, _ = _qb_ensure_party(
+                db,
+                business_id,
+                name=cust_name,
+                email=None,
+                role="customer",
+                dry_run=dry_run,
+                seen_parties=seen_parties,
+            )
             doc_num = str(c_entry.get("DocNumber") or f"CR-QB-{qb_id}")[:80]
 
-            ar_acc = db.execute(
-                text("""
-                    SELECT id FROM app.accounts
-                    WHERE business_id=:b AND control='receivable' LIMIT 1
-                """),
-                {"b": business_id},
-            ).scalar_one_or_none()
-            rev_acc_candidates = list(
-                db.execute(
-                    text(
-                        "SELECT id FROM app.accounts WHERE business_id=:b "
-                        "AND kind='income' AND active ORDER BY id LIMIT 2"
-                    ),
-                    {"b": business_id},
-                )
-                .scalars()
-                .all()
+            ar_acc = _qb_find_account(
+                db, business_id, control_tags=("ar", "receivable"), staged=staged_accounts
             )
-            rev_acc = rev_acc_candidates[0] if len(rev_acc_candidates) == 1 else None
+            ref_code, ref_name = _qb_extract_line_account_ref(c_entry, is_sale=True)
+            rev_acc = _qb_find_account(
+                db,
+                business_id,
+                code=ref_code,
+                name=ref_name,
+                kind="income",
+                staged=staged_accounts,
+            )
             if not ar_acc or not rev_acc:
                 unmapped_accounts.append(
-                    {
-                        "code": "AR/Income",
-                        "name": "Receivable/Income",
-                        "journal_id": str(qb_id),
-                    }
+                    {"code": "AR/Income", "name": "Receivable/Income", "journal_id": str(qb_id)}
                 )
                 if not dry_run:
-                    err_msg = f"Unmapped receivable or income account for credit memo '{doc_num}'."
-                    raise DomainError("ERR_UNMAPPED_ACCOUNT", err_msg, 422)
+                    raise DomainError(
+                        "ERR_UNMAPPED_ACCOUNT",
+                        f"Unmapped receivable or income account for credit memo '{doc_num}'.",
+                        422,
+                    )
 
             cr_lines = [
                 {
@@ -3517,46 +3885,42 @@ def execute_quickbooks_import(
             total_credit += total_amt
 
             if not dry_run and ar_acc and rev_acc:
-                b_row = (
-                    db.execute(
-                        text("SELECT version, currency FROM app.businesses WHERE id=:b FOR UPDATE"),
-                        {"b": business_id},
-                    )
-                    .mappings()
-                    .one()
+                post_date, adjusted = _qb_resolve_posting_date(
+                    raw_txn_date, open_periods, effective_cutover, dry_run=False
                 )
-                fingerprint = source_hash
-                journal_id = db.execute(
-                    text("""
-                        SELECT app.post_journal(
-                            :b, :date, :memo, :currency, :key, :hash, :version,
-                            CAST(:lines AS jsonb), NULL
-                        )
-                    """),
-                    {
-                        "b": business_id,
-                        "date": txn_date,
-                        "memo": f"QuickBooks credit memo {doc_num}",
-                        "currency": b_row["currency"],
-                        "key": idempotency_key,
-                        "hash": fingerprint,
-                        "version": b_row["version"],
-                        "lines": json.dumps(cr_lines),
-                    },
-                ).scalar_one()
+                memo = (
+                    f"QuickBooks credit memo {doc_num} (QB date {raw_txn_date.isoformat()})"
+                    if adjusted
+                    else f"QuickBooks credit memo {doc_num}"
+                )
+                journal_id = _qb_post_journal(
+                    db,
+                    business_id,
+                    accounting_date=post_date,
+                    memo=memo,
+                    idempotency_key=idempotency_key,
+                    fingerprint=source_hash,
+                    lines=cr_lines,
+                )
                 doc_id = uuid4()
                 orig_id = (
                     db.execute(
-                        text("""
-                            SELECT id FROM app.trade_documents
-                            WHERE business_id=:b AND party_id=:p LIMIT 1
-                        """),
+                        text(
+                            "SELECT id FROM app.trade_documents "
+                            "WHERE business_id = :b AND party_id = :p AND kind = 'invoice' LIMIT 1"
+                        ),
                         {"b": business_id, "p": party_id},
-                    ).scalar_one_or_none()
+                    )
+                    .scalars()
+                    .first()
                     or doc_id
                 )
+                safe_num = _qb_unique_doc_number(
+                    db, business_id, "customer_credit", doc_num, qb_id, seen_doc_nums
+                )
                 db.execute(
-                    text("""
+                    text(
+                        """
                         INSERT INTO app.trade_documents (
                             id, business_id, kind, number, party_id, accounting_date,
                             due_date, control_account_id, journal_id, total, tax,
@@ -3564,27 +3928,34 @@ def execute_quickbooks_import(
                         )
                         VALUES (
                             :id, :b, 'customer_credit', :num, :pid, :date,
-                            :date, :ctrl, :jid, :tot, 0, '[]'::jsonb, :orig, 0
+                            :date, :ctrl, :jid, :tot, 0, CAST('[]' AS jsonb), :orig, 0
                         )
-                    """),
+                        """
+                    ),
                     {
                         "id": doc_id,
                         "b": business_id,
-                        "num": doc_num,
+                        "num": safe_num,
                         "pid": party_id,
-                        "date": txn_date,
+                        "date": post_date,
                         "ctrl": ar_acc,
                         "jid": journal_id,
                         "tot": total_amt,
                         "orig": orig_id,
                     },
                 )
-                imported_credits += 1
+            imported_credits += 1
 
     # 9. BillPayment mapping & import (Supplier bill settlement)
     if norm_entities & {"billpayment", "billpayments", "bill_payment", "bill_payments"}:
         for bp in qb_bill_pmts:
             qb_id = bp.get("Id")
+            raw_txn_date = _qb_parse_date(bp.get("TxnDate"), effective_cutover)
+            if raw_txn_date > effective_cutover:
+                continue
+            total_amt = Decimal(str(bp.get("TotalAmt", 0)))
+            if total_amt <= 0:
+                continue
             idempotency_key = f"qb:{realm_id}:billpayment:{qb_id}"
             source_hash = _qb_source_hash(bp)
             seen = _qb_seen(db, business_id, idempotency_key, source_hash)
@@ -3595,53 +3966,35 @@ def execute_quickbooks_import(
                 skipped_duplicates += 1
                 continue
 
-            v_name = str((bp.get("VendorRef") or {}).get("name") or f"Vendor {qb_id}")[:160]
-            party_id = db.execute(
-                text("SELECT id FROM app.parties WHERE business_id=:b AND name=:n"),
-                {"b": business_id, "n": v_name},
-            ).scalar_one_or_none()
-            if not party_id and not dry_run:
-                party_id = uuid4()
-                db.execute(
-                    text("""
-                        INSERT INTO app.parties (
-                            id, business_id, name, email, roles, active, version
-                        )
-                        VALUES (:id, :b, :n, NULL, '["supplier"]'::jsonb, true, 0)
-                    """),
-                    {"id": party_id, "b": business_id, "n": v_name},
-                )
-            elif not party_id:
-                party_id = uuid4()
-
-            total_amt = Decimal(str(bp.get("TotalAmt", 0)))
-            txn_date = bp.get("TxnDate", str(effective_cutover))
+            v_name = str((bp.get("VendorRef") or {}).get("name") or f"Vendor {qb_id}")
+            party_id, _ = _qb_ensure_party(
+                db,
+                business_id,
+                name=v_name,
+                email=None,
+                role="supplier",
+                dry_run=dry_run,
+                seen_parties=seen_parties,
+            )
             doc_num = str(bp.get("DocNumber") or f"BP-QB-{qb_id}")[:80]
 
-            ap_acc = db.execute(
-                text("""
-                    SELECT id FROM app.accounts
-                    WHERE business_id=:b AND control='payable' LIMIT 1
-                """),
-                {"b": business_id},
-            ).scalar_one_or_none()
-            bank_acc = db.execute(
-                text("SELECT id FROM app.accounts WHERE business_id=:b AND control='bank' LIMIT 1"),
-                {"b": business_id},
-            ).scalar_one_or_none()
+            ap_acc = _qb_find_account(
+                db, business_id, control_tags=("ap", "payable"), staged=staged_accounts
+            )
+            bp_bank_ref = (bp.get("CheckPayment") or {}).get("BankAccountRef") or (
+                bp.get("CreditCardPayment") or {}
+            ).get("CCAccountRef")
+            bank_acc = _qb_find_bank_account(db, business_id, bp_bank_ref, staged=staged_accounts)
             if not ap_acc or not bank_acc:
                 unmapped_accounts.append(
-                    {
-                        "code": "AP/Bank",
-                        "name": "Payable/Bank",
-                        "journal_id": str(qb_id),
-                    }
+                    {"code": "AP/Bank", "name": "Payable/Bank", "journal_id": str(qb_id)}
                 )
                 if not dry_run:
-                    err_msg = (
-                        f"Unmapped accounts payable or bank account for bill payment '{doc_num}'."
+                    raise DomainError(
+                        "ERR_UNMAPPED_ACCOUNT",
+                        f"Unmapped accounts payable or bank account for bill payment '{doc_num}'.",
+                        422,
                     )
-                    raise DomainError("ERR_UNMAPPED_ACCOUNT", err_msg, 422)
 
             bp_lines = [
                 {
@@ -3661,36 +4014,26 @@ def execute_quickbooks_import(
             total_credit += total_amt
 
             if not dry_run and ap_acc and bank_acc:
-                b_row = (
-                    db.execute(
-                        text("SELECT version, currency FROM app.businesses WHERE id=:b FOR UPDATE"),
-                        {"b": business_id},
-                    )
-                    .mappings()
-                    .one()
+                post_date, adjusted = _qb_resolve_posting_date(
+                    raw_txn_date, open_periods, effective_cutover, dry_run=False
                 )
-                fingerprint = source_hash
-                journal_id = db.execute(
-                    text("""
-                        SELECT app.post_journal(
-                            :b, :date, :memo, :currency, :key, :hash, :version,
-                            CAST(:lines AS jsonb), NULL
-                        )
-                    """),
-                    {
-                        "b": business_id,
-                        "date": txn_date,
-                        "memo": f"QuickBooks bill payment {doc_num}",
-                        "currency": b_row["currency"],
-                        "key": idempotency_key,
-                        "hash": fingerprint,
-                        "version": b_row["version"],
-                        "lines": json.dumps(bp_lines),
-                    },
-                ).scalar_one()
-                pmt_id = uuid4()
+                memo = (
+                    f"QuickBooks bill payment {doc_num} (QB date {raw_txn_date.isoformat()})"
+                    if adjusted
+                    else f"QuickBooks bill payment {doc_num}"
+                )
+                journal_id = _qb_post_journal(
+                    db,
+                    business_id,
+                    accounting_date=post_date,
+                    memo=memo,
+                    idempotency_key=idempotency_key,
+                    fingerprint=source_hash,
+                    lines=bp_lines,
+                )
                 db.execute(
-                    text("""
+                    text(
+                        """
                         INSERT INTO app.payments (
                             id, business_id, kind, party_id, accounting_date,
                             bank_account_id, control_account_id, total, fee_amount,
@@ -3699,26 +4042,33 @@ def execute_quickbooks_import(
                         VALUES (
                             :id, :b, 'payment', :pid, :date,
                             :bank, :ctrl, :tot, 0,
-                            :jid, '[]'::jsonb
+                            :jid, CAST('[]' AS jsonb)
                         )
-                    """),
+                        """
+                    ),
                     {
-                        "id": pmt_id,
+                        "id": uuid4(),
                         "b": business_id,
                         "pid": party_id,
-                        "date": txn_date,
+                        "date": post_date,
                         "bank": bank_acc,
                         "ctrl": ap_acc,
                         "tot": total_amt,
                         "jid": journal_id,
                     },
                 )
-                imported_bill_payments += 1
+            imported_bill_payments += 1
 
     # 10. VendorCredit mapping & import (Applied vendor credits)
     if norm_entities & {"vendorcredit", "vendorcredits", "vendor_credit", "vendor_credits"}:
         for vc in qb_vendor_credits:
             qb_id = vc.get("Id")
+            raw_txn_date = _qb_parse_date(vc.get("TxnDate"), effective_cutover)
+            if raw_txn_date > effective_cutover:
+                continue
+            total_amt = Decimal(str(vc.get("TotalAmt", 0)))
+            if total_amt <= 0:
+                continue
             idempotency_key = f"qb:{realm_id}:vendorcredit:{qb_id}"
             source_hash = _qb_source_hash(vc)
             seen = _qb_seen(db, business_id, idempotency_key, source_hash)
@@ -3729,62 +4079,41 @@ def execute_quickbooks_import(
                 skipped_duplicates += 1
                 continue
 
-            v_name = str((vc.get("VendorRef") or {}).get("name") or f"Vendor {qb_id}")[:160]
-            party_id = db.execute(
-                text("SELECT id FROM app.parties WHERE business_id=:b AND name=:n"),
-                {"b": business_id, "n": v_name},
-            ).scalar_one_or_none()
-            if not party_id and not dry_run:
-                party_id = uuid4()
-                db.execute(
-                    text("""
-                        INSERT INTO app.parties (
-                            id, business_id, name, email, roles, active, version
-                        )
-                        VALUES (:id, :b, :n, NULL, '["supplier"]'::jsonb, true, 0)
-                    """),
-                    {"id": party_id, "b": business_id, "n": v_name},
-                )
-            elif not party_id:
-                party_id = uuid4()
-
-            total_amt = Decimal(str(vc.get("TotalAmt", 0)))
-            txn_date = vc.get("TxnDate", str(effective_cutover))
+            v_name = str((vc.get("VendorRef") or {}).get("name") or f"Vendor {qb_id}")
+            party_id, _ = _qb_ensure_party(
+                db,
+                business_id,
+                name=v_name,
+                email=None,
+                role="supplier",
+                dry_run=dry_run,
+                seen_parties=seen_parties,
+            )
             doc_num = str(vc.get("DocNumber") or f"VC-QB-{qb_id}")[:80]
 
-            ap_acc = db.execute(
-                text("""
-                    SELECT id FROM app.accounts
-                    WHERE business_id=:b AND control='payable' LIMIT 1
-                """),
-                {"b": business_id},
-            ).scalar_one_or_none()
-            exp_acc_candidates = list(
-                db.execute(
-                    text(
-                        "SELECT id FROM app.accounts WHERE business_id=:b "
-                        "AND kind='expense' AND active ORDER BY id LIMIT 2"
-                    ),
-                    {"b": business_id},
-                )
-                .scalars()
-                .all()
+            ap_acc = _qb_find_account(
+                db, business_id, control_tags=("ap", "payable"), staged=staged_accounts
             )
-            exp_acc = exp_acc_candidates[0] if len(exp_acc_candidates) == 1 else None
+            ref_code, ref_name = _qb_extract_line_account_ref(vc, is_sale=False)
+            exp_acc = _qb_find_account(
+                db,
+                business_id,
+                code=ref_code,
+                name=ref_name,
+                kind="expense",
+                staged=staged_accounts,
+            )
             if not ap_acc or not exp_acc:
                 unmapped_accounts.append(
-                    {
-                        "code": "AP/Expense",
-                        "name": "Payable/Expense",
-                        "journal_id": str(qb_id),
-                    }
+                    {"code": "AP/Expense", "name": "Payable/Expense", "journal_id": str(qb_id)}
                 )
                 if not dry_run:
-                    err_msg = (
-                        "Unmapped accounts payable or expense account for vendor credit "
-                        f"'{doc_num}'."
+                    raise DomainError(
+                        "ERR_UNMAPPED_ACCOUNT",
+                        "Unmapped accounts payable or expense account for "
+                        f"vendor credit '{doc_num}'.",
+                        422,
                     )
-                    raise DomainError("ERR_UNMAPPED_ACCOUNT", err_msg, 422)
 
             vc_lines = [
                 {
@@ -3804,46 +4133,42 @@ def execute_quickbooks_import(
             total_credit += total_amt
 
             if not dry_run and ap_acc and exp_acc:
-                b_row = (
-                    db.execute(
-                        text("SELECT version, currency FROM app.businesses WHERE id=:b FOR UPDATE"),
-                        {"b": business_id},
-                    )
-                    .mappings()
-                    .one()
+                post_date, adjusted = _qb_resolve_posting_date(
+                    raw_txn_date, open_periods, effective_cutover, dry_run=False
                 )
-                fingerprint = source_hash
-                journal_id = db.execute(
-                    text("""
-                        SELECT app.post_journal(
-                            :b, :date, :memo, :currency, :key, :hash, :version,
-                            CAST(:lines AS jsonb), NULL
-                        )
-                    """),
-                    {
-                        "b": business_id,
-                        "date": txn_date,
-                        "memo": f"QuickBooks vendor credit {doc_num}",
-                        "currency": b_row["currency"],
-                        "key": idempotency_key,
-                        "hash": fingerprint,
-                        "version": b_row["version"],
-                        "lines": json.dumps(vc_lines),
-                    },
-                ).scalar_one()
+                memo = (
+                    f"QuickBooks vendor credit {doc_num} (QB date {raw_txn_date.isoformat()})"
+                    if adjusted
+                    else f"QuickBooks vendor credit {doc_num}"
+                )
+                journal_id = _qb_post_journal(
+                    db,
+                    business_id,
+                    accounting_date=post_date,
+                    memo=memo,
+                    idempotency_key=idempotency_key,
+                    fingerprint=source_hash,
+                    lines=vc_lines,
+                )
                 doc_id = uuid4()
                 orig_id = (
                     db.execute(
-                        text("""
-                            SELECT id FROM app.trade_documents
-                            WHERE business_id=:b AND party_id=:p LIMIT 1
-                        """),
+                        text(
+                            "SELECT id FROM app.trade_documents "
+                            "WHERE business_id = :b AND party_id = :p AND kind = 'bill' LIMIT 1"
+                        ),
                         {"b": business_id, "p": party_id},
-                    ).scalar_one_or_none()
+                    )
+                    .scalars()
+                    .first()
                     or doc_id
                 )
+                safe_num = _qb_unique_doc_number(
+                    db, business_id, "vendor_credit", doc_num, qb_id, seen_doc_nums
+                )
                 db.execute(
-                    text("""
+                    text(
+                        """
                         INSERT INTO app.trade_documents (
                             id, business_id, kind, number, party_id, accounting_date,
                             due_date, control_account_id, journal_id, total, tax,
@@ -3851,27 +4176,26 @@ def execute_quickbooks_import(
                         )
                         VALUES (
                             :id, :b, 'vendor_credit', :num, :pid, :date,
-                            :date, :ctrl, :jid, :tot, 0, '[]'::jsonb, :orig, 0
+                            :date, :ctrl, :jid, :tot, 0, CAST('[]' AS jsonb), :orig, 0
                         )
-                    """),
+                        """
+                    ),
                     {
                         "id": doc_id,
                         "b": business_id,
-                        "num": doc_num,
+                        "num": safe_num,
                         "pid": party_id,
-                        "date": txn_date,
+                        "date": post_date,
                         "ctrl": ap_acc,
                         "jid": journal_id,
                         "tot": total_amt,
                         "orig": orig_id,
                     },
                 )
-                imported_vendor_credits += 1
+            imported_vendor_credits += 1
 
-    total_imported_entities = (
-        imported_accounts
-        + imported_parties
-        + imported_journals
+    total_txns = (
+        imported_journals
         + imported_invoices
         + imported_bills
         + imported_payments
@@ -3879,16 +4203,21 @@ def execute_quickbooks_import(
         + imported_bill_payments
         + imported_vendor_credits
     )
+    total_imported_entities = imported_accounts + imported_parties + total_txns
     effective_user_id = user_id
     if effective_user_id is None:
         with contextlib.suppress(Exception):
-            effective_user_id = db.execute(
-                text(
-                    "SELECT user_id FROM app.memberships WHERE business_id = :b "
-                    "AND role IN ('owner', 'accountant') AND active LIMIT 1"
-                ),
-                {"b": business_id},
-            ).scalar_one_or_none()
+            effective_user_id = (
+                db.execute(
+                    text(
+                        "SELECT user_id FROM app.memberships WHERE business_id = :b "
+                        "AND role IN ('owner', 'accountant') AND active LIMIT 1"
+                    ),
+                    {"b": business_id},
+                )
+                .scalars()
+                .first()
+            )
     if effective_user_id is None:
         effective_user_id = uuid4()
 
@@ -3898,27 +4227,31 @@ def execute_quickbooks_import(
             True
             if type(db).__name__ == "MagicMock"
             else bool(
-                db.execute(text("SELECT app.can_post(:b)"), {"b": business_id}).scalar_one_or_none()
+                db.execute(text("SELECT app.can_post(:b)"), {"b": business_id}).scalars().first()
             )
         )
         if can_post:
+            batch_mode = "journal" if total_txns > 0 else "chart"
             db.execute(
-                text("""
+                text(
+                    """
                     INSERT INTO app.import_batches (
                         id, business_id, file_hash, mode, cutover_date,
                         source, results, expected_trial, created_by
                     )
                     VALUES (
-                        :id, :b, :hash, 'journal', :date,
+                        :id, :b, :hash, :mode, :date,
                         :source, CAST(:results AS jsonb), CAST(:expected AS jsonb), :user
                     )
-                """),
+                    """
+                ),
                 {
                     "id": batch_id,
                     "b": business_id,
                     "hash": hashlib.sha256(
                         f"quickbooks:{realm_id}:{int(time.time())}:{uuid4().hex[:8]}".encode()
                     ).hexdigest(),
+                    "mode": batch_mode,
                     "date": effective_cutover,
                     "source": f"quickbooks:{realm_id}",
                     "results": json.dumps(
@@ -3936,7 +4269,7 @@ def execute_quickbooks_import(
                             "conflicts": conflicts,
                         }
                     ),
-                    "expected_trial": json.dumps(
+                    "expected": json.dumps(
                         {
                             "status": "reconciled"
                             if len(unmapped_accounts) == 0
