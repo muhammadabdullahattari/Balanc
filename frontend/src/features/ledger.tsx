@@ -328,7 +328,17 @@ export function Ledger() {
               <ErrorNotice error={prepareReversal.error || reverse.error} />
               {detail.data.status === "posted" &&
                 !detail.data.reversed_by &&
-                !detail.data.reversal_of && (
+                !detail.data.reversal_of &&
+                (detail.data.source_kind === "business_operation" ? (
+                  <p className="notice">
+                    This entry came from a subledger transaction (invoice, bill,
+                    payment, or bank activity). To keep subledgers reconciled,
+                    correct it with a credit note or refund from{" "}
+                    <strong>Sales</strong>, <strong>Purchases</strong>, or{" "}
+                    <strong>Payments &amp; refunds</strong> instead of a direct
+                    ledger reversal.
+                  </p>
+                ) : (
                   <details>
                     <summary>Correct with a linked reversal</summary>
                     {reversal ? (
@@ -376,7 +386,7 @@ export function Ledger() {
                       </form>
                     )}
                   </details>
-                )}
+                ))}
               <Table
                 caption="Journal lines"
                 rows={detail.data.lines}

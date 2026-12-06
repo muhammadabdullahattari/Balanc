@@ -82,6 +82,15 @@ def post(
             raise DomainError(
                 message, "This journal is linked to a prepaid schedule.", 409
             ) from None
+        if message == "Correct a source transaction through its subledger":
+            raise DomainError(
+                "ERR_SOURCE_REVERSAL",
+                (
+                    "Correct a source transaction through its subledger "
+                    "(for example, a credit note or refund)."
+                ),
+                409,
+            ) from None
         if message in known:
             raise DomainError(message, "Conflict with the current accounting state.", 409) from None
         raise
@@ -92,6 +101,15 @@ def reverse(db: Session, identity: Principal, bid: UUID, jid: UUID, data: Revers
     original = repository.journal(db, bid, jid)
     if not original or original.reversal_of or original.status != "posted":
         raise DomainError("ERR_NOT_FOUND", "Reversible journal not found.", 404)
+    if original.source_kind == "business_operation":
+        raise DomainError(
+            "ERR_SOURCE_REVERSAL",
+            (
+                "This journal comes from a subledger transaction and cannot be reversed directly. "
+                "Correct it via Sales, Purchases, or Payments & refunds (credit note or refund)."
+            ),
+            409,
+        )
     if data.accounting_date < original.accounting_date:
         raise DomainError(
             "ERR_REVERSAL_DATE", "A reversal cannot predate its original journal.", 409
