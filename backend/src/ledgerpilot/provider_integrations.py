@@ -3002,7 +3002,8 @@ def _qb_ensure_party(
             if not bool(row.get("active", True)) or merged != current_roles:
                 db.execute(
                     text(
-                        "UPDATE app.parties SET active = true, roles = CAST(:roles AS jsonb) "
+                        "UPDATE app.parties SET active = true, roles = CAST(:roles AS jsonb), "
+                        "version = version + 1 "
                         "WHERE business_id = :b AND id = :id"
                     ),
                     {"b": business_id, "id": pid, "roles": json.dumps(merged)},
@@ -3060,6 +3061,17 @@ def _qb_unique_doc_number(
         candidate = f"{candidate[: max(1, 80 - len(suffix))]}{suffix}"
     seen_doc_nums.add((kind, candidate.lower()))
     return candidate
+
+
+def _qb_money(raw: Any, precision: int = 2) -> Decimal:
+    step = Decimal("1").scaleb(-max(0, min(precision, 6)))
+    try:
+        val = Decimal(str(raw if raw is not None else 0))
+    except Exception:
+        return Decimal("0")
+    if not val.is_finite():
+        return Decimal("0")
+    return val.quantize(step)
 
 
 def _qb_post_journal(
@@ -3380,7 +3392,7 @@ def execute_quickbooks_import(
                 posting_type = str(detail.get("PostingType") or "").strip().lower()
                 if posting_type not in {"debit", "credit"}:
                     continue
-                amount = Decimal(str(line.get("Amount", 0)))
+                amount = _qb_money(line.get("Amount", 0), 2)
                 if amount <= 0:
                     continue
                 acc_ref = str((detail.get("AccountRef") or {}).get("value") or "")
@@ -3444,7 +3456,7 @@ def execute_quickbooks_import(
             raw_txn_date = _qb_parse_date(inv.get("TxnDate"), effective_cutover)
             if raw_txn_date > effective_cutover:
                 continue
-            total_amt = Decimal(str(inv.get("TotalAmt", 0)))
+            total_amt = _qb_money(inv.get("TotalAmt", 0), 2)
             if total_amt <= 0:
                 continue
             idempotency_key = f"qb:{realm_id}:invoice:{qb_id}"
@@ -3577,7 +3589,7 @@ def execute_quickbooks_import(
             raw_txn_date = _qb_parse_date(b_entry.get("TxnDate"), effective_cutover)
             if raw_txn_date > effective_cutover:
                 continue
-            total_amt = Decimal(str(b_entry.get("TotalAmt", 0)))
+            total_amt = _qb_money(b_entry.get("TotalAmt", 0), 2)
             if total_amt <= 0:
                 continue
             idempotency_key = f"qb:{realm_id}:bill:{qb_id}"
@@ -3709,7 +3721,7 @@ def execute_quickbooks_import(
             raw_txn_date = _qb_parse_date(p_entry.get("TxnDate"), effective_cutover)
             if raw_txn_date > effective_cutover:
                 continue
-            total_amt = Decimal(str(p_entry.get("TotalAmt", 0)))
+            total_amt = _qb_money(p_entry.get("TotalAmt", 0), 2)
             if total_amt <= 0:
                 continue
             idempotency_key = f"qb:{realm_id}:payment:{qb_id}"
@@ -3819,7 +3831,7 @@ def execute_quickbooks_import(
             raw_txn_date = _qb_parse_date(c_entry.get("TxnDate"), effective_cutover)
             if raw_txn_date > effective_cutover:
                 continue
-            total_amt = Decimal(str(c_entry.get("TotalAmt", 0)))
+            total_amt = _qb_money(c_entry.get("TotalAmt", 0), 2)
             if total_amt <= 0:
                 continue
             idempotency_key = f"qb:{realm_id}:credit:{qb_id}"
@@ -3953,7 +3965,7 @@ def execute_quickbooks_import(
             raw_txn_date = _qb_parse_date(bp.get("TxnDate"), effective_cutover)
             if raw_txn_date > effective_cutover:
                 continue
-            total_amt = Decimal(str(bp.get("TotalAmt", 0)))
+            total_amt = _qb_money(bp.get("TotalAmt", 0), 2)
             if total_amt <= 0:
                 continue
             idempotency_key = f"qb:{realm_id}:billpayment:{qb_id}"
@@ -4066,7 +4078,7 @@ def execute_quickbooks_import(
             raw_txn_date = _qb_parse_date(vc.get("TxnDate"), effective_cutover)
             if raw_txn_date > effective_cutover:
                 continue
-            total_amt = Decimal(str(vc.get("TotalAmt", 0)))
+            total_amt = _qb_money(vc.get("TotalAmt", 0), 2)
             if total_amt <= 0:
                 continue
             idempotency_key = f"qb:{realm_id}:vendorcredit:{qb_id}"

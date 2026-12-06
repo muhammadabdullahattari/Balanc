@@ -264,8 +264,37 @@ def test_quickbooks_dry_run_counts_accounts_parties_and_skips_zero_payments(
     assert res["imported_invoices"] == 1
     assert res["imported_bills"] == 1
     assert res["imported_payments"] == 1
-    assert res["total_debit"] == "2646.0"
-    assert res["total_credit"] == "2646.0"
+    assert res["total_debit"] == "2646.00"
+    assert res["total_credit"] == "2646.00"
+
+
+def test_quickbooks_party_role_merge_increments_version_for_edit_guard() -> None:
+    executed: list[str] = []
+    existing_id = uuid4()
+
+    class FakeRes:
+        def mappings(self) -> "FakeRes":
+            return self
+
+        def first(self) -> dict[str, Any]:
+            return {"id": existing_id, "roles": ["customer"], "active": True}
+
+    class FakeDB:
+        def execute(self, stmt: Any, *_args: Any, **_kwargs: Any) -> FakeRes:
+            executed.append(str(stmt))
+            return FakeRes()
+
+    pid, is_new = qb._qb_ensure_party(
+        FakeDB(),  # type: ignore[arg-type]
+        uuid4(),
+        name="Dual Contact",
+        email=None,
+        role="supplier",
+        dry_run=False,
+        seen_parties={},
+    )
+    assert pid == existing_id and is_new is False
+    assert any("version = version + 1" in sql for sql in executed)
 
 
 def test_quickbooks_posting_date_keeps_open_period_and_clamps_pre_cutover() -> None:

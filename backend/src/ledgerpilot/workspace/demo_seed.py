@@ -230,7 +230,8 @@ def _ensure_party(
         if not bool(row["active"]) or merged != current_roles:
             db.execute(
                 text(
-                    "UPDATE app.parties SET active = true, roles = CAST(:roles AS jsonb) "
+                    "UPDATE app.parties SET active = true, roles = CAST(:roles AS jsonb), "
+                    "version = version + 1 "
                     "WHERE business_id = :bid AND id = :id"
                 ),
                 {"bid": bid, "id": pid, "roles": json.dumps(merged)},
