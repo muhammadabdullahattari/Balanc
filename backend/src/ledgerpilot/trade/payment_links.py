@@ -17,7 +17,7 @@ import json
 import secrets
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -34,6 +34,7 @@ from ledgerpilot.identity.models import AuthSession, User
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize, business_today, get_business
+from ledgerpilot.trade import repository as trade_repo
 from ledgerpilot.trade import service as trade_service
 from ledgerpilot.trade.schemas import AllocationCreate, PaymentCreate
 
@@ -58,6 +59,27 @@ def _q2(raw: Any) -> Decimal:
         return Decimal(str(raw).strip().replace(",", "")).quantize(Decimal("0.01"))
     except (InvalidOperation, ValueError):
         raise DomainError("ERR_VALIDATION", f"Invalid decimal amount: {raw}", 422) from None
+
+
+def _coerce_date(raw: Any, fallback: date) -> date:
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            return date.fromisoformat(raw[:10])
+        except ValueError:
+            return fallback
+    return fallback
+
+
+def _invoice_open_balance(db: Session, bid: UUID, doc_id: UUID, as_of: date) -> Decimal:
+    """Compute the true allocatable open balance (allocations, credit notes, advances, refunds)."""
+    snaps = trade_repo.due_snapshots(db, bid, [as_of, date.max], [doc_id])
+    as_of_bal = snaps[as_of].get(doc_id, Decimal("0"))
+    closing_bal = snaps[date.max].get(doc_id, Decimal("0"))
+    return min(as_of_bal, closing_bal).quantize(Decimal("0.01"))
 
 
 def _frontend_base(settings: Settings) -> str:
@@ -328,8 +350,8 @@ def create_invoice_payment_link(
         db.execute(
             text(
                 """
-                SELECT d.id, d.kind, d.number, d.party_id, d.total, d.document_currency,
-                       d.foreign_total, d.fx_rate, p.name AS customer_name
+                SELECT d.id, d.kind, d.number, d.party_id, d.accounting_date, d.total,
+                       d.document_currency, d.foreign_total, d.fx_rate, p.name AS customer_name
                 FROM app.trade_documents d
                 LEFT JOIN app.parties p
                   ON p.business_id = d.business_id AND p.id = d.party_id
@@ -360,31 +382,34 @@ def create_invoice_payment_link(
             "ERR_VALIDATION", "Choose an active cash or bank asset account for deposits.", 422
         )
 
-    allocated = Decimal(
-        str(
-            db.scalar(
-                text(
-                    "SELECT COALESCE(SUM(amount), 0) FROM app.allocations "
-                    "WHERE business_id = :bid AND document_id = :did"
-                ),
-                {"bid": bid, "did": document_id},
-            )
-            or 0
-        )
+    balance_date = max(
+        business_today(business),
+        _coerce_date(doc.get("accounting_date"), business_today(business)),
     )
-    base_total = Decimal(str(doc["total"]))
-    outstanding_base = (base_total - allocated).quantize(Decimal("0.01"))
+    outstanding_base = _invoice_open_balance(db, bid, document_id, balance_date)
     if outstanding_base <= Decimal("0.00"):
         raise DomainError("ERR_CONFLICT", "This invoice is already fully paid.", 409)
 
     doc_ccy = str(doc["document_currency"] or business.currency).upper()
     fx_rate = Decimal(str(doc["fx_rate"] or "1"))
+    max_link_amount = (
+        (outstanding_base / fx_rate).quantize(Decimal("0.01"))
+        if doc["foreign_total"] is not None and fx_rate > 0 and doc_ccy != business.currency
+        else outstanding_base
+    )
     if data.custom_amount:
         link_amount = _q2(data.custom_amount)
-    elif doc["foreign_total"] is not None and fx_rate > 0 and doc_ccy != business.currency:
-        link_amount = (outstanding_base / fx_rate).quantize(Decimal("0.01"))
+        if link_amount > max_link_amount:
+            raise DomainError(
+                "ERR_VALIDATION",
+                (
+                    "Payment link amount cannot exceed the open balance "
+                    f"({doc_ccy} {max_link_amount:.2f})."
+                ),
+                422,
+            )
     else:
-        link_amount = outstanding_base
+        link_amount = max_link_amount
 
     if link_amount <= Decimal("0.00"):
         raise DomainError("ERR_VALIDATION", "Payment link amount must be positive.", 422)
@@ -576,7 +601,8 @@ def settle_payment_link(
         db.execute(
             text(
                 """
-                SELECT id, party_id, control_account_id, total, document_currency, fx_rate
+                SELECT id, party_id, control_account_id, accounting_date, total,
+                       document_currency, fx_rate
                 FROM app.trade_documents
                 WHERE business_id = :bid AND id = :did
                 """
@@ -589,19 +615,12 @@ def settle_payment_link(
     if doc is None:
         raise DomainError("ERR_NOT_FOUND", "Linked sales invoice not found.", 404)
 
-    allocated = Decimal(
-        str(
-            db.scalar(
-                text(
-                    "SELECT COALESCE(SUM(amount), 0) FROM app.allocations "
-                    "WHERE business_id = :bid AND document_id = :did"
-                ),
-                {"bid": bid, "did": doc["id"]},
-            )
-            or 0
-        )
+    doc_uuid = UUID(str(doc["id"]))
+    settlement_date = max(
+        business_today(business),
+        _coerce_date(doc.get("accounting_date"), business_today(business)),
     )
-    outstanding_base = (Decimal(str(doc["total"])) - allocated).quantize(Decimal("0.01"))
+    outstanding_base = _invoice_open_balance(db, bid, doc_uuid, settlement_date)
     if outstanding_base <= Decimal("0.00"):
         raise DomainError("ERR_CONFLICT", "Linked invoice is already paid.", 409)
 
@@ -637,17 +656,17 @@ def settle_payment_link(
         expected_version=business.version,
         kind="receipt",
         party_id=UUID(str(doc["party_id"])),
-        accounting_date=business_today(business),
+        accounting_date=settlement_date,
         bank_account_id=UUID(str(link["deposit_bank_account_id"])),
         control_account_id=UUID(str(doc["control_account_id"])),
-        amount=f"{settled_amt:.2f}",
+        amount=f"{alloc_base:.2f}",
         fee_amount=f"{fee_dec:.2f}",
         fee_account_id=fee_account_id if fee_dec > 0 else None,
         payment_currency=link_ccy if link_ccy != business.currency else None,
         fx_rate=fx_rate_str,
         allocations=[
             AllocationCreate(
-                document_id=UUID(str(doc["id"])),
+                document_id=doc_uuid,
                 amount=f"{alloc_base:.2f}",
             )
         ],

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -59,6 +59,14 @@ interface InvoiceOpt {
   outstanding?: string | null;
 }
 
+interface WhatsAppDispatchResult {
+  invoice_number: string;
+  recipient_phone: string;
+  message_preview: string;
+  wa_me_url?: string;
+  delivery?: { mode?: string };
+}
+
 export function PaymentLinksPanel({
   accounts,
   documents,
@@ -82,7 +90,11 @@ export function PaymentLinksPanel({
   );
   const [bankId, setBankId] = useState(bankAccounts[0]?.id ?? "");
   const [waPhone, setWaPhone] = useState("");
+  const [waPhoneError, setWaPhoneError] = useState("");
+  const [waShare, setWaShare] = useState<WhatsAppDispatchResult | null>(null);
   const [notice, setNotice] = useState("");
+  const waInputRef = useRef<HTMLInputElement>(null);
+  const waShareRef = useRef<HTMLDivElement>(null);
 
   const linksQ = useQuery({
     queryKey: [...keys.business(b.id), "payment-links"],
@@ -150,15 +162,36 @@ export function PaymentLinksPanel({
           params: { path },
           body: {
             document_id: link.document_id,
-            recipient_phone: waPhone || "+923001234567",
+            recipient_phone: waPhone.trim(),
             payment_link_url: link.checkout_url,
             locale: "en",
             custom_note: "",
           },
         }),
       ),
-    onSuccess: () => {
-      setNotice("Invoice & payment link dispatched via WhatsApp.");
+    onSuccess: (raw) => {
+      const res = raw as unknown as WhatsAppDispatchResult;
+      const mode = String(res.delivery?.mode || "");
+      const isLive = mode.endsWith("_live");
+      const digits = (res.recipient_phone || waPhone).replace(/\D/g, "");
+      const waUrl =
+        res.wa_me_url ||
+        `https://wa.me/${digits}?text=${encodeURIComponent(res.message_preview || "")}`;
+      setWaShare({ ...res, wa_me_url: waUrl });
+      if (isLive) {
+        setNotice(
+          `WhatsApp invoice & payment link sent live to ${res.recipient_phone} via Meta Cloud API.`,
+        );
+      } else {
+        setNotice(
+          `Logged in WhatsApp sandbox for ${res.recipient_phone}. Click "Open in WhatsApp" below to send immediately from your WhatsApp app or connect Meta Cloud API in Settings -> WhatsApp.`,
+        );
+        window.open(waUrl, "_blank", "noopener,noreferrer");
+      }
+      setTimeout(
+        () => waShareRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }),
+        50,
+      );
     },
   });
 
@@ -269,11 +302,17 @@ export function PaymentLinksPanel({
             {openInvoices.length === 0 ? (
               <option value="">No open invoices yet</option>
             ) : (
-              openInvoices.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.number} ({d.outstanding ?? d.total})
-                </option>
-              ))
+              openInvoices.map((d) => {
+                const rawAmt = Number(d.outstanding ?? d.total);
+                const formatted = Number.isFinite(rawAmt)
+                  ? rawAmt.toFixed(2)
+                  : String(d.outstanding ?? d.total);
+                return (
+                  <option key={d.id} value={d.id}>
+                    {d.number} ({formatted})
+                  </option>
+                );
+              })
             )}
           </select>
         </Field>
@@ -310,10 +349,19 @@ export function PaymentLinksPanel({
         </Field>
         <Field label="Optional Customer WhatsApp (for 1-click share)">
           <input
+            ref={waInputRef}
             value={waPhone}
-            onChange={(e) => setWaPhone(e.target.value)}
+            onChange={(e) => {
+              setWaPhone(e.target.value);
+              if (waPhoneError) setWaPhoneError("");
+            }}
             placeholder="+923001234567"
           />
+          {waPhoneError && (
+            <p className="muted" style={{ color: "var(--danger)", margin: "4px 0 0", fontSize: "0.85rem" }}>
+              {waPhoneError}
+            </p>
+          )}
         </Field>
         <div style={{ display: "flex", alignItems: "end" }}>
           <Button
@@ -385,7 +433,17 @@ export function PaymentLinksPanel({
                           type="button"
                           variant="ghost"
                           busy={sendViaWhatsApp.isPending}
-                          onClick={() => sendViaWhatsApp.mutate(r)}
+                          onClick={() => {
+                            if (!waPhone.trim()) {
+                              setWaPhoneError(
+                                "Enter a customer WhatsApp number above (e.g. +923001234567) first.",
+                              );
+                              waInputRef.current?.focus();
+                              return;
+                            }
+                            setWaPhoneError("");
+                            sendViaWhatsApp.mutate(r);
+                          }}
                         >
                           <MessageSquare size={13} /> WhatsApp
                         </Button>
@@ -410,6 +468,87 @@ export function PaymentLinksPanel({
           </Empty>
         )}
       </div>
+
+      {waShare && (
+        <div
+          ref={waShareRef}
+          style={{
+            marginTop: "16px",
+            padding: "14px",
+            borderRadius: "8px",
+            border: "1px solid var(--border)",
+            background: "var(--surface-muted, rgba(0,0,0,0.02))",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px",
+            }}
+          >
+            <strong>
+              WhatsApp message for {waShare.recipient_phone} (Invoice #
+              {waShare.invoice_number})
+            </strong>
+            <Badge
+              tone={
+                String(waShare.delivery?.mode || "").endsWith("_live")
+                  ? "good"
+                  : "warning"
+              }
+            >
+              {String(waShare.delivery?.mode || "").endsWith("_live")
+                ? "SENT VIA META CLOUD API"
+                : "SANDBOX LOGGED · READY TO SEND"}
+            </Badge>
+          </div>
+          {!String(waShare.delivery?.mode || "").endsWith("_live") && (
+            <p className="muted" style={{ margin: "6px 0 10px", fontSize: "0.85rem" }}>
+              Meta WhatsApp Cloud API is in sandbox mode (no live API token set
+              yet). Click <strong>Open in WhatsApp</strong> to send this
+              pre-filled message directly from your WhatsApp app or web client.
+            </p>
+          )}
+          <pre
+            style={{
+              margin: "8px 0 12px",
+              padding: "10px",
+              borderRadius: "6px",
+              border: "1px solid var(--border)",
+              whiteSpace: "pre-wrap",
+              fontFamily: "inherit",
+              fontSize: "0.85rem",
+            }}
+          >
+            {waShare.message_preview}
+          </pre>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            {waShare.wa_me_url && (
+              <a
+                href={waShare.wa_me_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="button primary"
+              >
+                <ExternalLink size={14} /> Open in WhatsApp
+              </a>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                void navigator.clipboard?.writeText(waShare.message_preview);
+                setNotice("WhatsApp message copied to clipboard.");
+              }}
+            >
+              <Copy size={14} /> Copy message
+            </Button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

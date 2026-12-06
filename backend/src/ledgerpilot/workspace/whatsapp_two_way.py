@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import re
+import urllib.parse
 import urllib.request
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -37,6 +38,7 @@ from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize, business_today, get_business
 from ledgerpilot.trade import fraud_shield
+from ledgerpilot.trade import repository as trade_repo
 from ledgerpilot.workspace import comments as comments_service
 from ledgerpilot.workspace.models import Evidence, EvidenceJob
 from ledgerpilot.workspace.p3_automation import (
@@ -539,7 +541,7 @@ def send_invoice_via_whatsapp(
             text(
                 """
                 SELECT d.id, d.number, d.total, d.document_currency, d.foreign_total,
-                       d.due_date, p.name AS party_name
+                       d.fx_rate, d.due_date, p.name AS party_name
                 FROM app.trade_documents d
                 LEFT JOIN app.parties p ON p.business_id = d.business_id AND p.id = d.party_id
                 WHERE d.business_id = :bid AND d.id = :did AND d.kind = 'invoice'
@@ -553,8 +555,21 @@ def send_invoice_via_whatsapp(
     if doc is None:
         raise DomainError("ERR_NOT_FOUND", "Issued sales invoice not found.", 404)
 
-    ccy = str(doc["document_currency"] or business.currency)
-    amt = Decimal(str(doc["foreign_total"] if doc["foreign_total"] is not None else doc["total"]))
+    ccy = str(doc["document_currency"] or business.currency).upper()
+    open_bal_base = trade_repo.due_snapshots(db, bid, [date.max], [data.document_id])[date.max].get(
+        data.document_id, Decimal("0")
+    )
+    fx_rate = Decimal(str(doc["fx_rate"] or "1"))
+    if open_bal_base > Decimal("0"):
+        amt = (
+            (open_bal_base / fx_rate).quantize(Decimal("0.01"))
+            if doc["foreign_total"] is not None and fx_rate > 0 and ccy != business.currency
+            else open_bal_base.quantize(Decimal("0.01"))
+        )
+    else:
+        amt = Decimal(
+            str(doc["foreign_total"] if doc["foreign_total"] is not None else doc["total"])
+        )
     amt_str = f"{amt.quantize(Decimal('0.01')):,.2f}"
     due_str = (
         doc["due_date"].isoformat()
@@ -597,11 +612,14 @@ def send_invoice_via_whatsapp(
         linked_entity_id=data.document_id,
     )
     record(db, who.user.id, "whatsapp.invoice_sent", bid, data.document_id)
+    recipient_digits = normalize_phone_digits(data.recipient_phone)
+    wa_me_url = f"https://wa.me/{recipient_digits}?text={urllib.parse.quote(msg)}"
     return {
         "invoice_id": str(data.document_id),
         "invoice_number": str(doc["number"]),
         "recipient_phone": format_e164(data.recipient_phone),
         "message_preview": msg,
+        "wa_me_url": wa_me_url,
         **sent,
     }
 

@@ -448,3 +448,60 @@ def test_posting_owner_period_policy_migration_and_router() -> None:
     for fn in (acct_router.create_period, acct_router.lock_period):
         src = inspect.getsource(fn)
         assert '{"owner", "accountant"}, posting=True' in src
+
+
+def test_migration_0064_tier2_definer_rls_policies_and_open_balance_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import inspect
+    from datetime import date
+    from uuid import uuid4
+
+    from ledgerpilot.trade import payment_links
+    from ledgerpilot.trade import repository as trade_repo
+    from ledgerpilot.workspace import whatsapp_two_way
+
+    migrations_dir = Path(__file__).resolve().parents[1] / "migrations" / "versions"
+    mig_file = migrations_dir / "0064_fix_tier2_definer_rls_policies.py"
+    assert mig_file.exists()
+    sql_src = mig_file.read_text(encoding="utf-8")
+    assert 'down_revision = "0063"' in sql_src
+    for policy_name in (
+        "invoice_payment_links_definer_select",
+        "businesses_payment_link_definer_select",
+        "trade_documents_payment_link_definer_select",
+        "whatsapp_bindings_definer_select",
+        "ecommerce_webhook_connections_definer_select",
+        "users_webhook_actor_definer_select",
+    ):
+        assert policy_name in sql_src
+    assert "TO {runtime}" not in sql_src
+    assert lint_migrations_directory(migrations_dir) == []
+
+    # Verify _invoice_open_balance picks min(as_of, closing) from due_snapshots (credit-note safe)
+    bid = uuid4()
+    doc_id = uuid4()
+    as_of = date(2026, 12, 7)
+
+    def fake_due_snapshots(
+        _db: object, _bid: object, dates: list[date], doc_ids: list[object] | None = None
+    ) -> dict[date, dict[object, Decimal]]:
+        assert dates == [as_of, date.max]
+        assert doc_ids == [doc_id]
+        # e.g. invoice 1296.00 minus future or same-day 108.00 credit memo = 1188.00
+        return {
+            as_of: {doc_id: Decimal("1296.00")},
+            date.max: {doc_id: Decimal("1188.00")},
+        }
+
+    monkeypatch.setattr(trade_repo, "due_snapshots", fake_due_snapshots)
+    assert payment_links._invoice_open_balance(None, bid, doc_id, as_of) == Decimal("1188.00")  # type: ignore[arg-type]
+
+    # Verify both link creation & settlement call _invoice_open_balance
+    assert "_invoice_open_balance(" in inspect.getsource(payment_links.create_invoice_payment_link)
+    assert "_invoice_open_balance(" in inspect.getsource(payment_links.settle_payment_link)
+
+    # Verify WhatsApp invoice helper builds a wa.me share URL and uses due_snapshots
+    wa_src = inspect.getsource(whatsapp_two_way.send_invoice_via_whatsapp)
+    assert "due_snapshots(" in wa_src
+    assert "https://wa.me/" in wa_src
