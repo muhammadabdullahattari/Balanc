@@ -3083,6 +3083,9 @@ def _qb_post_journal(
     idempotency_key: str,
     fingerprint: str,
     lines: list[dict[str, Any]],
+    operation_action: Literal["trade.issued", "payment.posted"] | None = None,
+    entity_id: UUID | None = None,
+    entity_total: Decimal | None = None,
 ) -> UUID:
     b_row = (
         db.execute(
@@ -3091,6 +3094,11 @@ def _qb_post_journal(
         )
         .mappings()
         .one()
+    )
+    op_id: UUID | None = uuid4() if operation_action is not None else None
+    db.execute(
+        text("SELECT set_config('app.source_id', :sid, true)"),
+        {"sid": str(op_id) if op_id is not None else ""},
     )
     try:
         journal_id: UUID = db.execute(
@@ -3123,6 +3131,37 @@ def _qb_post_journal(
             )
             raise DomainError(primary, msg, 409) from None
         raise
+    finally:
+        if op_id is not None:
+            db.execute(text("SELECT set_config('app.source_id', '', true)"))
+
+    if op_id is not None and operation_action is not None and entity_id is not None:
+        op_result = {
+            "id": str(entity_id),
+            "journal_id": str(journal_id),
+            "total": f"{entity_total:.2f}" if entity_total is not None else "0.00",
+        }
+        db.execute(
+            text(
+                """
+                INSERT INTO app.operations (
+                    id, business_id, key, request_hash, action, journal_id, result
+                )
+                VALUES (
+                    :id, :b, :key, :hash, :action, :jid, CAST(:result AS jsonb)
+                )
+                """
+            ),
+            {
+                "id": op_id,
+                "b": business_id,
+                "key": idempotency_key[:100],
+                "hash": fingerprint,
+                "action": operation_action,
+                "jid": journal_id,
+                "result": json.dumps(op_result),
+            },
+        )
     identity_map = getattr(db, "identity_map", None)
     if identity_map is not None:
         cached = identity_map.get((Business, (business_id,), None))
@@ -3533,6 +3572,7 @@ def execute_quickbooks_import(
                     if adjusted
                     else f"QuickBooks invoice {doc_num}"
                 )
+                doc_id = uuid4()
                 journal_id = _qb_post_journal(
                     db,
                     business_id,
@@ -3541,6 +3581,9 @@ def execute_quickbooks_import(
                     idempotency_key=idempotency_key,
                     fingerprint=source_hash,
                     lines=inv_lines,
+                    operation_action="trade.issued",
+                    entity_id=doc_id,
+                    entity_total=total_amt,
                 )
                 safe_num = _qb_unique_doc_number(
                     db, business_id, "invoice", doc_num, qb_id, seen_doc_nums
@@ -3568,7 +3611,7 @@ def execute_quickbooks_import(
                         """
                     ),
                     {
-                        "id": uuid4(),
+                        "id": doc_id,
                         "b": business_id,
                         "num": safe_num,
                         "pid": party_id,
@@ -3665,6 +3708,7 @@ def execute_quickbooks_import(
                     if adjusted
                     else f"QuickBooks bill {doc_num}"
                 )
+                doc_id = uuid4()
                 journal_id = _qb_post_journal(
                     db,
                     business_id,
@@ -3673,6 +3717,9 @@ def execute_quickbooks_import(
                     idempotency_key=idempotency_key,
                     fingerprint=source_hash,
                     lines=bill_lines,
+                    operation_action="trade.issued",
+                    entity_id=doc_id,
+                    entity_total=total_amt,
                 )
                 safe_num = _qb_unique_doc_number(
                     db, business_id, "bill", doc_num, qb_id, seen_doc_nums
@@ -3700,7 +3747,7 @@ def execute_quickbooks_import(
                         """
                     ),
                     {
-                        "id": uuid4(),
+                        "id": doc_id,
                         "b": business_id,
                         "num": safe_num,
                         "pid": party_id,
@@ -3787,6 +3834,7 @@ def execute_quickbooks_import(
                     if adjusted
                     else f"QuickBooks payment {qb_id}"
                 )
+                pmt_id = uuid4()
                 journal_id = _qb_post_journal(
                     db,
                     business_id,
@@ -3795,6 +3843,9 @@ def execute_quickbooks_import(
                     idempotency_key=idempotency_key,
                     fingerprint=source_hash,
                     lines=pmt_lines,
+                    operation_action="payment.posted",
+                    entity_id=pmt_id,
+                    entity_total=total_amt,
                 )
                 db.execute(
                     text(
@@ -3812,7 +3863,7 @@ def execute_quickbooks_import(
                         """
                     ),
                     {
-                        "id": uuid4(),
+                        "id": pmt_id,
                         "b": business_id,
                         "pid": party_id,
                         "date": post_date,
@@ -3905,6 +3956,7 @@ def execute_quickbooks_import(
                     if adjusted
                     else f"QuickBooks credit memo {doc_num}"
                 )
+                doc_id = uuid4()
                 journal_id = _qb_post_journal(
                     db,
                     business_id,
@@ -3913,8 +3965,10 @@ def execute_quickbooks_import(
                     idempotency_key=idempotency_key,
                     fingerprint=source_hash,
                     lines=cr_lines,
+                    operation_action="trade.issued",
+                    entity_id=doc_id,
+                    entity_total=total_amt,
                 )
-                doc_id = uuid4()
                 orig_id = (
                     db.execute(
                         text(
@@ -4034,6 +4088,7 @@ def execute_quickbooks_import(
                     if adjusted
                     else f"QuickBooks bill payment {doc_num}"
                 )
+                pmt_id = uuid4()
                 journal_id = _qb_post_journal(
                     db,
                     business_id,
@@ -4042,6 +4097,9 @@ def execute_quickbooks_import(
                     idempotency_key=idempotency_key,
                     fingerprint=source_hash,
                     lines=bp_lines,
+                    operation_action="payment.posted",
+                    entity_id=pmt_id,
+                    entity_total=total_amt,
                 )
                 db.execute(
                     text(
@@ -4059,7 +4117,7 @@ def execute_quickbooks_import(
                         """
                     ),
                     {
-                        "id": uuid4(),
+                        "id": pmt_id,
                         "b": business_id,
                         "pid": party_id,
                         "date": post_date,
@@ -4153,6 +4211,7 @@ def execute_quickbooks_import(
                     if adjusted
                     else f"QuickBooks vendor credit {doc_num}"
                 )
+                doc_id = uuid4()
                 journal_id = _qb_post_journal(
                     db,
                     business_id,
@@ -4161,8 +4220,10 @@ def execute_quickbooks_import(
                     idempotency_key=idempotency_key,
                     fingerprint=source_hash,
                     lines=vc_lines,
+                    operation_action="trade.issued",
+                    entity_id=doc_id,
+                    entity_total=total_amt,
                 )
-                doc_id = uuid4()
                 orig_id = (
                     db.execute(
                         text(

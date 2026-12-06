@@ -3,7 +3,7 @@
 import json
 from typing import Any
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from cryptography.fernet import Fernet
@@ -295,6 +295,59 @@ def test_quickbooks_party_role_merge_increments_version_for_edit_guard() -> None
     )
     assert pid == existing_id and is_new is False
     assert any("version = version + 1" in sql for sql in executed)
+
+
+def test_quickbooks_subledger_journal_links_app_source_id_and_operations() -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+    jid = uuid4()
+    doc_id = uuid4()
+
+    class FakeRes:
+        def __init__(self, sql: str) -> None:
+            self._sql = sql
+
+        def mappings(self) -> "FakeRes":
+            return self
+
+        def one(self) -> dict[str, Any]:
+            return {"version": 3, "currency": "PKR"}
+
+        def scalar_one(self) -> UUID:
+            return jid
+
+    class FakeDB:
+        def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> FakeRes:
+            sql = str(stmt)
+            calls.append((sql, dict(params or {})))
+            return FakeRes(sql)
+
+    out_jid = qb._qb_post_journal(
+        FakeDB(),  # type: ignore[arg-type]
+        uuid4(),
+        accounting_date=date(2026, 12, 6),
+        memo="QuickBooks invoice 1038",
+        idempotency_key="qb:123:invoice:1038",
+        fingerprint="a" * 64,
+        lines=[
+            {"account_id": str(uuid4()), "position": 1, "debit": "1296.00", "credit": "0.00"},
+            {"account_id": str(uuid4()), "position": 2, "debit": "0.00", "credit": "1296.00"},
+        ],
+        operation_action="trade.issued",
+        entity_id=doc_id,
+        entity_total=Decimal("1296.00"),
+    )
+    assert out_jid == jid
+    set_calls = [p for sql, p in calls if "set_config('app.source_id'" in sql]
+    assert len(set_calls) == 2 and set_calls[0]["sid"] != ""
+    op_calls = [(sql, p) for sql, p in calls if "INSERT INTO app.operations" in sql]
+    assert len(op_calls) == 1
+    assert op_calls[0][1]["id"] == UUID(set_calls[0]["sid"])
+    assert op_calls[0][1]["action"] == "trade.issued"
+    assert op_calls[0][1]["jid"] == jid
+    assert json.loads(op_calls[0][1]["result"])["id"] == str(doc_id)
 
 
 def test_quickbooks_posting_date_keeps_open_period_and_clamps_pre_cutover() -> None:
