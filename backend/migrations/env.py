@@ -168,12 +168,13 @@ else:
     config.attributes["runtime_role"] = runtime
     if context.is_offline_mode():
         raise RuntimeError("Use connected migrations to verify role and schema ownership")
+    connect_timeout = int(os.environ.get("MIGRATION_CONNECT_TIMEOUT", "20" if is_railway else "5"))
     engine = create_engine(
         url,
         poolclass=pool.NullPool,
         hide_parameters=True,
         connect_args={
-            "connect_timeout": 5,
+            "connect_timeout": connect_timeout,
             "options": "-c lock_timeout=3000 -c statement_timeout=30000",
         },
     )
