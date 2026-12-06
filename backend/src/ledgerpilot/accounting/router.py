@@ -264,7 +264,7 @@ def update_account(
 def create_period(
     business_id: UUID, data: PeriodCreate, identity: Identity, db: DB
 ) -> dict[str, str]:
-    authorize(db, identity, business_id, {"accountant"})
+    authorize(db, identity, business_id, {"owner", "accountant"}, posting=True)
     get_business(db, business_id, lock=True)
     overlap = db.scalar(
         select(Period.id).where(
@@ -322,7 +322,7 @@ def periods(
 def lock_period(
     business_id: UUID, period_id: UUID, data: PeriodUpdate, identity: Identity, db: DB
 ) -> dict[str, object]:
-    authorize(db, identity, business_id, {"accountant"})
+    authorize(db, identity, business_id, {"owner", "accountant"}, posting=True)
     get_business(db, business_id, lock=True)
     period = db.scalar(
         select(Period).where(Period.business_id == business_id, Period.id == period_id)

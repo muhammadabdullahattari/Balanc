@@ -430,3 +430,21 @@ async def test_middleware_allows_large_ai_form_draft_payload_but_caps_regular_js
         )
         assert oversized.status_code == 413
         assert oversized.json()["error"]["code"] == "ERR_REQUEST_SIZE"
+
+
+def test_posting_owner_period_policy_migration_and_router() -> None:
+    import inspect
+
+    from ledgerpilot.accounting import router as acct_router
+
+    migrations_dir = Path(__file__).resolve().parents[1] / "migrations" / "versions"
+    mig_file = migrations_dir / "0063_allow_posting_owner_periods.py"
+    assert mig_file.exists()
+    sql_src = mig_file.read_text(encoding="utf-8")
+    assert "ARRAY['owner', 'accountant']" in sql_src
+    assert "app.can_post(business_id)" in sql_src
+    assert lint_migrations_directory(migrations_dir) == []
+
+    for fn in (acct_router.create_period, acct_router.lock_period):
+        src = inspect.getsource(fn)
+        assert '{"owner", "accountant"}, posting=True' in src
