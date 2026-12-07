@@ -246,6 +246,7 @@ class ModelAdapter(Protocol):
         system_prompt: str,
         user_prompt: str,
         fallback_payload: dict[str, Any],
+        text_fields: frozenset[str] = frozenset(),
     ) -> ModelGenerationResult: ...
 
     def transcribe_audio(
@@ -278,6 +279,7 @@ class DeterministicModelAdapter:
         system_prompt: str,
         user_prompt: str,
         fallback_payload: dict[str, Any],
+        text_fields: frozenset[str] = frozenset(),
     ) -> ModelGenerationResult:
         content = json.dumps(fallback_payload, sort_keys=True)
         p_tokens = max(12, len(system_prompt.split()) + len(user_prompt.split()))
@@ -381,49 +383,123 @@ class GroqModelAdapter:
         started = time.monotonic()
         base_url = self.settings.groq_base_url.rstrip("/")
         url = f"{base_url}/chat/completions"
-        model_name = self.settings.groq_llm_model
-        body = {
-            "model": model_name,
-            "temperature": 0.1,
-            "max_tokens": self.settings.ai_max_tokens,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        encoded = json.dumps(body).encode("utf-8")
+        configured = self.settings.groq_llm_model.strip()
+        candidates = list(
+            dict.fromkeys([c for c in [configured, *_FALLBACK_GROQ_TEXT_MODELS] if c])
+        )
         max_retries = max(0, int(self.settings.ai_max_retries))
         timeout = float(self.settings.ai_request_timeout_seconds)
         last_error_code = "ERR_AI_PROVIDER"
+        last_model = candidates[0] if candidates else configured
+        last_provider_code = ""
 
-        for attempt in range(max_retries + 1):
-            req = urllib.request.Request(
-                url,
-                data=encoded,
-                method="POST",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "User-Agent": "LedgerPilot-AI/1.0",
-                },
-            )
-            try:
-                status, _headers, raw_bytes = self._http_sender(req, timeout)
+        for model_name in candidates:
+            last_model = model_name
+            use_json_mode = True
+            use_reasoning_none = model_name.startswith("qwen/")
+            relaxed_once = False
+            model_unavailable = False
+
+            for attempt in range(max_retries + 2):
+                body: dict[str, Any] = {
+                    "model": model_name,
+                    "temperature": 0.1,
+                    "max_tokens": max(int(self.settings.ai_max_tokens), 2048),
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
+                if use_json_mode:
+                    body["response_format"] = {"type": "json_object"}
+                if use_reasoning_none:
+                    body["reasoning_effort"] = "none"
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(body).encode("utf-8"),
+                    method="POST",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "User-Agent": "LedgerPilot-AI/1.0",
+                    },
+                )
+                try:
+                    status, _headers, raw_bytes = self._http_sender(req, timeout)
+                except urllib.error.HTTPError as exc:
+                    status = int(getattr(exc, "code", 502) or 502)
+                    try:
+                        raw_bytes = exc.read(2048) if hasattr(exc, "read") else b""
+                    except Exception:
+                        raw_bytes = b""
+                    if status == 429 or status >= 500:
+                        last_error_code = (
+                            "ERR_AI_RATE_LIMIT" if status == 429 else f"ERR_AI_HTTP_{status}"
+                        )
+                        if attempt < max_retries:
+                            retry_hdr = exc.headers.get("Retry-After") if exc.headers else None
+                            delay = (
+                                min(2.0, float(retry_hdr))
+                                if retry_hdr and retry_hdr.isdigit()
+                                else min(2.0, 0.25 * (2**attempt))
+                            )
+                            self._sleep(delay)
+                            continue
+                        break
+                    err_code, err_msg = _parse_groq_error(raw_bytes)
+                    last_provider_code = err_code
+                    last_error_code = f"ERR_AI_HTTP_{status}"
+                    if _is_model_unavailable_error(status, err_code, err_msg):
+                        model_unavailable = True
+                        break
+                    if (use_json_mode or use_reasoning_none) and not relaxed_once:
+                        use_json_mode = False
+                        use_reasoning_none = False
+                        relaxed_once = True
+                        continue
+                    break
+                except (urllib.error.URLError, TimeoutError):
+                    last_error_code = "ERR_AI_TIMEOUT_OR_PARSE"
+                    if attempt < max_retries:
+                        self._sleep(min(1.5, 0.2 * (2**attempt)))
+                        continue
+                    break
+
                 if status == 429 or status >= 500:
                     last_error_code = "ERR_AI_RATE_LIMIT" if status == 429 else "ERR_AI_UPSTREAM"
                     if attempt < max_retries:
                         self._sleep(min(2.0, 0.25 * (2**attempt)))
                         continue
                     break
-                payload = json.loads(raw_bytes.decode("utf-8"))
-                choices = payload.get("choices") or []
-                message = (choices[0].get("message") if choices else {}) or {}
-                raw_content = str(message.get("content") or "{}")
-                parsed = json.loads(raw_content)
-                if not isinstance(parsed, dict):
-                    parsed = {}
+
+                if status >= 400:
+                    err_code, err_msg = _parse_groq_error(raw_bytes)
+                    last_provider_code = err_code
+                    last_error_code = f"ERR_AI_HTTP_{status}"
+                    if _is_model_unavailable_error(status, err_code, err_msg):
+                        model_unavailable = True
+                        break
+                    if (use_json_mode or use_reasoning_none) and not relaxed_once:
+                        use_json_mode = False
+                        use_reasoning_none = False
+                        relaxed_once = True
+                        continue
+                    break
+
+                try:
+                    payload = json.loads(raw_bytes.decode("utf-8"))
+                    choices = payload.get("choices") or []
+                    message = (choices[0].get("message") if choices else {}) or {}
+                    raw_content = str(message.get("content") or "{}")
+                    parsed = _extract_json_object(raw_content)
+                except (ValueError, KeyError, UnicodeDecodeError):
+                    last_error_code = "ERR_AI_TIMEOUT_OR_PARSE"
+                    if attempt < max_retries:
+                        self._sleep(min(1.5, 0.2 * (2**attempt)))
+                        continue
+                    break
+
                 merged = {**fallback_payload, **_text_only(parsed, text_fields)}
                 usage = payload.get("usage") or {}
                 p_tok = int(usage.get("prompt_tokens") or max(10, len(user_prompt.split())))
@@ -442,24 +518,8 @@ class GroqModelAdapter:
                     estimated_cost_usd=_estimate_token_cost_usd(p_tok, c_tok),
                     fallback_used=False,
                 )
-            except urllib.error.HTTPError as exc:
-                status = int(getattr(exc, "code", 502) or 502)
-                last_error_code = "ERR_AI_RATE_LIMIT" if status == 429 else f"ERR_AI_HTTP_{status}"
-                if (status == 429 or status >= 500) and attempt < max_retries:
-                    retry_hdr = exc.headers.get("Retry-After") if exc.headers else None
-                    delay = (
-                        min(2.0, float(retry_hdr))
-                        if retry_hdr and retry_hdr.isdigit()
-                        else min(2.0, 0.25 * (2**attempt))
-                    )
-                    self._sleep(delay)
-                    continue
-                break
-            except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
-                last_error_code = "ERR_AI_TIMEOUT_OR_PARSE"
-                if attempt < max_retries:
-                    self._sleep(min(1.5, 0.2 * (2**attempt)))
-                    continue
+
+            if not model_unavailable:
                 break
 
         logger.warning(
@@ -468,6 +528,8 @@ class GroqModelAdapter:
                     "event": "ai.model_fallback",
                     "feature_id": feature_id,
                     "reason": last_error_code,
+                    "model": last_model,
+                    "provider_code": last_provider_code,
                 }
             )
         )

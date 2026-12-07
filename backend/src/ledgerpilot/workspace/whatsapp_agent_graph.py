@@ -1,10 +1,15 @@
 """LangGraph 2-Way WhatsApp Finance Agent (Workspace Q&A + Draft Creation + Safe Actions).
 
-Connects live Meta WhatsApp Cloud API messages to a typed LangGraph StateGraph backed by:
+Connects live Meta WhatsApp Cloud API messages to a multi-node, self-correcting LangGraph
+StateGraph backed by:
+- Conversation memory loaded per (business_id, from_phone) from `app.whatsapp_messages`
 - Strictly tenant-RLS-scoped deterministic accounting tools (P&L, Balance Sheet, Cash & Runway,
-  AR/AP Aging, Pending Drafts/Approvals, Party Lookup, Recent Transactions)
-- Groq LLM intent/date-range routing and natural-language WhatsApp reply composition
-  (English, Roman Urdu, and Urdu) with `verify_no_invented_numbers` numeric hallucination guard
+  AR/AP Aging with exact overdue days/extremes/party totals, Document Lookup, Party Lookup,
+  Pending Drafts/Approvals, Recent Transactions)
+- Groq LLM intent/date-range/focus routing and direct, concise WhatsApp reply composition
+  (English, Roman Urdu, and Urdu) with `text_fields=frozenset({"reply"})`
+- Conditional `verify_reply` self-correction edge (`verify_no_invented_numbers` -> retry once
+  with exact feedback -> question-aware deterministic safety net)
 - Safe human-reviewed draft invoice/bill creation into `app.source_drafts` (never auto-posted)
 - Explicit `NOTE` / `REF` clarification notes and `APPROVE` guidance without hijacking questions
 """
@@ -60,6 +65,7 @@ ToolKey = Literal[
     "payables",
     "pending_work",
     "party_lookup",
+    "document_lookup",
     "recent_transactions",
 ]
 
@@ -72,7 +78,22 @@ _VALID_TOOLS: frozenset[str] = frozenset(
         "payables",
         "pending_work",
         "party_lookup",
+        "document_lookup",
         "recent_transactions",
+    }
+)
+
+_VALID_FOCUSES: frozenset[str] = frozenset(
+    {
+        "general",
+        "highest",
+        "second_highest",
+        "lowest",
+        "most_overdue",
+        "upcoming",
+        "overdue_only",
+        "count",
+        "by_party",
     }
 )
 
@@ -104,6 +125,12 @@ _DRAFT_TRIGGER_RE = re.compile(
 )
 _AMOUNT_RE = re.compile(
     r"(?:PKR|USD|AED|SAR|GBP|EUR|RS\.?|\$)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)",
+    re.I,
+)
+_DOC_NUMBER_RE = re.compile(
+    r"(?:#([A-Za-z0-9][A-Za-z0-9_-]{1,30})|"
+    r"\b((?:BILL|INV|BT2|WA|CN|DN|EST)-[A-Za-z0-9-]{2,30})\b|"
+    r"\b(?:invoice|bill)\s+(?:no\.?|number|#)?\s*([A-Za-z0-9-]{2,24})\b)",
     re.I,
 )
 _MONTH_MAP: dict[str, int] = {
@@ -149,6 +176,7 @@ class WhatsAppAgentState(TypedDict, total=False):
     linked_entity_type: str | None
     linked_entity_id: str | None
 
+    conversation_history: list[dict[str, str]]
     intent: WhatsAppAgentIntent
     tools: list[str]
     period_key: str
@@ -156,10 +184,16 @@ class WhatsAppAgentState(TypedDict, total=False):
     start_date: str
     end_date: str
     party_query: str
+    document_query: str
+    query_focus: str
     draft_spec: dict[str, Any]
 
     tool_data: dict[str, Any]
     deterministic_reply: str
+    candidate_reply: str
+    candidate_used_llm: bool
+    compose_attempts: int
+    verify_errors: list[str]
     reply_text: str
     result_intent: str
     result_status: str
@@ -179,6 +213,140 @@ def _fmt_money(amount: Decimal | str | int | float, currency: str) -> str:
 def _month_bounds(year: int, month: int) -> tuple[date, date]:
     last_day = calendar.monthrange(year, month)[1]
     return date(year, month, 1), date(year, month, last_day)
+
+
+def _to_iso_date(value: Any) -> date | None:
+    if isinstance(value, date):
+        return value
+    raw = str(value or "").strip()[:10]
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _detect_query_focus(message: str) -> str:
+    low = (message or "").lower()
+    if any(
+        w in low
+        for w in (
+            "second highest",
+            "2nd highest",
+            "second largest",
+            "2nd largest",
+            "second biggest",
+            "2nd biggest",
+            "next highest",
+        )
+    ):
+        return "second_highest"
+    if any(
+        w in low
+        for w in (
+            "highest",
+            "largest",
+            "biggest",
+            "maximum",
+            "max ",
+            "most expensive",
+            "owes me the most",
+            "owes us the most",
+            "owe the most",
+            "top bill",
+            "top invoice",
+            "sab se bara",
+            "sabse bara",
+            "sab se zyada",
+            "sabse zyada",
+        )
+    ):
+        return "highest"
+    if any(
+        w in low
+        for w in (
+            "lowest",
+            "smallest",
+            "minimum",
+            "min ",
+            "least",
+            "sab se chota",
+            "sabse chota",
+            "sab se kam",
+        )
+    ):
+        return "lowest"
+    if any(
+        w in low
+        for w in (
+            "oldest",
+            "most overdue",
+            "longest overdue",
+            "earliest due",
+            "sab se purana",
+            "sabse purana",
+        )
+    ):
+        return "most_overdue"
+    if any(
+        w in low
+        for w in (
+            "upcoming",
+            "due soon",
+            "next due",
+            "this week",
+            "next 7 days",
+            "not overdue",
+            "coming up",
+        )
+    ):
+        return "upcoming"
+    if "overdue" in low and not any(w in low for w in ("all ", "upcoming", "not overdue")):
+        return "overdue_only"
+    if any(w in low for w in ("how many", "count", "kitne", "kitni")):
+        return "count"
+    if any(
+        w in low for w in ("by vendor", "by supplier", "by customer", "per vendor", "per supplier")
+    ):
+        return "by_party"
+    return "general"
+
+
+def _extract_document_query(message: str) -> str:
+    m = _DOC_NUMBER_RE.search(message or "")
+    if not m:
+        return ""
+    candidate = next((g for g in m.groups() if g), "").strip()
+    if candidate.lower() in {
+        "are",
+        "is",
+        "due",
+        "for",
+        "from",
+        "to",
+        "of",
+        "the",
+        "this",
+        "that",
+        "my",
+        "our",
+        "all",
+        "overdue",
+        "open",
+        "paid",
+        "unpaid",
+        "total",
+        "highest",
+        "lowest",
+        "oldest",
+        "summary",
+        "list",
+        "amount",
+        "status",
+    }:
+        return ""
+    return candidate[:40]
 
 
 def resolve_date_range(
@@ -201,7 +369,6 @@ def resolve_date_range(
 
     low = f"{period_key} {message_text}".lower()
 
-    # Check explicit month name like "in november", "october 2026"
     for name, month_num in _MONTH_MAP.items():
         if re.search(rf"\b{name}\b", message_text.lower()):
             yr_match = re.search(r"\b(20\d{2})\b", message_text)
@@ -243,7 +410,6 @@ def resolve_date_range(
         q_start_m = (curr_q - 1) * 3 + 1
         return date(today.year, q_start_m, 1), today, f"Q{curr_q} {today.year}"
 
-    # Default: current month to date
     return (
         date(today.year, today.month, 1),
         today,
@@ -251,24 +417,47 @@ def resolve_date_range(
     )
 
 
-def _fallback_classify(message: str, known_parties: list[str]) -> dict[str, Any]:
+def _infer_tools_from_history(history: list[dict[str, str]]) -> list[str]:
+    if not history:
+        return []
+    last = history[-1]
+    blob = f"{last.get('user', '')} {last.get('assistant', '')}".lower()
+    inferred: list[str] = []
+    if any(w in blob for w in ("bill", "payable", "supplier", "vendor", "bills you owe")):
+        inferred.append("payables")
+    if any(w in blob for w in ("invoice", "receivable", "customer", "owes you", "owe me")):
+        inferred.append("receivables")
+    if any(w in blob for w in ("profit", "revenue", "expense", "p&l")):
+        inferred.append("profit_loss")
+    if any(w in blob for w in ("cash", "runway", "bank account")):
+        inferred.append("cash_runway")
+    if any(w in blob for w in ("balance sheet", "assets", "liabilities", "equity")):
+        inferred.append("balance_sheet")
+    return inferred[:2]
+
+
+def _fallback_classify(
+    message: str,
+    known_parties: list[str],
+    history: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     """Deterministic keyword classifier used when Groq is unavailable or in test mode."""
     clean = message.strip()
     upper = clean.upper()
     low = clean.lower()
 
     if not clean or upper in _GREETING_SET:
-        return {"intent": "help", "tools": []}
+        return {"intent": "help", "tools": [], "query_focus": "general"}
     if _APPROVE_WORD_RE.match(clean):
-        return {"intent": "approval_prompt", "tools": []}
+        return {"intent": "approval_prompt", "tools": [], "query_focus": "general"}
     if (
         _REF_COMMENT_RE.match(clean)
         or _EXPLICIT_NOTE_RE.match(clean)
         or _CLARIFICATION_PHRASE_RE.match(clean)
     ):
-        return {"intent": "clarification_note", "tools": []}
+        return {"intent": "clarification_note", "tools": [], "query_focus": "general"}
     if upper in _BALANCE_SET:
-        return {"intent": "workspace_query", "tools": ["cash_runway"]}
+        return {"intent": "workspace_query", "tools": ["cash_runway"], "query_focus": "general"}
 
     if _DRAFT_TRIGGER_RE.search(clean):
         kind: Literal["invoice", "bill"] = "bill" if re.search(r"\bbill\b", low) else "invoice"
@@ -303,6 +492,7 @@ def _fallback_classify(message: str, known_parties: list[str]) -> dict[str, Any]
         return {
             "intent": "create_draft",
             "tools": [],
+            "query_focus": "general",
             "draft": {
                 "kind": kind,
                 "party_name": matched_party,
@@ -312,7 +502,11 @@ def _fallback_classify(message: str, known_parties: list[str]) -> dict[str, Any]
             },
         }
 
+    focus = _detect_query_focus(clean)
+    doc_query = _extract_document_query(clean)
     tools: list[str] = []
+    if doc_query:
+        tools.append("document_lookup")
     if any(
         w in low
         for w in (
@@ -347,6 +541,7 @@ def _fallback_classify(message: str, known_parties: list[str]) -> dict[str, Any]
             "overdue invoice",
             "open invoice",
             "invoices",
+            "invoice",
             "customer",
             "wasooli",
             "ar ",
@@ -389,6 +584,12 @@ def _fallback_classify(message: str, known_parties: list[str]) -> dict[str, Any]
                 tools.append("party_lookup")
             break
 
+    # Short contextual follow-ups like "What about the second highest?" or "And the oldest?"
+    if not tools and history:
+        inferred = _infer_tools_from_history(history)
+        if inferred:
+            tools = inferred
+
     if not tools:
         tools = ["profit_loss", "cash_runway", "receivables", "payables", "pending_work"]
 
@@ -396,7 +597,60 @@ def _fallback_classify(message: str, known_parties: list[str]) -> dict[str, Any]
         "intent": "workspace_query",
         "tools": tools,
         "party_query": party_query,
+        "document_query": doc_query,
+        "query_focus": focus,
     }
+
+
+def _load_conversation_history(
+    db: Session | None,
+    bid: UUID,
+    from_phone: str,
+    *,
+    limit: int = 5,
+) -> list[dict[str, str]]:
+    """Load recent sanitized (user, assistant) turns for this phone inside the tenant workspace."""
+    if db is None or not from_phone:
+        return []
+    try:
+        rows = (
+            db.execute(
+                text(
+                    """
+                    SELECT body_text, reply_text
+                    FROM app.whatsapp_messages
+                    WHERE business_id = :bid
+                      AND direction = 'inbound'
+                      AND from_phone = :fp
+                      AND message_type = 'text'
+                      AND body_text IS NOT NULL
+                      AND reply_text IS NOT NULL
+                      AND reply_text <> ''
+                      AND created_at >= now() - interval '24 hours'
+                    ORDER BY created_at DESC
+                    LIMIT :lim
+                    """
+                ),
+                {"bid": bid, "fp": from_phone, "lim": limit},
+            )
+            .mappings()
+            .all()
+        )
+    except Exception:
+        return []
+
+    turns: list[dict[str, str]] = []
+    for r in reversed(rows):
+        u_clean, _ = sanitize_untrusted_text(str(r["body_text"] or ""), max_length=240)
+        a_clean, _ = sanitize_untrusted_text(str(r["reply_text"] or ""), max_length=360)
+        if u_clean and a_clean:
+            turns.append(
+                {
+                    "user": redact_personal_data(u_clean),
+                    "assistant": redact_personal_data(a_clean),
+                }
+            )
+    return turns
 
 
 def _match_existing_party(
@@ -423,13 +677,11 @@ def _match_existing_party(
         .all()
     )
     low = cleaned.lower()
-    # 1. Exact case-insensitive match with compatible role
     for r in rows:
         name = str(r["name"] or "")
         roles = r["roles"] if isinstance(r["roles"], list) else []
         if name.lower() == low and expected_role in roles:
             return name
-    # 2. Substring match with compatible role
     for r in rows:
         name = str(r["name"] or "")
         roles = r["roles"] if isinstance(r["roles"], list) else []
@@ -459,6 +711,7 @@ def _render_help_text(business_name: str, locale: str) -> str:
             f"*{business_name} — Balanc AI WhatsApp*\n"
             "آپ اپنے اکاؤنٹس کے بارے میں کوئی بھی سوال پوچھ سکتے ہیں:\n"
             "- پچھلے مہینے کا منافع کتنا تھا؟\n"
+            "- سب سے بڑا واجب الادا بل کون سا ہے؟\n"
             "- کس گاہک کے پیسے باقی ہیں؟\n"
             "- BALANCE -> نقدی اور کیش فلو\n"
             "- رسید کی تصویر/PDF بھیجیں -> ڈرافٹ بل بن جائے گا\n"
@@ -470,6 +723,7 @@ def _render_help_text(business_name: str, locale: str) -> str:
             f"*{business_name} — Balanc AI WhatsApp*\n"
             "Apne accounts ke bare mein kuch bhi poochain:\n"
             '- "Pichle mahine ka net profit kitna tha?"\n'
+            '- "Sab se bara bill konsa due hai?"\n'
             '- "Kis customer ke paise baqi hain?"\n'
             '- "BALANCE" -> cash aur 6-week runway\n'
             '- "Create draft invoice for <Customer> for <Amount> <Detail>"\n'
@@ -480,14 +734,146 @@ def _render_help_text(business_name: str, locale: str) -> str:
     return (
         f"*{business_name} — Balanc AI WhatsApp*\n"
         "Ask anything about your books in plain English, Roman Urdu, or Urdu:\n"
-        '- "What was the net profit last month?"\n'
-        '- "Who owes me money?" / "Show overdue bills"\n'
-        '- "What is pending my approval?"\n'
-        '- "BALANCE" -> cash & 6-week runway\n'
+        '- "Which is the highest bill due?" / "Which bills are overdue?"\n'
+        '- "Who owes me the most?" / "What was the net profit last month?"\n'
+        '- "What is pending my approval?" / "BALANCE"\n'
         '- "Create draft invoice for <Customer> for <Amount> <Description>"\n'
         "- Forward a receipt photo/PDF -> creates a reviewable draft bill\n"
         "- APPROVE <6-digit TOTP> -> approve pending payment run\n"
         "- NOTE <text> -> attach a comment to the latest entry"
+    )
+
+
+def _format_aging_item_line(item: dict[str, Any], currency: str) -> str:
+    days_over = int(item.get("days_overdue") or 0)
+    days_until = int(item.get("days_until_due") or 0)
+    if item.get("is_overdue") and days_over > 0:
+        timing = f"due {item['due_date']}, {days_over} days overdue"
+    elif days_until == 0:
+        timing = f"due today ({item['due_date']})"
+    else:
+        timing = f"due {item['due_date']}, in {days_until} days"
+    return (
+        f"- #{item['number']} *{item['party_name']}*: "
+        f"{_fmt_money(item['outstanding'], currency)} ({timing})"
+    )
+
+
+def _format_focused_aging_section(
+    *,
+    label_singular: str,
+    label_plural: str,
+    party_role: str,
+    data: dict[str, Any],
+    currency: str,
+    focus: str,
+) -> str:
+    open_count = int(data.get("open_count") or 0)
+    if open_count == 0:
+        return f"You have *0 open {label_plural}* (total {_fmt_money('0.00', currency)})."
+
+    if focus == "highest" and isinstance(data.get("highest_item"), dict):
+        hi = data["highest_item"]
+        extra = ""
+        hp = data.get("highest_party")
+        if (
+            isinstance(hp, dict)
+            and int(hp.get("doc_count") or 0) > 1
+            and str(hp.get("party_name")) != str(hi.get("party_name"))
+        ):
+            extra = (
+                f"\nHighest total by {party_role}: *{hp['party_name']}* "
+                f"({_fmt_money(hp['total_open'], currency)} across "
+                f"{hp['doc_count']} {label_plural})."
+            )
+        return (
+            f"*Highest Open {label_singular}:*\n"
+            f"{_format_aging_item_line(hi, currency)}"
+            f"{extra}\n"
+            f"_Total open {label_plural}: {_fmt_money(data['total_open'], currency)} "
+            f"({open_count} open, {data['overdue_count']} overdue)._"
+        )
+
+    if focus == "second_highest" and isinstance(data.get("second_highest_item"), dict):
+        sec = data["second_highest_item"]
+        return (
+            f"*2nd Highest Open {label_singular}:*\n"
+            f"{_format_aging_item_line(sec, currency)}\n"
+            f"_Highest is #{data['highest_item']['number']} "
+            f"({_fmt_money(data['highest_item']['outstanding'], currency)})._"
+        )
+
+    if focus == "lowest" and isinstance(data.get("lowest_item"), dict):
+        lo = data["lowest_item"]
+        return (
+            f"*Lowest Open {label_singular}:*\n"
+            f"{_format_aging_item_line(lo, currency)}\n"
+            f"_Total open {label_plural}: {_fmt_money(data['total_open'], currency)} "
+            f"({open_count} open)._"
+        )
+
+    if focus == "most_overdue" and isinstance(data.get("most_overdue_item"), dict):
+        old = data["most_overdue_item"]
+        return (
+            f"*Most Overdue {label_singular}:*\n"
+            f"{_format_aging_item_line(old, currency)}\n"
+            f"_Total overdue: {_fmt_money(data['overdue_total'], currency)} "
+            f"({data['overdue_count']} overdue {label_plural})._"
+        )
+
+    if focus == "upcoming":
+        upcoming = [it for it in (data.get("items") or []) if not it.get("is_overdue")]
+        if not upcoming:
+            return (
+                f"All *{open_count} open {label_plural}* are already overdue "
+                f"(total {_fmt_money(data['total_open'], currency)})."
+            )
+        lines = "\n".join(_format_aging_item_line(it, currency) for it in upcoming[:6])
+        return (
+            f"*Upcoming {label_plural.title()} ({len(upcoming)} not yet overdue, "
+            f"{_fmt_money(data['upcoming_total'], currency)}):*\n{lines}"
+        )
+
+    if focus == "overdue_only":
+        overdue = [it for it in (data.get("items") or []) if it.get("is_overdue")]
+        if not overdue:
+            return f"Great news — you have *0 overdue {label_plural}*."
+        lines = "\n".join(_format_aging_item_line(it, currency) for it in overdue[:6])
+        return (
+            f"*Overdue {label_plural.title()} ({data['overdue_count']}, "
+            f"{_fmt_money(data['overdue_total'], currency)}):*\n{lines}"
+        )
+
+    if focus == "count":
+        return (
+            f"You have *{open_count} open {label_plural}* totaling "
+            f"*{_fmt_money(data['total_open'], currency)}* "
+            f"({data['overdue_count']} overdue, {data['not_overdue_count']} upcoming)."
+        )
+
+    if focus == "by_party" and data.get("by_party"):
+        p_lines = "\n".join(
+            f"- *{p['party_name']}*: {_fmt_money(p['total_open'], currency)} "
+            f"({p['doc_count']} {label_plural}, {p['overdue_count']} overdue)"
+            for p in data["by_party"][:6]
+        )
+        return (
+            f"*Open {label_plural.title()} by {party_role.title()} "
+            f"(Total {_fmt_money(data['total_open'], currency)}):*\n{p_lines}"
+        )
+
+    header = (
+        "*Payables (Bills You Owe):*"
+        if label_singular == "Bill"
+        else "*Receivables (Customers Owe You):*"
+    )
+    top = (data.get("items") or data.get("top_items") or [])[:5]
+    lines = "\n".join(_format_aging_item_line(it, currency) for it in top)
+    return (
+        f"{header}\n"
+        f"- Open total: {_fmt_money(data['total_open'], currency)} "
+        f"({open_count} {label_plural}, {data['overdue_count']} overdue)\n"
+        f"{lines}"
     )
 
 
@@ -497,32 +883,57 @@ def _format_deterministic_answer(
     currency: str,
     period_label: str,
     tool_data: dict[str, Any],
+    query_focus: str = "general",
 ) -> str:
-    """Build a concise, 100% ledger-exact WhatsApp fallback reply from computed tool outputs."""
+    """Build a concise, question-aware, 100% ledger-exact WhatsApp fallback reply."""
     parts: list[str] = [f"*{business_name}* ({currency})"]
+
+    doc_res = tool_data.get("document_lookup")
+    if isinstance(doc_res, dict) and doc_res.get("matches"):
+        for d in doc_res["matches"][:3]:
+            status_txt = str(d.get("payment_status") or "open")
+            parts.append(
+                f"*{d['kind'].title()} #{d['number']} ({d['party_name']}):*\n"
+                f"- Total: {_fmt_money(d['total'], currency)}\n"
+                f"- Open balance: {_fmt_money(d['outstanding'], currency)} ({status_txt})\n"
+                f"- Date: {d['accounting_date']} | Due: {d['due_date']}"
+            )
 
     pl = tool_data.get("profit_loss")
     if isinstance(pl, dict):
-        parts.append(
-            f"*Profit & Loss ({pl['period_label']}):*\n"
-            f"- Revenue: {_fmt_money(pl['income'], currency)}\n"
-            f"- Expenses: {_fmt_money(pl['expense'], currency)}\n"
-            f"- Net Profit: {_fmt_money(pl['net_profit'], currency)}"
-        )
-        top_exp = pl.get("top_expenses") or []
-        if top_exp:
-            exp_lines = ", ".join(
-                f"{e['name']} ({_fmt_money(e['amount'], currency)})" for e in top_exp[:3]
-            )
-            parts.append(f"Top expenses: {exp_lines}")
-        alt = pl.get("alternate_period")
-        if isinstance(alt, dict):
+        if query_focus == "highest" and isinstance(pl.get("highest_expense"), dict):
+            he = pl["highest_expense"]
             parts.append(
-                f"_Note: No entries posted in {pl['period_label']}. "
-                f"For {alt['period_label']}: Revenue {_fmt_money(alt['income'], currency)}, "
-                f"Expenses {_fmt_money(alt['expense'], currency)}, "
-                f"Net Profit {_fmt_money(alt['net_profit'], currency)}._"
+                f"*Highest Expense ({pl['period_label']}):*\n"
+                f"- *{he['name']}*: {_fmt_money(he['amount'], currency)} "
+                f"(out of {_fmt_money(pl['expense'], currency)} total expenses)"
             )
+        else:
+            margin_line = (
+                f"\n- Profit margin: {pl['profit_margin_pct']}%"
+                if pl.get("profit_margin_pct") is not None
+                else ""
+            )
+            parts.append(
+                f"*Profit & Loss ({pl['period_label']}):*\n"
+                f"- Revenue: {_fmt_money(pl['income'], currency)}\n"
+                f"- Expenses: {_fmt_money(pl['expense'], currency)}\n"
+                f"- Net Profit: {_fmt_money(pl['net_profit'], currency)}{margin_line}"
+            )
+            top_exp = pl.get("top_expenses") or []
+            if top_exp:
+                exp_lines = ", ".join(
+                    f"{e['name']} ({_fmt_money(e['amount'], currency)})" for e in top_exp[:3]
+                )
+                parts.append(f"Top expenses: {exp_lines}")
+            alt = pl.get("alternate_period")
+            if isinstance(alt, dict):
+                parts.append(
+                    f"_Note: No entries posted in {pl['period_label']}. "
+                    f"For {alt['period_label']}: Revenue {_fmt_money(alt['income'], currency)}, "
+                    f"Expenses {_fmt_money(alt['expense'], currency)}, "
+                    f"Net Profit {_fmt_money(alt['net_profit'], currency)}._"
+                )
 
     cash = tool_data.get("cash_runway")
     if isinstance(cash, dict):
@@ -541,34 +952,28 @@ def _format_deterministic_answer(
     ar = tool_data.get("receivables")
     if isinstance(ar, dict):
         parts.append(
-            f"*Receivables (Customers Owe You):*\n"
-            f"- Open total: {_fmt_money(ar['total_open'], currency)} "
-            f"({ar['open_count']} invoices, {ar['overdue_count']} overdue)"
-        )
-        top_ar = ar.get("top_items") or []
-        if top_ar:
-            lines = "\n".join(
-                f"  - #{it['number']} {it['party_name']}: "
-                f"{_fmt_money(it['outstanding'], currency)} (due {it['due_date']})"
-                for it in top_ar[:5]
+            _format_focused_aging_section(
+                label_singular="Invoice",
+                label_plural="invoices",
+                party_role="customer",
+                data=ar,
+                currency=currency,
+                focus=query_focus,
             )
-            parts.append(lines)
+        )
 
     ap = tool_data.get("payables")
     if isinstance(ap, dict):
         parts.append(
-            f"*Payables (Bills You Owe):*\n"
-            f"- Open total: {_fmt_money(ap['total_open'], currency)} "
-            f"({ap['open_count']} bills, {ap['overdue_count']} overdue)"
-        )
-        top_ap = ap.get("top_items") or []
-        if top_ap:
-            lines = "\n".join(
-                f"  - #{it['number']} {it['party_name']}: "
-                f"{_fmt_money(it['outstanding'], currency)} (due {it['due_date']})"
-                for it in top_ap[:5]
+            _format_focused_aging_section(
+                label_singular="Bill",
+                label_plural="bills",
+                party_role="supplier",
+                data=ap,
+                currency=currency,
+                focus=query_focus,
             )
-            parts.append(lines)
+        )
 
     bs = tool_data.get("balance_sheet")
     if isinstance(bs, dict):
@@ -592,13 +997,18 @@ def _format_deterministic_answer(
     party = tool_data.get("party_lookup")
     if isinstance(party, dict) and party.get("matches"):
         for m in party["matches"][:3]:
-            parts.append(
-                f"*Contact: {m['name']}*\n"
+            block = [
+                f"*Contact: {m['name']}*",
                 f"- Open receivable: {_fmt_money(m['open_receivable'], currency)} "
-                f"({m['open_invoice_count']} invoices)\n"
+                f"({m['open_invoice_count']} invoices)",
                 f"- Open payable: {_fmt_money(m['open_payable'], currency)} "
-                f"({m['open_bill_count']} bills)"
-            )
+                f"({m['open_bill_count']} bills)",
+            ]
+            for it in (m.get("open_bills") or [])[:3]:
+                block.append("  " + _format_aging_item_line(it, currency))
+            for it in (m.get("open_invoices") or [])[:3]:
+                block.append("  " + _format_aging_item_line(it, currency))
+            parts.append("\n".join(block))
 
     recent = tool_data.get("recent_transactions")
     if isinstance(recent, dict) and recent.get("items"):
@@ -615,12 +1025,34 @@ def _format_deterministic_answer(
     return "\n\n".join(parts)[:1500]
 
 
+def _enrich_aging_item(
+    it: dict[str, Any], party_names: dict[str, str], as_of: date
+) -> dict[str, Any]:
+    due_dt = _to_iso_date(it.get("due_date"))
+    due_str = due_dt.isoformat() if due_dt else str(it.get("due_date") or "")
+    days_overdue = max(0, (as_of - due_dt).days) if due_dt else 0
+    days_until_due = max(0, (due_dt - as_of).days) if due_dt else 0
+    bucket = str(it.get("bucket") or "current")
+    is_overdue = bucket not in {"current", "credit"} or days_overdue > 0
+    out_dec = Decimal(str(it["outstanding"])).quantize(Decimal("0.01"))
+    return {
+        "number": str(it["number"]),
+        "party_name": party_names.get(str(it["party_id"]), "Contact"),
+        "outstanding": f"{out_dec:.2f}",
+        "due_date": due_str,
+        "days_overdue": days_overdue,
+        "days_until_due": days_until_due,
+        "is_overdue": is_overdue,
+        "bucket": bucket,
+    }
+
+
 def _query_aging_summary(
     db: Session, bid: UUID, as_of: date, kind: Literal["invoice", "bill"]
 ) -> dict[str, Any]:
     raw = reports_service.aging(db, bid, as_of, kind)
-    items = raw.get("items") or []
-    party_ids = list({str(it["party_id"]) for it in items if it.get("party_id")})
+    items_raw = raw.get("items") or []
+    party_ids = list({str(it["party_id"]) for it in items_raw if it.get("party_id")})
     party_names: dict[str, str] = {}
     if party_ids:
         p_rows = (
@@ -636,30 +1068,181 @@ def _query_aging_summary(
         )
         party_names = {str(r["id"]): str(r["name"]) for r in p_rows}
 
-    overdue_items = [it for it in items if it.get("bucket") not in {"current", "credit"}]
-    overdue_total = sum((Decimal(str(it["outstanding"])) for it in overdue_items), Decimal("0"))
-    sorted_items = sorted(items, key=lambda it: Decimal(str(it["outstanding"])), reverse=True)
-    top_items = [
+    enriched = [_enrich_aging_item(it, party_names, as_of) for it in items_raw]
+    sorted_desc = sorted(enriched, key=lambda x: Decimal(x["outstanding"]), reverse=True)
+    positive_items = [x for x in sorted_desc if Decimal(x["outstanding"]) > Decimal("0")]
+
+    total_open = Decimal(str(raw["total"])).quantize(Decimal("0.01"))
+    overdue_items = [x for x in sorted_desc if x["is_overdue"]]
+    upcoming_items = [x for x in sorted_desc if not x["is_overdue"]]
+    overdue_total = sum((Decimal(x["outstanding"]) for x in overdue_items), Decimal("0")).quantize(
+        Decimal("0.01")
+    )
+    upcoming_total = sum(
+        (Decimal(x["outstanding"]) for x in upcoming_items), Decimal("0")
+    ).quantize(Decimal("0.01"))
+
+    due_within_7 = sorted(
+        [x for x in upcoming_items if int(x["days_until_due"]) <= 7],
+        key=lambda x: int(x["days_until_due"]),
+    )
+
+    most_overdue = (
+        max(overdue_items, key=lambda x: (int(x["days_overdue"]), Decimal(x["outstanding"])))
+        if overdue_items
+        else None
+    )
+    next_due = (
+        min(upcoming_items, key=lambda x: (int(x["days_until_due"]), -Decimal(x["outstanding"])))
+        if upcoming_items
+        else None
+    )
+
+    # Group totals per contact so "Who owes me the most?" is exact across multiple docs
+    party_map: dict[str, dict[str, Any]] = {}
+    for x in sorted_desc:
+        pname = x["party_name"]
+        bucket_entry = party_map.setdefault(
+            pname,
+            {
+                "party_name": pname,
+                "total_dec": Decimal("0"),
+                "overdue_dec": Decimal("0"),
+                "doc_count": 0,
+                "overdue_count": 0,
+            },
+        )
+        amt = Decimal(x["outstanding"])
+        bucket_entry["total_dec"] += amt
+        bucket_entry["doc_count"] += 1
+        if x["is_overdue"]:
+            bucket_entry["overdue_dec"] += amt
+            bucket_entry["overdue_count"] += 1
+
+    by_party = [
         {
-            "number": str(it["number"]),
-            "party_name": party_names.get(str(it["party_id"]), "Contact"),
-            "outstanding": f"{Decimal(str(it['outstanding'])).quantize(Decimal('0.01')):.2f}",
-            "due_date": (
-                it["due_date"].isoformat()
-                if hasattr(it["due_date"], "isoformat")
-                else str(it["due_date"])
-            ),
-            "bucket": str(it["bucket"]),
+            "party_name": v["party_name"],
+            "total_open": f"{v['total_dec'].quantize(Decimal('0.01')):.2f}",
+            "overdue_total": f"{v['overdue_dec'].quantize(Decimal('0.01')):.2f}",
+            "doc_count": int(v["doc_count"]),
+            "overdue_count": int(v["overdue_count"]),
         }
-        for it in sorted_items[:8]
+        for v in sorted(party_map.values(), key=lambda e: e["total_dec"], reverse=True)[:15]
     ]
+
+    highest_item = (
+        positive_items[0] if positive_items else (sorted_desc[0] if sorted_desc else None)
+    )
+    second_highest_item = (
+        positive_items[1]
+        if len(positive_items) >= 2
+        else (sorted_desc[1] if len(sorted_desc) >= 2 else None)
+    )
+    lowest_item = (
+        positive_items[-1] if positive_items else (sorted_desc[-1] if sorted_desc else None)
+    )
+
     return {
-        "total_open": f"{Decimal(str(raw['total'])).quantize(Decimal('0.01')):.2f}",
-        "open_count": len(items),
+        "as_of": as_of.isoformat(),
+        "total_open": f"{total_open:.2f}",
+        "open_count": len(sorted_desc),
         "overdue_count": len(overdue_items),
-        "overdue_total": f"{overdue_total.quantize(Decimal('0.01')):.2f}",
-        "top_items": top_items,
+        "not_overdue_count": len(upcoming_items),
+        "overdue_total": f"{overdue_total:.2f}",
+        "upcoming_total": f"{upcoming_total:.2f}",
+        "highest_item": highest_item,
+        "second_highest_item": second_highest_item,
+        "lowest_item": lowest_item,
+        "most_overdue_item": most_overdue,
+        "next_due_item": next_due,
+        "due_within_7_days_count": len(due_within_7),
+        "due_within_7_days": due_within_7[:8],
+        "highest_party": by_party[0] if by_party else None,
+        "by_party": by_party,
+        "top_items": sorted_desc[:10],
+        "items": sorted_desc[:30],
     }
+
+
+def _query_document_lookup(
+    db: Session, bid: UUID, as_of: date, document_query: str
+) -> dict[str, Any]:
+    cleaned = document_query.strip().lstrip("#")
+    if not cleaned:
+        return {"matches": []}
+    rows = (
+        db.execute(
+            text(
+                """
+                SELECT d.id, d.kind, d.number, d.accounting_date, d.due_date, d.total,
+                       p.name AS party_name
+                FROM app.trade_documents d
+                LEFT JOIN app.parties p ON p.business_id = d.business_id AND p.id = d.party_id
+                WHERE d.business_id = :bid AND lower(d.number) LIKE :pat
+                ORDER BY d.accounting_date DESC
+                LIMIT 5
+                """
+            ),
+            {"bid": bid, "pat": f"%{cleaned.lower()}%"},
+        )
+        .mappings()
+        .all()
+    )
+    if not rows:
+        return {"matches": []}
+
+    ar_open = {
+        str(it["number"]).lower(): it
+        for it in (reports_service.aging(db, bid, as_of, "invoice").get("items") or [])
+    }
+    ap_open = {
+        str(it["number"]).lower(): it
+        for it in (reports_service.aging(db, bid, as_of, "bill").get("items") or [])
+    }
+    matches: list[dict[str, Any]] = []
+    for r in rows:
+        num = str(r["number"])
+        kind = str(r["kind"])
+        total_dec = Decimal(str(r["total"])).quantize(Decimal("0.01"))
+        open_map = ar_open if kind == "invoice" else ap_open
+        open_it = open_map.get(num.lower())
+        out_dec = (
+            Decimal(str(open_it["outstanding"])).quantize(Decimal("0.01"))
+            if open_it
+            else Decimal("0.00")
+        )
+        paid_dec = max(Decimal("0.00"), (total_dec - out_dec).quantize(Decimal("0.01")))
+        due_dt = _to_iso_date(r["due_date"])
+        days_over = max(0, (as_of - due_dt).days) if (due_dt and out_dec > 0) else 0
+        days_until = max(0, (due_dt - as_of).days) if (due_dt and out_dec > 0) else 0
+        if out_dec <= Decimal("0.00"):
+            pay_status = "paid"
+        elif days_over > 0:
+            pay_status = f"overdue ({days_over} days)"
+        elif paid_dec > Decimal("0.00"):
+            pay_status = "partially_paid"
+        else:
+            pay_status = "open"
+        matches.append(
+            {
+                "kind": kind,
+                "number": num,
+                "party_name": str(r["party_name"] or "Contact"),
+                "accounting_date": (
+                    r["accounting_date"].isoformat()
+                    if hasattr(r["accounting_date"], "isoformat")
+                    else str(r["accounting_date"])
+                ),
+                "due_date": due_dt.isoformat() if due_dt else str(r["due_date"] or ""),
+                "total": f"{total_dec:.2f}",
+                "paid_amount": f"{paid_dec:.2f}",
+                "outstanding": f"{out_dec:.2f}",
+                "days_overdue": days_over,
+                "days_until_due": days_until,
+                "payment_status": pay_status,
+            }
+        )
+    return {"matches": matches}
 
 
 def _query_profit_loss_summary(
@@ -675,17 +1258,26 @@ def _query_profit_loss_summary(
     inc = Decimal(str(pl["income"])).quantize(Decimal("0.01"))
     exp = Decimal(str(pl["expense"])).quantize(Decimal("0.01"))
     net = Decimal(str(pl["net_profit"])).quantize(Decimal("0.01"))
+    margin_pct: str | None = None
+    if inc > Decimal("0.00"):
+        margin_pct = f"{((net / inc) * Decimal('100')).quantize(Decimal('0.1')):.1f}"
     items = pl.get("items") or []
     top_inc = sorted(
         (i for i in items if i["kind"] == "income" and Decimal(str(i["amount"])) != 0),
         key=lambda i: abs(Decimal(str(i["amount"]))),
         reverse=True,
-    )[:5]
+    )[:8]
     top_exp = sorted(
         (i for i in items if i["kind"] == "expense" and Decimal(str(i["amount"])) != 0),
         key=lambda i: abs(Decimal(str(i["amount"]))),
         reverse=True,
-    )[:5]
+    )[:8]
+    top_inc_fmt = [
+        {"name": str(i["name"]), "amount": f"{Decimal(str(i['amount'])):.2f}"} for i in top_inc
+    ]
+    top_exp_fmt = [
+        {"name": str(i["name"]), "amount": f"{Decimal(str(i['amount'])):.2f}"} for i in top_exp
+    ]
     out: dict[str, Any] = {
         "period_label": period_label,
         "start_date": start.isoformat(),
@@ -694,14 +1286,12 @@ def _query_profit_loss_summary(
         "income": f"{inc:.2f}",
         "expense": f"{exp:.2f}",
         "net_profit": f"{net:.2f}",
-        "top_income": [
-            {"name": str(i["name"]), "amount": f"{Decimal(str(i['amount'])):.2f}"} for i in top_inc
-        ],
-        "top_expenses": [
-            {"name": str(i["name"]), "amount": f"{Decimal(str(i['amount'])):.2f}"} for i in top_exp
-        ],
+        "profit_margin_pct": margin_pct,
+        "highest_income": top_inc_fmt[0] if top_inc_fmt else None,
+        "highest_expense": top_exp_fmt[0] if top_exp_fmt else None,
+        "top_income": top_inc_fmt,
+        "top_expenses": top_exp_fmt,
     }
-    # If the queried range has zero activity (e.g. last month before books started), also give YTD
     if inc == Decimal("0.00") and exp == Decimal("0.00"):
         ytd_start = date(today.year, 1, 1)
         if ytd_start != start or today != end:
@@ -710,11 +1300,17 @@ def _query_profit_loss_summary(
             ytd_exp = Decimal(str(ytd["expense"])).quantize(Decimal("0.01"))
             ytd_net = Decimal(str(ytd["net_profit"])).quantize(Decimal("0.01"))
             if ytd_inc != Decimal("0.00") or ytd_exp != Decimal("0.00"):
+                ytd_margin = (
+                    f"{((ytd_net / ytd_inc) * Decimal('100')).quantize(Decimal('0.1')):.1f}"
+                    if ytd_inc > Decimal("0.00")
+                    else None
+                )
                 out["alternate_period"] = {
                     "period_label": f"{today.year} YTD",
                     "income": f"{ytd_inc:.2f}",
                     "expense": f"{ytd_exp:.2f}",
                     "net_profit": f"{ytd_net:.2f}",
+                    "profit_margin_pct": ytd_margin,
                 }
     return out
 
@@ -765,7 +1361,7 @@ def _query_cash_and_banks(db: Session, bid: UUID, today: date, locale: str) -> d
                 GROUP BY a.id, a.code, a.name
                 HAVING COALESCE(SUM(jl.debit - jl.credit), 0) <> 0
                 ORDER BY ABS(COALESCE(SUM(jl.debit - jl.credit), 0)) DESC
-                LIMIT 8
+                LIMIT 10
                 """
             ),
             {"bid": bid},
@@ -773,20 +1369,22 @@ def _query_cash_and_banks(db: Session, bid: UUID, today: date, locale: str) -> d
         .mappings()
         .all()
     )
+    accounts_fmt = [
+        {
+            "code": str(r["code"]),
+            "name": str(r["name"]),
+            "balance": f"{Decimal(str(r['bal'])).quantize(Decimal('0.01')):.2f}",
+        }
+        for r in bank_rows
+    ]
     return {
         "current_cash": f"{Decimal(str(warn['current_cash'])).quantize(Decimal('0.01')):.2f}",
         "lowest_projected_balance": (
             f"{Decimal(str(warn['lowest_projected_balance'])).quantize(Decimal('0.01')):.2f}"
         ),
         "severity": str(warn.get("severity") or "ok"),
-        "bank_accounts": [
-            {
-                "code": str(r["code"]),
-                "name": str(r["name"]),
-                "balance": f"{Decimal(str(r['bal'])).quantize(Decimal('0.01')):.2f}",
-            }
-            for r in bank_rows
-        ],
+        "account_count": len(accounts_fmt),
+        "bank_accounts": accounts_fmt,
     }
 
 
@@ -870,19 +1468,31 @@ def _query_party_lookup(db: Session, bid: UUID, today: date, party_query: str) -
     matches: list[dict[str, Any]] = []
     for p in parties:
         pid = str(p["id"])
-        p_ar = [it for it in ar if str(it["party_id"]) == pid]
-        p_ap = [it for it in ap if str(it["party_id"]) == pid]
+        pname = str(p["name"])
+        p_map = {pid: pname}
+        p_ar = sorted(
+            [_enrich_aging_item(it, p_map, today) for it in ar if str(it["party_id"]) == pid],
+            key=lambda x: Decimal(x["outstanding"]),
+            reverse=True,
+        )
+        p_ap = sorted(
+            [_enrich_aging_item(it, p_map, today) for it in ap if str(it["party_id"]) == pid],
+            key=lambda x: Decimal(x["outstanding"]),
+            reverse=True,
+        )
         matches.append(
             {
-                "name": str(p["name"]),
+                "name": pname,
                 "open_receivable": (
-                    f"{sum((Decimal(str(i['outstanding'])) for i in p_ar), Decimal('0')):.2f}"
+                    f"{sum((Decimal(i['outstanding']) for i in p_ar), Decimal('0')):.2f}"
                 ),
                 "open_invoice_count": len(p_ar),
+                "open_invoices": p_ar[:10],
                 "open_payable": (
-                    f"{sum((Decimal(str(i['outstanding'])) for i in p_ap), Decimal('0')):.2f}"
+                    f"{sum((Decimal(i['outstanding']) for i in p_ap), Decimal('0')):.2f}"
                 ),
                 "open_bill_count": len(p_ap),
+                "open_bills": p_ap[:10],
             }
         )
     return {"matches": matches}
@@ -898,7 +1508,7 @@ def _query_recent_transactions(db: Session, bid: UUID) -> dict[str, Any]:
                 LEFT JOIN app.parties p ON p.business_id = d.business_id AND p.id = d.party_id
                 WHERE d.business_id = :bid
                 ORDER BY d.accounting_date DESC, d.id DESC
-                LIMIT 8
+                LIMIT 10
                 """
             ),
             {"bid": bid},
@@ -997,14 +1607,20 @@ def build_whatsapp_agent_graph(
     actor_principal: Principal,
     adapter: GroqModelAdapter | None = None,
 ) -> Any:
-    """Compile the LangGraph StateGraph for 2-way WhatsApp bookkeeping & Q&A."""
+    """Compile the multi-node, self-correcting LangGraph StateGraph for WhatsApp Q&A & Drafts."""
     llm = adapter or GroqModelAdapter(settings)
+
+    def load_conversation_memory(state: WhatsAppAgentState) -> dict[str, Any]:
+        bid = UUID(state["business_id"])
+        history = _load_conversation_history(db, bid, state.get("from_phone", ""))
+        return {"conversation_history": history}
 
     def classify_and_plan(state: WhatsAppAgentState) -> dict[str, Any]:
         bid = UUID(state["business_id"])
         today = date.fromisoformat(state["today"])
         safe_msg, _ = sanitize_untrusted_text(state.get("message_text", ""), max_length=1200)
         known_parties = _load_known_party_names(db, bid)
+        history = state.get("conversation_history") or []
 
         # Fast deterministic path for exact commands / greetings / explicit notes
         upper = safe_msg.strip().upper()
@@ -1028,12 +1644,14 @@ def build_whatsapp_agent_graph(
                 "start_date": s.isoformat(),
                 "end_date": e.isoformat(),
                 "party_query": "",
+                "document_query": "",
+                "query_focus": "general",
                 "message_text": safe_msg,
             }
 
-        plan: dict[str, Any] = _fallback_classify(safe_msg, known_parties)
+        plan: dict[str, Any] = _fallback_classify(safe_msg, known_parties, history=history)
 
-        # Use Groq LLM router when available to handle complex natural questions / Urdu / drafts
+        # Use Groq LLM router (with conversation memory) for natural questions, follow-ups & drafts
         try:
             party_hint = ", ".join(known_parties[:35]) if known_parties else "(none)"
             sys_prompt = (
@@ -1043,28 +1661,43 @@ def build_whatsapp_agent_graph(
                 '  "intent": "workspace_query" | "create_draft" | "approval_prompt" | '
                 '"clarification_note" | "help",\n'
                 '  "tools": subset of ["profit_loss","balance_sheet","cash_runway",'
-                '"receivables","payables","pending_work","party_lookup","recent_transactions"],\n'
+                '"receivables","payables","pending_work","party_lookup",'
+                '"document_lookup","recent_transactions"],\n'
+                '  "query_focus": "general" | "highest" | "second_highest" | "lowest" | '
+                '"most_overdue" | "upcoming" | "overdue_only" | "count" | "by_party",\n'
                 '  "period": "this_month" | "last_month" | "this_quarter" | "last_quarter" | '
                 '"this_year" | "last_year" | "custom",\n'
                 '  "start_date": "YYYY-MM-DD or null",\n'
                 '  "end_date": "YYYY-MM-DD or null",\n'
                 '  "party_query": "matched contact name or empty string",\n'
+                '  "document_query": "specific invoice/bill number or empty string",\n'
                 '  "draft": {"kind":"invoice|bill","party_name":"...",'
                 '"amount":"numeric string","description":"...","due_days":14} or null\n'
                 "}\n"
                 "Rules:\n"
                 "- Any question about profit, sales, expenses, cash, balances, invoices, bills, "
                 "who owes money, assets, drafts, or status MUST be intent='workspace_query'.\n"
+                "- Use recent conversation_history to resolve follow-ups like 'What about the "
+                "second highest?', 'Who is that vendor?', or 'Create a draft bill for them'.\n"
+                "- Pick ONLY the minimal tools needed (e.g. 'highest bill due' -> ['payables'] "
+                "and query_focus='highest').\n"
                 "- Requests to create/draft/make an invoice or bill MUST be intent='create_draft' "
                 "(never auto-posted).\n"
-                "- Only use clarification_note if the user explicitly gives a note "
-                "about an existing transaction.\n"
+                "- Only use clarification_note if the user explicitly gives a note about an "
+                "existing transaction.\n"
                 f"- Today is {today.isoformat()}. Currency is {state['currency']}.\n"
                 f"- Known contacts: {party_hint}"
             )
+            router_payload = json.dumps(
+                {
+                    "conversation_history": history[-4:],
+                    "current_message": redact_personal_data(safe_msg),
+                },
+                ensure_ascii=False,
+            )
             parsed, _meta = llm.draft_json(
                 system_prompt=sys_prompt,
-                user_prompt=redact_personal_data(safe_msg),
+                user_prompt=router_payload,
             )
             llm_intent = str(parsed.get("intent") or "").strip()
             if llm_intent in {
@@ -1080,6 +1713,9 @@ def build_whatsapp_agent_graph(
                     valid = [str(t) for t in raw_tools if str(t) in _VALID_TOOLS]
                     if valid:
                         plan["tools"] = valid
+                raw_focus = str(parsed.get("query_focus") or "").strip()
+                if raw_focus in _VALID_FOCUSES:
+                    plan["query_focus"] = raw_focus
                 if isinstance(parsed.get("period"), str):
                     plan["period"] = parsed["period"]
                 if isinstance(parsed.get("start_date"), str):
@@ -1090,6 +1726,13 @@ def build_whatsapp_agent_graph(
                     plan["party_query"] = parsed["party_query"].strip()
                     if "party_lookup" not in plan.get("tools", []):
                         plan.setdefault("tools", []).append("party_lookup")
+                if (
+                    isinstance(parsed.get("document_query"), str)
+                    and parsed["document_query"].strip()
+                ):
+                    plan["document_query"] = parsed["document_query"].strip()
+                    if "document_lookup" not in plan.get("tools", []):
+                        plan.setdefault("tools", []).append("document_lookup")
                 if isinstance(parsed.get("draft"), dict) and llm_intent == "create_draft":
                     plan["draft"] = parsed["draft"]
         except (AIModelError, Exception) as exc:
@@ -1110,8 +1753,12 @@ def build_whatsapp_agent_graph(
             "start_date": s.isoformat(),
             "end_date": e.isoformat(),
             "party_query": str(plan.get("party_query") or ""),
+            "document_query": str(plan.get("document_query") or ""),
+            "query_focus": str(plan.get("query_focus") or _detect_query_focus(safe_msg)),
             "draft_spec": plan.get("draft") if isinstance(plan.get("draft"), dict) else {},
             "message_text": safe_msg,
+            "compose_attempts": 0,
+            "verify_errors": [],
         }
 
     def route_after_classify(state: WhatsAppAgentState) -> str:
@@ -1311,6 +1958,10 @@ def build_whatsapp_agent_graph(
             data["pending_work"] = _query_pending_work(db, bid)
         if "party_lookup" in tools and state.get("party_query"):
             data["party_lookup"] = _query_party_lookup(db, bid, today, state["party_query"])
+        if "document_lookup" in tools and state.get("document_query"):
+            data["document_lookup"] = _query_document_lookup(
+                db, bid, today, state["document_query"]
+            )
         if "recent_transactions" in tools:
             data["recent_transactions"] = _query_recent_transactions(db, bid)
 
@@ -1319,30 +1970,120 @@ def build_whatsapp_agent_graph(
             currency=state["currency"],
             period_label=state["period_label"],
             tool_data=data,
+            query_focus=state.get("query_focus", "general"),
         )
         return {"tool_data": data, "deterministic_reply": det_reply}
 
     def compose_reply(state: WhatsAppAgentState) -> dict[str, Any]:
         det_reply = state.get("deterministic_reply") or "No ledger data found."
         tool_data = state.get("tool_data") or {}
+        attempts = int(state.get("compose_attempts") or 0) + 1
+        verify_errors = state.get("verify_errors") or []
         locale = state.get("locale", "en")
-        lang_instruction = (
-            "Reply in clear Urdu script (اردو)."
-            if locale == "ur"
-            else (
-                "Reply in clear Roman Urdu."
-                if locale == "ur-Latn"
-                else "Reply in clear, concise English."
-            )
-        )
 
         # Keep exact deterministic cash digest for bare "BALANCE" command for speed & consistency
         if state.get("message_text", "").strip().upper() in _BALANCE_SET:
             return {
+                "candidate_reply": det_reply,
+                "candidate_used_llm": False,
+                "compose_attempts": attempts,
                 "reply_text": det_reply,
                 "result_intent": "cash_balance_query",
                 "result_status": "processed",
-                "extra_meta": {"langgraph": True, "tools": state.get("tools", [])},
+                "extra_meta": {
+                    "langgraph": True,
+                    "tools": state.get("tools", []),
+                    "llm_formatted": False,
+                },
+            }
+
+        default_lang = (
+            "Urdu script (اردو)"
+            if locale == "ur"
+            else ("Roman Urdu" if locale == "ur-Latn" else "concise English")
+        )
+        correction_block = ""
+        if verify_errors:
+            correction_block = (
+                f"\nCORRECTION REQUIRED: Your previous draft used unverified numeric tokens: "
+                f"{verify_errors}. Rewrite your reply using ONLY numbers that appear verbatim in "
+                "verified_ledger_data (keep exact 2 decimals on money amounts, never calculate "
+                "new counts or differences not present in the JSON)."
+            )
+
+        system_prompt = (
+            "You are Balanc, a sharp, factual WhatsApp CFO & bookkeeping assistant.\n"
+            f"Language: Match the user's message language (English, Roman Urdu, or Urdu); "
+            f"if ambiguous, reply in {default_lang}.\n"
+            "Response style:\n"
+            "- DIRECT ANSWER FIRST: Answer the exact question asked in the first sentence.\n"
+            "- If the user asks for a single specific item (e.g., highest bill, lowest bill, "
+            "most overdue bill, 2nd highest, a specific invoice/bill, or one customer/vendor), "
+            "lead with that exact item (number, contact name, amount, due date, days overdue) "
+            "and keep the whole reply to 2-4 crisp lines. Do NOT dump an entire list.\n"
+            "- Only show a short bullet list (up to 5-6 items) when the user asks to list bills, "
+            "invoices, expenses, or asks for a general overview.\n"
+            "- WhatsApp-friendly formatting: *bold* for key names/amounts, clean `-` bullets, "
+            "under 950 characters. Never use markdown tables or `#` headers.\n"
+            "- STRICT ACCURACY RULE: ONLY use numbers that appear verbatim in "
+            "`verified_ledger_data` (including exact amounts with 2 decimals, counts, "
+            "`days_overdue`, `days_until_due`, and percentages). Never invent, estimate, "
+            "round differently, or compute new numbers.\n"
+            'Return ONE JSON object with exactly one key: {"reply": "..."}.'
+            f"{correction_block}"
+        )
+        user_prompt = json.dumps(
+            {
+                "business": state["business_name"],
+                "currency": state["currency"],
+                "today": state["today"],
+                "query_focus": state.get("query_focus", "general"),
+                "conversation_history": (state.get("conversation_history") or [])[-3:],
+                "question": redact_personal_data(state.get("message_text", "")),
+                "verified_ledger_data": tool_data,
+            },
+            default=str,
+            ensure_ascii=False,
+        )
+        res = llm.generate_structured(
+            feature_id="whatsapp_langgraph_qa",
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            fallback_payload={"reply": det_reply},
+            text_fields=frozenset({"reply"}),
+        )
+        candidate = str(res.structured.get("reply") or "").strip()
+        used_llm = bool(candidate) and not res.fallback_used
+        return {
+            "candidate_reply": candidate if used_llm else det_reply,
+            "candidate_used_llm": used_llm,
+            "compose_attempts": attempts,
+        }
+
+    def verify_reply(state: WhatsAppAgentState) -> dict[str, Any]:
+        det_reply = state.get("deterministic_reply") or "No ledger data found."
+        if state.get("result_intent") == "cash_balance_query":
+            return {"verify_errors": []}
+
+        candidate = str(state.get("candidate_reply") or "").strip()
+        used_llm = bool(state.get("candidate_used_llm"))
+        attempts = int(state.get("compose_attempts") or 1)
+        tool_data = state.get("tool_data") or {}
+
+        if not used_llm or not candidate:
+            return {
+                "reply_text": det_reply,
+                "result_intent": "ai_workspace_query",
+                "result_status": "processed",
+                "verify_errors": [],
+                "extra_meta": {
+                    "langgraph": True,
+                    "tools": state.get("tools", []),
+                    "query_focus": state.get("query_focus", "general"),
+                    "llm_formatted": False,
+                    "compose_attempts": attempts,
+                    "period_label": state.get("period_label", ""),
+                },
             }
 
         allowed = collect_allowed_numbers(
@@ -1355,59 +2096,58 @@ def build_whatsapp_agent_graph(
                 "today": state.get("today", ""),
             },
         )
-        system_prompt = (
-            "You are Balanc, a strictly factual WhatsApp accounting assistant. "
-            f"{lang_instruction} "
-            "Answer the user's question directly and concisely (under 1100 characters, "
-            "WhatsApp friendly using *bold* and short bullets). "
-            "STRICT RULE: ONLY use numbers that appear verbatim in the provided JSON data. "
-            "Never estimate, round differently, or invent any number. "
-            'Return JSON with exactly one key: {"reply": "..."}.'
-        )
-        user_prompt = json.dumps(
-            {
-                "business": state["business_name"],
-                "currency": state["currency"],
-                "question": redact_personal_data(state.get("message_text", "")),
-                "verified_ledger_data": tool_data,
-            },
-            default=str,
-        )
-        res = llm.generate_structured(
-            feature_id="whatsapp_langgraph_qa",
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            fallback_payload={"reply": det_reply},
-        )
-        candidate = str(res.structured.get("reply") or "").strip()
-        used_llm = False
-        if candidate and not res.fallback_used:
-            invented = verify_no_invented_numbers(candidate, allowed)
-            if not invented:
-                final_reply = candidate[:1500]
-                used_llm = True
-            else:
-                logger.warning(
-                    "whatsapp.agent_numeric_guard_fallback invented=%s",
-                    invented[:5],
-                )
-                final_reply = det_reply
-        else:
-            final_reply = det_reply
+        invented = verify_no_invented_numbers(candidate, allowed)
+        if not invented:
+            return {
+                "reply_text": candidate[:1500],
+                "result_intent": "ai_workspace_query",
+                "result_status": "processed",
+                "verify_errors": [],
+                "extra_meta": {
+                    "langgraph": True,
+                    "tools": state.get("tools", []),
+                    "query_focus": state.get("query_focus", "general"),
+                    "llm_formatted": True,
+                    "compose_attempts": attempts,
+                    "period_label": state.get("period_label", ""),
+                },
+            }
 
+        if attempts < 2:
+            logger.info(
+                "whatsapp.agent_numeric_guard_retry attempt=%s invented=%s",
+                attempts,
+                invented[:6],
+            )
+            return {"verify_errors": invented[:6]}
+
+        logger.warning(
+            "whatsapp.agent_numeric_guard_fallback attempts=%s invented=%s",
+            attempts,
+            invented[:6],
+        )
         return {
-            "reply_text": final_reply,
+            "reply_text": det_reply,
             "result_intent": "ai_workspace_query",
             "result_status": "processed",
+            "verify_errors": [],
             "extra_meta": {
                 "langgraph": True,
                 "tools": state.get("tools", []),
-                "llm_formatted": used_llm,
+                "query_focus": state.get("query_focus", "general"),
+                "llm_formatted": False,
+                "compose_attempts": attempts,
                 "period_label": state.get("period_label", ""),
             },
         }
 
+    def route_after_verify(state: WhatsAppAgentState) -> str:
+        if state.get("verify_errors") and int(state.get("compose_attempts") or 0) < 2:
+            return "retry"
+        return "done"
+
     workflow = StateGraph(WhatsAppAgentState)
+    workflow.add_node("load_conversation_memory", load_conversation_memory)
     workflow.add_node("classify_and_plan", classify_and_plan)
     workflow.add_node("render_help", render_help)
     workflow.add_node("list_pending_approvals", list_pending_approvals)
@@ -1415,8 +2155,10 @@ def build_whatsapp_agent_graph(
     workflow.add_node("execute_draft_creation", execute_draft_creation)
     workflow.add_node("run_workspace_tools", run_workspace_tools)
     workflow.add_node("compose_reply", compose_reply)
+    workflow.add_node("verify_reply", verify_reply)
 
-    workflow.add_edge(START, "classify_and_plan")
+    workflow.add_edge(START, "load_conversation_memory")
+    workflow.add_edge("load_conversation_memory", "classify_and_plan")
     workflow.add_conditional_edges(
         "classify_and_plan",
         route_after_classify,
@@ -1429,7 +2171,15 @@ def build_whatsapp_agent_graph(
         },
     )
     workflow.add_edge("run_workspace_tools", "compose_reply")
-    workflow.add_edge("compose_reply", END)
+    workflow.add_edge("compose_reply", "verify_reply")
+    workflow.add_conditional_edges(
+        "verify_reply",
+        route_after_verify,
+        {
+            "retry": "compose_reply",
+            "done": END,
+        },
+    )
     workflow.add_edge("render_help", END)
     workflow.add_edge("list_pending_approvals", END)
     workflow.add_edge("save_clarification_note", END)
