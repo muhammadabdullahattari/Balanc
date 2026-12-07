@@ -210,9 +210,10 @@ export function WhatsAppTwoWayPanel() {
             <MessageSquare size={18} /> 2-Way WhatsApp Bookkeeping
           </h2>
           <p className="muted" style={{ margin: "4px 0 0" }}>
-            Forward receipts into draft bills, approve payment runs with your
-            authenticator code, answer clarifications into transaction comments,
-            and receive weekly English or Urdu digests.
+            Ask LangGraph AI anything about your live books (profit, cash,
+            overdue invoices, bills), create reviewable draft invoices/bills by
+            text or receipt photo, approve payment runs with 2FA, and receive
+            weekly English or Urdu digests.
           </p>
         </div>
         <Badge tone={statusQ.data?.mode === "live" ? "good" : "warning"}>
@@ -395,10 +396,32 @@ export function WhatsAppTwoWayPanel() {
               variant="ghost"
               onClick={() => {
                 setSimType("text");
+                setSimBody("What was the net profit this year?");
+              }}
+            >
+              Try AI Question
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setSimType("text");
                 setSimBody("BALANCE");
               }}
             >
               Try BALANCE
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setSimType("text");
+                setSimBody(
+                  "Create draft invoice for Balanc Test Customer LLC for 25000 consulting",
+                );
+              }}
+            >
+              Try Draft Invoice
             </Button>
             <Button
               type="button"
@@ -417,7 +440,7 @@ export function WhatsAppTwoWayPanel() {
               onClick={() => {
                 setSimType("text");
                 setSimBody(
-                  "This payment was for March office electricity bill",
+                  "NOTE This payment was for March office electricity bill",
                 );
               }}
             >

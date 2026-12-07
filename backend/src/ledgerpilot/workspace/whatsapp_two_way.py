@@ -40,6 +40,7 @@ from ledgerpilot.tenancy.service import authorize, business_today, get_business
 from ledgerpilot.trade import fraud_shield
 from ledgerpilot.trade import repository as trade_repo
 from ledgerpilot.workspace import comments as comments_service
+from ledgerpilot.workspace import whatsapp_agent_graph
 from ledgerpilot.workspace.models import Evidence, EvidenceJob
 from ledgerpilot.workspace.p3_automation import (
     _insert_document_create_draft,
@@ -1033,55 +1034,28 @@ def process_inbound_message(
         if run_uuid is not None:
             out_entity_type = "payment_run"
             out_entity_id = run_uuid
-    elif clean_text.upper() in {"BALANCE", "CASH", "SUMMARY", "STATUS", "حساب", "بیلنس"}:
-        intent = "cash_balance_query"
-        reply_text, _report = build_weekly_digest_text(db, business_id, locale=locale)
-    elif clean_text.upper() in {"HI", "HELLO", "HEY", "HELP", "MENU", "SALAM", "ASSALAM"}:
-        intent = "help"
-        reply_text = (
-            "LedgerPilot WhatsApp commands:\n"
-            "- Send a receipt photo/PDF -> creates a reviewable draft bill\n"
-            "- BALANCE -> verified cash & runway summary\n"
-            "- APPROVE <6-digit TOTP> -> approve pending payment run\n"
-            "- Reply to any clarification prompt -> saved on the entry"
-        )
-    elif clean_text:
-        rk, rid, comment_body = _resolve_comment_target(
-            db, business_id, linked_entity_type, linked_entity_id, clean_text
-        )
-        if rk is not None and rid is not None and comment_body:
-            intent = "clarification_comment"
-            who = _principal_for_user(db, user_id, mfa_verified=True)
-            created = comments_service.create_comment(
-                db,
-                settings,
-                who,
-                business_id,
-                comments_service.CommentCreate(
-                    resource_kind=rk,
-                    resource_id=rid,
-                    body=f"[WhatsApp {format_e164(from_phone)}] {comment_body}",
-                ),
-            )
-            out_entity_type = rk
-            out_entity_id = rid
-            extra_meta = {"comment_id": created["id"]}
-            reply_text = (
-                f"Saved your note on {rk.replace('_', ' ')} ({str(rid)[:8]}). "
-                "Visible in the workspace comment drawer."
-            )
-        else:
-            intent = "help"
-            reply_text = (
-                "LedgerPilot WhatsApp commands:\n"
-                "- Send a receipt photo/PDF -> creates a reviewable draft bill\n"
-                "- BALANCE -> verified cash & runway summary\n"
-                "- APPROVE <6-digit TOTP> -> approve pending payment run\n"
-                "- Reply to any clarification prompt -> saved on the entry"
-            )
     else:
-        intent = "help"
-        reply_text = "Send a receipt photo/PDF, type BALANCE, or APPROVE <6-digit TOTP>."
+        who = _principal_for_user(db, user_id, mfa_verified=True)
+        agent_out = whatsapp_agent_graph.run_whatsapp_langgraph_agent(
+            db,
+            settings,
+            business_id=business_id,
+            user_id=user_id,
+            from_phone=format_e164(from_phone),
+            locale=locale,
+            message_text=clean_text,
+            actor_principal=who,
+            linked_entity_type=linked_entity_type,
+            linked_entity_id=linked_entity_id,
+        )
+        intent = str(agent_out["intent"])
+        status = str(agent_out["status"])
+        reply_text = str(agent_out["reply_text"])
+        if agent_out.get("linked_entity_type"):
+            out_entity_type = str(agent_out["linked_entity_type"])
+        if agent_out.get("linked_entity_id") is not None:
+            out_entity_id = agent_out["linked_entity_id"]
+        extra_meta = dict(agent_out.get("extra_meta") or {})
 
     msg_id = uuid4()
     db.execute(
