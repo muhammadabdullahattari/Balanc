@@ -225,7 +225,12 @@ class FoundationMiddleware:
             await reject("ERR_REQUEST_TIMEOUT", "The request body took too long to arrive.", 408)
             return
         body = b"".join(chunks)
-        if not upload and not public_upload and excessive_depth(body):
+        third_party_webhook = request.method == "POST" and (
+            path == f"{api_prefix}/billing/stripe/webhook"
+            or path.startswith(f"{api_prefix}/webhooks/")
+        )
+        depth_limit = 24 if third_party_webhook else 10
+        if not upload and not public_upload and excessive_depth(body, max_depth=depth_limit):
             await reject("ERR_JSON_DEPTH", "JSON nesting exceeds ten levels.", 422)
             return
         rate_guarded_public = request.method == "POST" and (
@@ -422,7 +427,7 @@ def in_memory_rate_limited(
     return delay
 
 
-def excessive_depth(body: bytes) -> bool:
+def excessive_depth(body: bytes, max_depth: int = 10) -> bool:
     depth = 0
     quoted = escaped = False
     for byte in body:
@@ -437,7 +442,7 @@ def excessive_depth(body: bytes) -> bool:
             quoted = True
         elif byte in (91, 123):
             depth += 1
-            if depth > 10:
+            if depth > max_depth:
                 return True
         elif byte in (93, 125):
             depth -= 1

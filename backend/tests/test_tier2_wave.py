@@ -526,3 +526,75 @@ def test_platform_default_whatsapp_hides_shared_ids_and_masked_token() -> None:
     assert status["whatsapp_business_account_id"] == ""
     assert status["whatsapp_token_masked"] == ""
     assert status["default_whatsapp_recipient"] == ""
+
+
+async def test_whatsapp_webhook_accepts_deep_meta_status_payload() -> None:
+    import json
+
+    import httpx
+    from cryptography.fernet import Fernet
+
+    from ledgerpilot.config import Settings
+    from ledgerpilot.main import create_app
+
+    # Real Meta WhatsApp statuses/errors webhook has JSON nesting depth 11.
+    deep_meta_payload = json.dumps(
+        {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "id": "1157964533301645",
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "messaging_product": "whatsapp",
+                                "metadata": {"phone_number_id": "1421331371072846"},
+                                "statuses": [
+                                    {
+                                        "id": "wamid.test",
+                                        "status": "failed",
+                                        "recipient_id": "923412685261",
+                                        "errors": [
+                                            {
+                                                "code": 131047,
+                                                "title": "Re-engagement message",
+                                                "error_data": {"details": "24h window closed"},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+    ).encode("utf-8")
+
+    secret = "meta-depth-test-secret"
+    sig = (
+        "sha256=" + hmac.new(secret.encode("utf-8"), deep_meta_payload, hashlib.sha256).hexdigest()
+    )
+    settings = Settings(
+        _env_file=None,
+        app_env="local",
+        session_signing_key="synthetic-depth-test-key-at-least-32-bytes",
+        frontend_origins="http://localhost:5173",
+        mfa_encryption_key=Fernet.generate_key().decode(),
+        evidence_encryption_key=Fernet.generate_key().decode(),
+        whatsapp_app_secret=SecretStr(secret),
+    )
+    app = create_app(settings)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://api.test",
+    ) as client:
+        resp = await client.post(
+            "/api/v1/webhooks/whatsapp",
+            headers={"X-Hub-Signature-256": sig, "Content-Type": "application/json"},
+            content=deep_meta_payload,
+        )
+        # Must NOT fail at middleware with 422 ERR_JSON_DEPTH
+        assert resp.status_code != 422, resp.text
+        assert "ERR_JSON_DEPTH" not in resp.text
