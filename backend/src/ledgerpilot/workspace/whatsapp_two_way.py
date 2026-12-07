@@ -1036,6 +1036,15 @@ def process_inbound_message(
     elif clean_text.upper() in {"BALANCE", "CASH", "SUMMARY", "STATUS", "حساب", "بیلنس"}:
         intent = "cash_balance_query"
         reply_text, _report = build_weekly_digest_text(db, business_id, locale=locale)
+    elif clean_text.upper() in {"HI", "HELLO", "HEY", "HELP", "MENU", "SALAM", "ASSALAM"}:
+        intent = "help"
+        reply_text = (
+            "LedgerPilot WhatsApp commands:\n"
+            "- Send a receipt photo/PDF -> creates a reviewable draft bill\n"
+            "- BALANCE -> verified cash & runway summary\n"
+            "- APPROVE <6-digit TOTP> -> approve pending payment run\n"
+            "- Reply to any clarification prompt -> saved on the entry"
+        )
     elif clean_text:
         rk, rid, comment_body = _resolve_comment_target(
             db, business_id, linked_entity_type, linked_entity_id, clean_text

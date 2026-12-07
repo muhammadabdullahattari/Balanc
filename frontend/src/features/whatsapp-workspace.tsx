@@ -126,9 +126,23 @@ export function WhatsAppTwoWayPanel() {
         }),
       ),
     onSuccess: (res) => {
-      const r = res as unknown as { dispatched?: number };
+      const r = res as unknown as {
+        dispatched?: number;
+        recipients?: {
+          phone_e164?: string;
+          delivery?: { mode?: string; note?: string; text_fallback_reason?: string };
+        }[];
+      };
+      const lines = (r.recipients || []).map((rec) => {
+        const mode = rec.delivery?.mode || "unknown";
+        const note = rec.delivery?.note || rec.delivery?.text_fallback_reason || "";
+        return `${rec.phone_e164 || "recipient"}: ${mode}${note ? ` (${note})` : ""}`;
+      });
       setSimOutput(
-        `Weekly cash-flow digest dispatched to ${r.dispatched ?? 0} bound number(s).`,
+        [
+          `Weekly cash-flow digest dispatched to ${r.dispatched ?? 0} bound number(s).`,
+          ...lines,
+        ].join("\n"),
       );
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "wa-2way-messages"],

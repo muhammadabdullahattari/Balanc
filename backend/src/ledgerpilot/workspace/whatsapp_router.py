@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,11 +14,14 @@ from sqlalchemy import text
 from ledgerpilot.config import Settings
 from ledgerpilot.database import set_context
 from ledgerpilot.identity.dependencies import DB, Identity
+from ledgerpilot.shared.containment import operation_allowed
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.tenancy.service import authorize, get_business
 from ledgerpilot.workspace import whatsapp_two_way as svc
+from ledgerpilot.workspace.p3_automation import _load_workspace_channel_config
 
 router = APIRouter(tags=["whatsapp-two-way"])
+_wa_router_log = logging.getLogger("ledgerpilot.operations")
 
 
 @router.get("/webhooks/whatsapp", response_class=PlainTextResponse)
@@ -122,6 +126,11 @@ async def whatsapp_webhook_receive(
                 )
                 processed.append(out)
 
+    _wa_router_log.info(
+        "whatsapp.webhook_received processed=%d unmatched=%d",
+        len(processed),
+        unmatched,
+    )
     return {
         "received": True,
         "processed_count": len(processed),
@@ -142,22 +151,22 @@ def get_whatsapp_two_way_status(
     base_url = str(request.base_url).rstrip("/")
     webhook_url = f"{base_url}{settings.api_v1_prefix}/webhooks/whatsapp"
     bindings = svc.list_bindings(db, business_id)
+    ws_cfg = _load_workspace_channel_config(db, settings, business_id)
+    workspace_live = bool(
+        ws_cfg.get("whatsapp_access_token") and ws_cfg.get("whatsapp_phone_number_id")
+    )
+    shared_allowed = operation_allowed(settings, "shared_messaging_credentials")
+    shared_live = bool(
+        shared_allowed and settings.whatsapp_access_token and settings.whatsapp_phone_number_id
+    )
+    cloud_ready = workspace_live or shared_live
     return {
         "webhook_url": webhook_url,
         "verify_token_configured": bool(settings.whatsapp_verify_token),
         "app_secret_configured": bool(settings.whatsapp_app_secret),
-        "cloud_token_configured": bool(
-            settings.whatsapp_access_token and settings.whatsapp_phone_number_id
-        ),
-        "mode": (
-            "live"
-            if (
-                settings.whatsapp_access_token
-                and settings.whatsapp_phone_number_id
-                and settings.whatsapp_app_secret
-            )
-            else "sandbox"
-        ),
+        "cloud_token_configured": cloud_ready,
+        "shared_credentials_allowed": shared_allowed,
+        "mode": ("live" if (cloud_ready and settings.whatsapp_app_secret) else "sandbox"),
         "binding_count": len(bindings),
     }
 

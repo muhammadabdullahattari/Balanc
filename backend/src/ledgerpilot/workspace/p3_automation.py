@@ -12,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import struct
@@ -710,6 +711,31 @@ def _build_channels_status(settings: Settings, ws_cfg: dict[str, str]) -> dict[s
     }
 
 
+_whatsapp_log = logging.getLogger("ledgerpilot.operations")
+
+
+def _extract_meta_http_error(exc: Exception) -> str:
+    """Safely extract Meta Graph API error code/message without exposing tokens."""
+    if isinstance(exc, urllib.error.HTTPError):
+        status = getattr(exc, "code", "")
+        try:
+            body_raw = exc.read().decode("utf-8", errors="replace")
+            parsed = json.loads(body_raw)
+            err = parsed.get("error") if isinstance(parsed, dict) else None
+            if isinstance(err, dict):
+                code = err.get("code")
+                subcode = err.get("error_subcode")
+                msg = str(err.get("message") or "").strip()
+                details = str((err.get("error_data") or {}).get("details") or "").strip()
+                tag = f"#{code}" + (f"/{subcode}" if subcode else "") if code else f"HTTP {status}"
+                parts = [p for p in (tag, msg, details) if p]
+                return " — ".join(parts)[:300]
+        except Exception:
+            pass
+        return f"HTTP {status}: {exc.reason}"[:240]
+    return str(exc)[:240]
+
+
 def _send_whatsapp_cloud_message(
     settings: Settings,
     phone_number: str,
@@ -746,6 +772,7 @@ def _send_whatsapp_cloud_message(
             "type": "text",
             "text": {"preview_url": False, "body": message_body},
         }
+        text_err = ""
         try:
             req = urllib.request.Request(
                 url,
@@ -762,7 +789,13 @@ def _send_whatsapp_cloud_message(
                     "http_status": resp.status,
                     "response": data,
                 }
-        except Exception:
+        except Exception as exc:
+            text_err = _extract_meta_http_error(exc)
+            _whatsapp_log.warning(
+                "whatsapp.cloud_text_failed recipient_last4=%s detail=%s",
+                clean_to[-4:],
+                text_err,
+            )
             tpl_payload = {
                 "messaging_product": "whatsapp",
                 "to": clean_to,
@@ -786,18 +819,36 @@ def _send_whatsapp_cloud_message(
                     return msg_id, {
                         "mode": "meta_cloud_template_live",
                         "http_status": resp.status,
+                        "text_fallback_reason": text_err,
                         "response": data,
                     }
-            except Exception as exc:
+            except Exception as exc2:
+                tpl_err = _extract_meta_http_error(exc2)
+                _whatsapp_log.warning(
+                    "whatsapp.cloud_template_failed recipient_last4=%s text_err=%s template_err=%s",
+                    clean_to[-4:],
+                    text_err,
+                    tpl_err,
+                )
                 return f"wamid.sandbox.{uuid4().hex[:18]}", {
                     "mode": "whatsapp_sandbox_fallback",
                     "recipient": clean_to,
-                    "note": str(exc)[:160],
+                    "note": f"{text_err} | template fallback: {tpl_err}"[:320],
                 }
 
+    sandbox_note = (
+        "Platform WhatsApp token is set in Railway, but UNVERIFIED_OPERATIONS does not include "
+        '"shared_messaging_credentials" (or connect your own WhatsApp below).'
+        if (
+            bool(settings.whatsapp_access_token and settings.whatsapp_phone_number_id)
+            and not operation_allowed(settings, "shared_messaging_credentials")
+        )
+        else "WhatsApp Cloud API credentials not configured."
+    )
     return f"wamid.sandbox.{uuid4().hex[:18]}", {
         "mode": "whatsapp_cloud_sandbox",
         "recipient": clean_to,
+        "note": sandbox_note,
         "preview": message_body,
     }
 
