@@ -486,106 +486,214 @@ export function MultichannelReminders({
       {showWhatsapp && (
         <div className="panel">
           <h3>Connect WhatsApp</h3>
-          <p className="muted">
-            Link your own WhatsApp Business number so reminders come from your
-            business. Your access token is stored securely and never shown
-            again.
-          </p>
-          <ol className="muted">
-            <li>Open your WhatsApp Business account in Meta Business Suite.</li>
-            <li>Copy the phone number ID, account ID and access token.</li>
-            <li>Paste them below and choose who should receive reminders.</li>
-          </ol>
-          <ErrorNotice error={whatsappError} />
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const fd = new FormData(e.currentTarget);
-              setWhatsappNotice("");
-              connectChannelsMutation.mutate({
-                whatsapp_phone_number_id: String(
-                  fd.get("whatsapp_phone_number_id") || "",
-                ),
-                whatsapp_business_account_id: String(
-                  fd.get("whatsapp_business_account_id") || "",
-                ),
-                whatsapp_access_token: String(
-                  fd.get("whatsapp_access_token") || "",
-                ),
-                default_whatsapp_recipient: String(
-                  fd.get("default_whatsapp_recipient") || "",
-                ),
-              });
-            }}
-          >
-            <div className="form-grid">
-              <Field label="Phone number ID">
-                <input
-                  name="whatsapp_phone_number_id"
-                  placeholder={
-                    cs?.whatsapp_phone_number_id || "e.g. 100000000000001"
-                  }
-                />
-              </Field>
-              <Field label="Business account ID">
-                <input
-                  name="whatsapp_business_account_id"
-                  placeholder={
-                    cs?.whatsapp_business_account_id || "e.g. 1877048859962524"
-                  }
-                />
-              </Field>
-              <Field
-                label={`Access token ${cs?.whatsapp_token_masked ? `(saved: ${cs.whatsapp_token_masked})` : ""}`}
-              >
-                <input
-                  name="whatsapp_access_token"
-                  type="password"
-                  placeholder="Paste your access token"
-                />
-              </Field>
-              <Field label="Default recipient (phone number)">
-                <input
-                  name="default_whatsapp_recipient"
-                  defaultValue={
-                    cs?.whatsapp_mode === "workspace_custom"
-                      ? cs?.default_whatsapp_recipient || ""
-                      : ""
-                  }
-                  placeholder="e.g. +15550192834"
-                />
-              </Field>
-            </div>
-            <div className="p3-actions-row">
-              <Button type="submit" busy={connectChannelsMutation.isPending}>
-                Save WhatsApp connection
-              </Button>
-              {cs?.whatsapp_mode === "workspace_custom" && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  busy={connectChannelsMutation.isPending}
-                  onClick={() => {
-                    setWhatsappNotice("");
-                    connectChannelsMutation.mutate({
-                      disconnect_whatsapp: true,
-                    });
-                  }}
-                >
-                  Disconnect WhatsApp
-                </Button>
-              )}
-            </div>
-            {whatsappNotice && (
-              <p
-                role="status"
-                className="success-text"
-                style={{ marginTop: "8px" }}
-              >
-                {whatsappNotice}
+          {cs?.whatsapp_mode === "platform_default" ? (
+            <>
+              <p className="notice" role="status" style={{ marginBottom: "12px" }}>
+                <strong>Connected via Balanc WhatsApp</strong> — ready to use.
+                Just bind your own, HR, or accountant phone numbers above (no
+                Meta setup needed).
               </p>
-            )}
-          </form>
+              <details>
+                <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                  Optional: Connect your own WhatsApp Business number instead
+                </summary>
+                <div style={{ marginTop: "12px" }}>
+                  <p className="muted">
+                    Only needed if you want reminders to come from your own
+                    company WhatsApp Business number. Your access token is
+                    stored encrypted and never shown again.
+                  </p>
+                  <ol className="muted">
+                    <li>
+                      Open your WhatsApp Business account in Meta Business
+                      Suite.
+                    </li>
+                    <li>
+                      Copy the phone number ID, account ID and access token.
+                    </li>
+                    <li>
+                      Paste them below and choose who should receive reminders.
+                    </li>
+                  </ol>
+                  <ErrorNotice error={whatsappError} />
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const fd = new FormData(e.currentTarget);
+                      setWhatsappNotice("");
+                      connectChannelsMutation.mutate({
+                        whatsapp_phone_number_id: String(
+                          fd.get("whatsapp_phone_number_id") || "",
+                        ),
+                        whatsapp_business_account_id: String(
+                          fd.get("whatsapp_business_account_id") || "",
+                        ),
+                        whatsapp_access_token: String(
+                          fd.get("whatsapp_access_token") || "",
+                        ),
+                        default_whatsapp_recipient: String(
+                          fd.get("default_whatsapp_recipient") || "",
+                        ),
+                      });
+                    }}
+                  >
+                    <div className="form-grid">
+                      <Field label="Phone number ID">
+                        <input
+                          name="whatsapp_phone_number_id"
+                          placeholder="e.g. 100000000000001"
+                        />
+                      </Field>
+                      <Field label="Business account ID">
+                        <input
+                          name="whatsapp_business_account_id"
+                          placeholder="e.g. 1877048859962524"
+                        />
+                      </Field>
+                      <Field label="Access token">
+                        <input
+                          name="whatsapp_access_token"
+                          type="password"
+                          placeholder="Paste your access token"
+                        />
+                      </Field>
+                      <Field label="Default recipient (phone number)">
+                        <input
+                          name="default_whatsapp_recipient"
+                          placeholder="e.g. +15550192834"
+                        />
+                      </Field>
+                    </div>
+                    <div className="p3-actions-row">
+                      <Button
+                        type="submit"
+                        busy={connectChannelsMutation.isPending}
+                      >
+                        Save WhatsApp connection
+                      </Button>
+                    </div>
+                    {whatsappNotice && (
+                      <p
+                        role="status"
+                        className="success-text"
+                        style={{ marginTop: "8px" }}
+                      >
+                        {whatsappNotice}
+                      </p>
+                    )}
+                  </form>
+                </div>
+              </details>
+            </>
+          ) : (
+            <>
+              <p className="muted">
+                Link your own WhatsApp Business number so reminders come from
+                your business. Your access token is stored securely and never
+                shown again.
+              </p>
+              <ol className="muted">
+                <li>
+                  Open your WhatsApp Business account in Meta Business Suite.
+                </li>
+                <li>Copy the phone number ID, account ID and access token.</li>
+                <li>
+                  Paste them below and choose who should receive reminders.
+                </li>
+              </ol>
+              <ErrorNotice error={whatsappError} />
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const fd = new FormData(e.currentTarget);
+                  setWhatsappNotice("");
+                  connectChannelsMutation.mutate({
+                    whatsapp_phone_number_id: String(
+                      fd.get("whatsapp_phone_number_id") || "",
+                    ),
+                    whatsapp_business_account_id: String(
+                      fd.get("whatsapp_business_account_id") || "",
+                    ),
+                    whatsapp_access_token: String(
+                      fd.get("whatsapp_access_token") || "",
+                    ),
+                    default_whatsapp_recipient: String(
+                      fd.get("default_whatsapp_recipient") || "",
+                    ),
+                  });
+                }}
+              >
+                <div className="form-grid">
+                  <Field label="Phone number ID">
+                    <input
+                      name="whatsapp_phone_number_id"
+                      placeholder={
+                        cs?.whatsapp_phone_number_id || "e.g. 100000000000001"
+                      }
+                    />
+                  </Field>
+                  <Field label="Business account ID">
+                    <input
+                      name="whatsapp_business_account_id"
+                      placeholder={
+                        cs?.whatsapp_business_account_id ||
+                        "e.g. 1877048859962524"
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label={`Access token ${cs?.whatsapp_token_masked ? `(saved: ${cs.whatsapp_token_masked})` : ""}`}
+                  >
+                    <input
+                      name="whatsapp_access_token"
+                      type="password"
+                      placeholder="Paste your access token"
+                    />
+                  </Field>
+                  <Field label="Default recipient (phone number)">
+                    <input
+                      name="default_whatsapp_recipient"
+                      defaultValue={
+                        cs?.whatsapp_mode === "workspace_custom"
+                          ? cs?.default_whatsapp_recipient || ""
+                          : ""
+                      }
+                      placeholder="e.g. +15550192834"
+                    />
+                  </Field>
+                </div>
+                <div className="p3-actions-row">
+                  <Button type="submit" busy={connectChannelsMutation.isPending}>
+                    Save WhatsApp connection
+                  </Button>
+                  {cs?.whatsapp_mode === "workspace_custom" && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      busy={connectChannelsMutation.isPending}
+                      onClick={() => {
+                        setWhatsappNotice("");
+                        connectChannelsMutation.mutate({
+                          disconnect_whatsapp: true,
+                        });
+                      }}
+                    >
+                      Disconnect WhatsApp
+                    </Button>
+                  )}
+                </div>
+                {whatsappNotice && (
+                  <p
+                    role="status"
+                    className="success-text"
+                    style={{ marginTop: "8px" }}
+                  >
+                    {whatsappNotice}
+                  </p>
+                )}
+              </form>
+            </>
+          )}
         </div>
       )}
 

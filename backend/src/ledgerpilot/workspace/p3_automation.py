@@ -658,18 +658,10 @@ def _build_channels_status(settings: Settings, ws_cfg: dict[str, str]) -> dict[s
     env_wa_phone_id = _platform_messaging(
         settings, "whatsapp_phone_number_id", "WHATSAPP_PHONE_NUMBER_ID"
     )
-    env_wa_biz_id = _platform_messaging(
-        settings, "whatsapp_business_account_id", "WHATSAPP_BUSINESS_ACCOUNT_ID"
-    )
-    env_wa_recipient = _platform_messaging(
-        settings, "whatsapp_default_recipient", "WHATSAPP_DEFAULT_RECIPIENT"
-    )
 
     wa_custom = bool(ws_wa_token and ws_wa_phone_id)
     wa_token = ws_wa_token if wa_custom else env_wa_token
     wa_phone_id = ws_wa_phone_id or env_wa_phone_id
-    wa_biz_id = ws_wa_biz_id or env_wa_biz_id
-    wa_recipient = ws_wa_recipient or env_wa_recipient
     wa_mode = (
         "workspace_custom"
         if wa_custom
@@ -683,12 +675,10 @@ def _build_channels_status(settings: Settings, ws_cfg: dict[str, str]) -> dict[s
 
     env_slack_webhook = _platform_messaging(settings, "slack_webhook_url", "SLACK_WEBHOOK_URL")
     env_slack_bot = _platform_messaging(settings, "slack_bot_token", "SLACK_BOT_TOKEN")
-    env_slack_ch = _platform_messaging(settings, "slack_default_channel", "SLACK_DEFAULT_CHANNEL")
 
     slack_custom = bool(ws_slack_webhook or ws_slack_bot)
     slack_webhook = ws_slack_webhook if slack_custom else env_slack_webhook
     slack_bot = ws_slack_bot if slack_custom else env_slack_bot
-    slack_ch = ws_slack_ch or env_slack_ch
     slack_mode = (
         "workspace_custom"
         if slack_custom
@@ -698,15 +688,18 @@ def _build_channels_status(settings: Settings, ws_cfg: dict[str, str]) -> dict[s
     return {
         "whatsapp_cloud_connected": bool(wa_token and wa_phone_id),
         "whatsapp_mode": wa_mode,
-        "whatsapp_phone_number_id": wa_phone_id,
-        "whatsapp_business_account_id": wa_biz_id,
-        "whatsapp_token_masked": _mask_secret(wa_token),
-        "default_whatsapp_recipient": wa_recipient,
+        # Never expose shared platform WhatsApp IDs or masked tokens to tenant UIs.
+        "whatsapp_phone_number_id": ws_wa_phone_id if wa_custom else "",
+        "whatsapp_business_account_id": ws_wa_biz_id if wa_custom else "",
+        "whatsapp_token_masked": _mask_secret(ws_wa_token) if wa_custom else "",
+        "default_whatsapp_recipient": ws_wa_recipient if wa_custom else "",
         "slack_connected": bool(slack_webhook or slack_bot),
         "slack_mode": slack_mode,
         "slack_workspace_name": ws_slack_name,
-        "slack_credentials_masked": _mask_secret(slack_webhook or slack_bot),
-        "default_slack_channel": slack_ch,
+        "slack_credentials_masked": (
+            _mask_secret(ws_slack_webhook or ws_slack_bot) if slack_custom else ""
+        ),
+        "default_slack_channel": ws_slack_ch if slack_custom else "",
         "email_fallback_enabled": True,
     }
 

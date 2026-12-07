@@ -505,3 +505,24 @@ def test_migration_0064_tier2_definer_rls_policies_and_open_balance_links(
     wa_src = inspect.getsource(whatsapp_two_way.send_invoice_via_whatsapp)
     assert "due_snapshots(" in wa_src
     assert "https://wa.me/" in wa_src
+
+
+def test_platform_default_whatsapp_hides_shared_ids_and_masked_token() -> None:
+    from ledgerpilot.workspace import p3_automation as p3
+
+    hosted = Settings(_env_file=None, app_env="test").model_copy(
+        update={
+            "app_env": "production",
+            "whatsapp_phone_number_id": "1564996120024596",
+            "whatsapp_business_account_id": "1419667383304456",
+            "whatsapp_access_token": SecretStr("EAAQ1n_synthetic_platform_token_ZDZD"),
+            "unverified_operations": frozenset({"shared_messaging_credentials"}),
+        }
+    )
+    status = p3._build_channels_status(hosted, {})
+    assert status["whatsapp_cloud_connected"] is True
+    assert status["whatsapp_mode"] == "platform_default"
+    assert status["whatsapp_phone_number_id"] == ""
+    assert status["whatsapp_business_account_id"] == ""
+    assert status["whatsapp_token_masked"] == ""
+    assert status["default_whatsapp_recipient"] == ""

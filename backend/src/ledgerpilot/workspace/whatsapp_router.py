@@ -60,11 +60,33 @@ async def whatsapp_webhook_receive(
 
     processed: list[dict[str, Any]] = []
     unmatched = 0
+    status_updates = 0
     for entry in payload.get("entry") or []:
         for change in entry.get("changes") or []:
             value = change.get("value") or {}
             metadata = value.get("metadata") or {}
             phone_number_id = str(metadata.get("phone_number_id") or "")
+            for st in value.get("statuses") or []:
+                status_updates += 1
+                st_val = str(st.get("status") or "")
+                recip = str(st.get("recipient_id") or "")
+                if st_val == "failed":
+                    errs = st.get("errors") or []
+                    first_err = errs[0] if errs and isinstance(errs[0], dict) else {}
+                    _wa_router_log.warning(
+                        "whatsapp.delivery_status_failed recipient_last4=%s "
+                        "code=%s title=%s details=%s",
+                        recip[-4:],
+                        first_err.get("code"),
+                        str(first_err.get("title") or "")[:120],
+                        str((first_err.get("error_data") or {}).get("details") or "")[:200],
+                    )
+                else:
+                    _wa_router_log.info(
+                        "whatsapp.delivery_status recipient_last4=%s status=%s",
+                        recip[-4:],
+                        st_val,
+                    )
             for msg in value.get("messages") or []:
                 sender_raw = str(msg.get("from") or "")
                 try:
@@ -127,14 +149,16 @@ async def whatsapp_webhook_receive(
                 processed.append(out)
 
     _wa_router_log.info(
-        "whatsapp.webhook_received processed=%d unmatched=%d",
+        "whatsapp.webhook_received processed=%d unmatched=%d statuses=%d",
         len(processed),
         unmatched,
+        status_updates,
     )
     return {
         "received": True,
         "processed_count": len(processed),
         "unmatched": unmatched,
+        "status_updates_count": status_updates,
         "results": processed,
     }
 
