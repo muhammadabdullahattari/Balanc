@@ -667,42 +667,34 @@ export function FraudShieldBanner() {
   if (!shield.data || !shield.data.shield_status) return null;
   const alerts = shield.data.alerts ?? [];
   const status = shield.data.shield_status;
+  const total = shield.data.total_alerts;
+  const severe = [
+    shield.data.critical_count ? `${shield.data.critical_count} critical` : "",
+    shield.data.high_count ? `${shield.data.high_count} high` : "",
+  ].filter(Boolean);
+  const shown = alerts.slice(0, 5);
   return (
     <section
-      className="panel"
-      style={{
-        borderLeft: `4px solid ${
-          status === "blocked"
-            ? "var(--danger, #dc2626)"
-            : status === "attention"
-              ? "var(--warning, #d97706)"
-              : "var(--good, #16a34a)"
-        }`,
-      }}
+      className={`panel fraud-shield is-${status}`}
+      aria-label="Payment fraud shield"
     >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: "12px",
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+      <div className="fraud-shield-head">
+        <span className="fraud-shield-icon" aria-hidden="true">
           {status === "protected" ? (
             <ShieldCheck size={20} />
           ) : (
             <ShieldAlert size={20} />
           )}
-          <div>
-            <strong>Payment Fraud Shield</strong>
-            <p className="muted" style={{ margin: 0 }}>
-              {status === "protected"
-                ? "All open supplier bills passed duplicate, new-supplier, bank-change, and spike checks."
-                : `${shield.data.total_alerts} active risk flag(s) across open supplier bills (${shield.data.critical_count} critical, ${shield.data.high_count} high).`}
-            </p>
-          </div>
+        </span>
+        <div className="fraud-shield-copy">
+          <strong>Payment Fraud Shield</strong>
+          <p className="muted">
+            {status === "protected"
+              ? "All open supplier bills passed duplicate, new-supplier, bank-change and spike checks."
+              : `${total} ${total === 1 ? "bill needs" : "bills need"} a check before payment${
+                  severe.length ? ` (${severe.join(", ")})` : ""
+                }.`}
+          </p>
         </div>
         <Badge
           tone={
@@ -714,19 +706,16 @@ export function FraudShieldBanner() {
           }
         >
           {status === "blocked"
-            ? "Freeze active"
+            ? "Payments frozen"
             : status === "attention"
-              ? "Review alerts"
+              ? "Needs review"
               : "Protected"}
         </Badge>
       </div>
-      {alerts.length > 0 && (
-        <ul style={{ margin: "10px 0 0", paddingInlineStart: "18px" }}>
-          {alerts.slice(0, 5).map((a, idx) => (
-            <li
-              key={`${a.bill_id}-${a.code}-${idx}`}
-              style={{ marginBottom: "4px" }}
-            >
+      {shown.length > 0 && (
+        <ul className="fraud-shield-list">
+          {shown.map((a, idx) => (
+            <li key={`${a.bill_id}-${a.code}-${idx}`}>
               <Badge
                 tone={
                   a.severity === "critical" || a.severity === "high"
@@ -735,10 +724,16 @@ export function FraudShieldBanner() {
                 }
               >
                 {a.severity}
-              </Badge>{" "}
+              </Badge>
               <span>{a.message}</span>
             </li>
           ))}
+          {alerts.length > shown.length && (
+            <li className="muted">
+              +{alerts.length - shown.length} more flagged{" "}
+              {alerts.length - shown.length === 1 ? "bill" : "bills"}
+            </li>
+          )}
         </ul>
       )}
     </section>
@@ -891,7 +886,10 @@ export function PaymentRunsPanel({ openBills }: { openBills: TradeDoc[] }) {
                         : "good"
                   }
                 >
-                  {r.risk_summary?.total_alerts ?? 0} alert(s)
+                  {r.risk_summary?.total_alerts ?? 0}{" "}
+                  {(r.risk_summary?.total_alerts ?? 0) === 1
+                    ? "alert"
+                    : "alerts"}
                 </Badge>
               ),
             },

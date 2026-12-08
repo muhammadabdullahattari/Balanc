@@ -9,6 +9,7 @@ import {
   ErrorNotice,
   Field,
   Table,
+  plural,
 } from "../components/ui";
 import { useBusiness } from "./context";
 
@@ -49,12 +50,13 @@ export function WhatsAppTwoWayPanel() {
   const b = useBusiness();
   const path = { business_id: b.id };
 
-  const [phone, setPhone] = useState("+923001234567");
-  const [displayName, setDisplayName] = useState("Finance Owner");
+  // Start empty: a pre-filled sample number was easy to save by mistake.
+  const [phone, setPhone] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [locale, setLocale] = useState<"en" | "ur" | "ur-Latn">("en");
   const [weeklyDigest, setWeeklyDigest] = useState(true);
 
-  const [simPhone, setSimPhone] = useState("+923001234567");
+  const [simPhone, setSimPhone] = useState("");
   const [simType, setSimType] = useState<"text" | "document">("text");
   const [simBody, setSimBody] = useState("BALANCE");
   const [simFilename, setSimFilename] = useState("meezan-receipt.pdf");
@@ -100,7 +102,7 @@ export function WhatsAppTwoWayPanel() {
           params: { path },
           body: {
             phone_e164: phone,
-            display_name: displayName,
+            display_name: displayName.trim() || "Owner WhatsApp",
             phone_number_id: "",
             locale,
             weekly_digest_enabled: weeklyDigest,
@@ -140,7 +142,7 @@ export function WhatsAppTwoWayPanel() {
       });
       setSimOutput(
         [
-          `Weekly cash-flow digest dispatched to ${r.dispatched ?? 0} bound number(s).`,
+          `Weekly cash-flow digest sent to ${plural(r.dispatched, "bound number")}.`,
           ...lines,
         ].join("\n"),
       );
@@ -156,7 +158,7 @@ export function WhatsAppTwoWayPanel() {
         api.POST("/api/v1/businesses/{business_id}/whatsapp/simulate-inbound", {
           params: { path },
           body: {
-            from_phone: simPhone,
+            from_phone: simPhone.trim() || bindings[0]?.phone_e164 || "",
             message_type: simType,
             body_text: simBody,
             filename: simType === "document" ? simFilename : "",
@@ -275,6 +277,10 @@ export function WhatsAppTwoWayPanel() {
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="+923001234567"
+              inputMode="tel"
+              autoComplete="tel"
+              pattern="\+[1-9][0-9]{7,14}"
+              title="Use the international format, for example +923001234567"
               required
             />
           </Field>
@@ -344,11 +350,16 @@ export function WhatsAppTwoWayPanel() {
           >
             <Sparkles size={16} /> 2-Way Sandbox Simulator
           </h3>
-          <Field label="Sender Phone">
+          <Field
+            label="Sender Phone"
+            hint="Leave empty to use your first bound number."
+          >
             <input
               value={simPhone}
               onChange={(e) => setSimPhone(e.target.value)}
-              required
+              placeholder={bindings[0]?.phone_e164 || "+923001234567"}
+              inputMode="tel"
+              required={bindings.length === 0}
             />
           </Field>
           <Field label="Message Type">

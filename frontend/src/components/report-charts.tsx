@@ -708,6 +708,7 @@ export function VisualExportBar({
   onDownloadPdf,
   onDownloadHtml,
   downloadBusy,
+  downloadingFormat,
   onSendEmail,
   emailBusy,
   emailNotice,
@@ -717,6 +718,8 @@ export function VisualExportBar({
   onDownloadPdf?: () => void;
   onDownloadHtml?: () => void;
   downloadBusy?: boolean;
+  /** Which download is running, so only that button shows a spinner. */
+  downloadingFormat?: "pdf" | "html" | null;
   onSendEmail?: (recipientEmail: string) => void;
   emailBusy?: boolean;
   emailNotice?: string;
@@ -733,7 +736,8 @@ export function VisualExportBar({
           <Button
             type="button"
             variant="secondary"
-            busy={downloadBusy}
+            busy={downloadBusy && downloadingFormat !== "html"}
+            disabled={downloadBusy}
             onClick={onDownloadPdf}
           >
             Download PDF with charts
@@ -747,7 +751,8 @@ export function VisualExportBar({
           <Button
             type="button"
             variant="secondary"
-            busy={downloadBusy}
+            busy={downloadBusy && downloadingFormat !== "pdf"}
+            disabled={downloadBusy}
             onClick={onDownloadHtml}
           >
             Download HTML report

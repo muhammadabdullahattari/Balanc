@@ -4,6 +4,7 @@ import {
   cloneElement,
   isValidElement,
   useId,
+  useRef,
   useState,
   type ReactNode,
   type ReactElement,
@@ -20,11 +21,22 @@ import {
 } from "lucide-react";
 import { ApiError, queryClient } from "../api/runtime";
 
+/**
+ * The button pressed most recently. Several buttons often share one request
+ * (for example "Send on WhatsApp" and "Send on Slack" both use the same
+ * dispatch), so a shared `busy` flag would spin every one of them. Only the
+ * button the person actually pressed shows the spinner; the others are just
+ * held disabled until the request finishes.
+ */
+let lastPressed = { id: "", at: 0 };
+const PRESS_WINDOW_MS = 2000;
+
 export function Button({
   children,
   busy,
   variant = "primary",
   permission,
+  onClick,
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   busy?: boolean;
@@ -32,21 +44,37 @@ export function Button({
   variant?: "primary" | "secondary" | "ghost" | "danger";
 }) {
   const access = useAccess();
+  const id = useId();
+  const wasBusy = useRef(false);
+  const spinning = useRef(false);
+  if (busy && !wasBusy.current) {
+    // Busy just started: spin if this button started it, or if nothing was
+    // pressed just now (the work began on its own, such as an automatic load).
+    const pressedRecently = Date.now() - lastPressed.at < PRESS_WINDOW_MS;
+    spinning.current = !pressedRecently || lastPressed.id === id;
+  }
+  if (!busy) spinning.current = false;
+  wasBusy.current = !!busy;
   const forbidden =
     permission === "post"
       ? !(access?.can_post || access?.role === "accountant")
       : permission === "invite"
         ? !(access?.can_invite || access?.role === "owner")
         : false;
+  const showSpinner = !!busy && spinning.current;
   return (
     <button
       {...props}
+      onClick={(event) => {
+        lastPressed = { id, at: Date.now() };
+        onClick?.(event);
+      }}
       title={forbidden ? "Your role does not allow this action." : props.title}
       className={`button ${variant} ${props.className || ""}`}
       disabled={busy || props.disabled || forbidden}
-      aria-busy={busy || undefined}
+      aria-busy={showSpinner || undefined}
     >
-      {busy && <LoaderCircle className="spin" size={16} />} {children}
+      {showSpinner && <LoaderCircle className="spin" size={16} />} {children}
     </button>
   );
 }
@@ -536,4 +564,14 @@ export function CopyReference({ value }: { value: string }) {
       <span aria-live="polite">{copied ? "Copied" : "Copy reference"}</span>
     </button>
   );
+}
+
+/** "1 bill", "3 bills": counts read naturally instead of "bill(s)". */
+export function plural(
+  count: number | null | undefined,
+  one: string,
+  many?: string,
+) {
+  const n = Number(count ?? 0);
+  return `${n} ${n === 1 ? one : many || `${one}s`}`;
 }

@@ -21,6 +21,7 @@ import {
   SectionTabs,
   Table,
   money,
+  plural,
 } from "../components/ui";
 import { today, useBusiness } from "./context";
 
@@ -366,7 +367,7 @@ export function TaxReturns() {
                     label: "Drill-down",
                     render: (x) => (
                       <Link to={x.drilldown_path} className="button ghost">
-                        {x.document_count} doc(s)
+                        {plural(x.document_count, "document")}
                       </Link>
                     ),
                   },

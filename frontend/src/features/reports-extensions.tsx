@@ -11,6 +11,7 @@ import {
   Loading,
   Table,
   money,
+  plural,
 } from "../components/ui";
 import { today, useBusiness } from "./context";
 
@@ -557,7 +558,7 @@ export function CustomReportBuilderPanel() {
 
       {previewData && (
         <div style={{ overflowX: "auto", marginBottom: "16px" }}>
-          <p className="muted">Previewing {previewData.row_count} row(s):</p>
+          <p className="muted">Previewing {plural(previewData.row_count, "row")}:</p>
           <table className="data-table">
             <thead>
               <tr>

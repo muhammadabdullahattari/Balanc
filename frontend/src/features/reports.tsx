@@ -596,6 +596,7 @@ export function Reports() {
                                   downloadVisualMutation.mutate("html")
                                 }
                                 downloadBusy={downloadVisualMutation.isPending}
+                                downloadingFormat={downloadVisualMutation.variables}
                                 onSendEmail={(addr) => {
                                   setEmailNotice("");
                                   emailVisualMutation.mutate(addr);
@@ -841,6 +842,7 @@ export function Reports() {
                                 downloadVisualMutation.mutate("html")
                               }
                               downloadBusy={downloadVisualMutation.isPending}
+                                downloadingFormat={downloadVisualMutation.variables}
                               onSendEmail={(addr) => {
                                 setEmailNotice("");
                                 emailVisualMutation.mutate(addr);

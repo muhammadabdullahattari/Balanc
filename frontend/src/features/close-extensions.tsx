@@ -17,6 +17,7 @@ import {
   Modal,
   Table,
   money,
+  plural,
 } from "../components/ui";
 import { today, useBusiness } from "./context";
 
@@ -178,7 +179,7 @@ export function LiveCloseReadinessCard({ periodId }: { periodId: string }) {
               Period {live.data.period_start} to {live.data.period_end} · Trial
               balance variance: {live.data.trial_balance_variance}
               {live.data.open_fx_documents > 0 &&
-                ` · ${live.data.open_fx_documents} open foreign-currency doc(s)`}
+                ` · ${plural(live.data.open_fx_documents, "open foreign-currency document")}`}
             </p>
           </div>
         </div>
@@ -198,8 +199,8 @@ export function LiveCloseReadinessCard({ periodId }: { periodId: string }) {
             <ShieldCheck size={16} /> <strong>Period closed & signed!</strong>{" "}
             Package <code>{execResult.package_id.slice(0, 8)}</code> · SHA-256{" "}
             <code>{execResult.manifest_sha256.slice(0, 16)}…</code> · Posted{" "}
-            {execResult.posted_amortizations} amortization(s) &{" "}
-            {execResult.posted_accruals} accrual reversal(s).
+            {plural(execResult.posted_amortizations, "amortization")} &{" "}
+            {plural(execResult.posted_accruals, "accrual reversal")}.
           </p>
         </div>
       )}
@@ -236,7 +237,9 @@ export function LiveCloseReadinessCard({ periodId }: { periodId: string }) {
                   {c.label}
                 </div>
                 <small className="muted">
-                  {c.passed ? `+${c.weight} pts` : `${c.count} item(s) pending`}
+                  {c.passed
+                    ? `+${c.weight} pts`
+                    : `${plural(c.count, "item")} pending`}
                 </small>
               </div>
             </div>

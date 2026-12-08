@@ -5965,3 +5965,444 @@ td {
     min-width: 620px;
   }
 }
+
+/* ------------------------------------------------------------------------
+   Performance pass (Dec 2026)
+   The paper texture used to be a fixed body background with an SVG noise
+   filter, which forces the whole window to repaint on every scroll frame.
+   Glass blurs on the sticky header, dialog overlay and chart tooltip did the
+   same. Entrance animations were long and staggered, so a page's content
+   could take ~0.75 s to appear after every click. These rules keep the look
+   and remove the cost.
+   ------------------------------------------------------------------------ */
+body {
+  /* Keep transparent so the fixed paper layer (body::before at z-index: -1)
+     shows through over :root's var(--canvas) fallback instead of being covered. */
+  background: transparent;
+  background-attachment: scroll;
+}
+body::before {
+  /* The same paper, painted once on its own layer that never repaints on scroll. */
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .22 0 0 0 0 .12 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23g)'/%3E%3C/svg%3E"),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0 31px,
+      var(--paper-rule) 31px 32px
+    ),
+    radial-gradient(
+      1100px 460px at 105% -8%,
+      color-mix(in srgb, var(--saffron) 16%, transparent),
+      transparent 62%
+    ),
+    var(--canvas);
+  transform: translateZ(0);
+}
+.workspace-header {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: color-mix(in srgb, var(--surface) 97%, transparent);
+}
+.modal-overlay {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.ts-tooltip {
+  backdrop-filter: none;
+  background: var(--surface);
+}
+
+/* Motion: quick and settled. Content is readable within ~200 ms of a click. */
+.main-content > .page-heading,
+.main-content > header.page-heading,
+.main-content > .page-heading h1,
+.main-content > .page-heading .eyebrow,
+.main-content > .page-heading .muted,
+.main-content > .page-heading .actions {
+  animation: rise-in 180ms var(--ease) both;
+  animation-delay: 0ms;
+}
+.main-content > .panel,
+.main-content > section,
+.main-content > .metric-grid,
+.main-content > .dashboard-grid,
+.main-content > .filterbar,
+.main-content > .card-grid {
+  animation: rise-in 200ms var(--ease) both;
+}
+.main-content > :nth-child(2) {
+  animation-delay: 0ms;
+}
+.main-content > :nth-child(3) {
+  animation-delay: 30ms;
+}
+.main-content > :nth-child(4) {
+  animation-delay: 60ms;
+}
+.main-content > :nth-child(n + 5) {
+  animation-delay: 80ms;
+}
+.sidebar nav a,
+.sidebar .nav-group summary {
+  /* The rail is always there; it should not replay an entrance. */
+  animation: none;
+}
+.tab-panel {
+  animation-duration: 160ms;
+}
+.review-card {
+  animation-duration: 200ms;
+}
+.ts-line {
+  animation-duration: 450ms;
+}
+.bars > span,
+.grouped-bar-pair > span {
+  animation-duration: 350ms;
+}
+.hbar-fill {
+  animation-duration: 400ms;
+}
+.landing-hero::before {
+  animation-duration: 600ms;
+  animation-delay: 80ms;
+}
+.landing-hero::after {
+  animation-delay: 380ms;
+}
+/* Sections below the fold are laid out only when they come near the screen. */
+.landing-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 640px;
+}
+
+/* Tokens some panels use that were never defined (their borders and fills
+   silently disappeared). */
+:root {
+  --border: var(--line);
+  --border-strong: var(--control-line);
+  --font-mono: var(--mono);
+  --good: var(--positive);
+  --surface-muted: var(--surface-alt);
+}
+
+/* Payment fraud shield: a status strip, not a stack of loose bullets. */
+.fraud-shield {
+  border-left: 4px solid var(--positive);
+}
+.fraud-shield.is-attention {
+  border-left-color: var(--warning);
+}
+.fraud-shield.is-blocked {
+  border-left-color: var(--danger);
+}
+.fraud-shield-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.fraud-shield-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+.fraud-shield-copy {
+  flex: 1;
+  min-width: 0;
+}
+.fraud-shield-copy p {
+  margin: 2px 0 0;
+}
+.fraud-shield-list {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 12px 0 0 46px;
+  list-style: none;
+  border-top: 1px dashed var(--line);
+}
+.fraud-shield-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.fraud-shield-list li > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .fraud-shield-head {
+    flex-wrap: wrap;
+  }
+  .fraud-shield-list {
+    padding-left: 0;
+  }
+}
+
+/* Landing additions: highlights, WhatsApp showcase, steps, FAQ. */
+.landing-hero .button svg {
+  flex: none;
+}
+.landing-proof {
+  /* Stays clear of the ledger-page illustration on mid-size screens. */
+  max-width: 640px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  margin: 36px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--rail-muted);
+  font-size: 0.95rem;
+}
+.landing-proof strong {
+  margin-right: 6px;
+  color: var(--rail-accent);
+  font-family: var(--font-display);
+  font-size: 1.6rem;
+  font-weight: 400;
+}
+.landing-section-lede {
+  max-width: 60ch;
+  margin: 0 0 24px;
+  color: var(--muted);
+  font-size: 1.05rem;
+  line-height: 1.6;
+}
+.landing-whatsapp {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.9fr);
+  gap: clamp(28px, 5vw, 64px);
+  align-items: start;
+  background: var(--surface-alt);
+}
+.landing-whatsapp .eyebrow {
+  margin-bottom: 8px;
+}
+.landing-whatsapp h2 {
+  margin: 0 0 12px;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(1.7rem, 3.5vw, 2.4rem);
+}
+.landing-wa-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.landing-wa-actions > li {
+  display: flex;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.landing-wa-actions h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+.landing-wa-actions p {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+.landing-wa-actions code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #dcf8c6;
+  color: #12341f;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.landing-wa-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #25d366;
+  color: #fff;
+}
+.landing-phone {
+  position: sticky;
+  top: 88px;
+  margin: 0;
+  border: 10px solid #1d1d1f;
+  border-radius: 34px;
+  overflow: hidden;
+  background: #efe7dd;
+  box-shadow: 0 30px 60px -30px rgb(0 0 0 / 55%);
+}
+.landing-phone-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #075e54;
+  color: #fff;
+}
+.landing-phone-head .landing-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+}
+.landing-phone-head strong,
+.landing-phone-head small {
+  display: block;
+}
+.landing-phone-head small {
+  opacity: 0.8;
+  font-size: 0.75rem;
+}
+.landing-chat {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 16px 12px 22px;
+  list-style: none;
+}
+.landing-chat li {
+  display: grid;
+  gap: 3px;
+  max-width: 86%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: #111b21;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  box-shadow: 0 1px 1px rgb(0 0 0 / 12%);
+}
+.landing-chat li.is-you {
+  justify-self: end;
+  background: #d9fdd3;
+  border-top-right-radius: 2px;
+}
+.landing-chat li.is-lp {
+  justify-self: start;
+  background: #fff;
+  border-top-left-radius: 2px;
+}
+.landing-chat small {
+  color: #128c7e;
+  font-size: 0.72rem;
+}
+.landing-steps ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.landing-steps li {
+  padding: 22px;
+  border-top: 3px solid var(--accent);
+  background: var(--surface);
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.landing-steps h3 {
+  margin: 10px 0 6px;
+  font-size: 1.05rem;
+}
+.landing-steps p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.landing-step-number {
+  font-family: var(--font-display);
+  font-size: 2rem;
+  color: var(--accent);
+}
+.landing-trust-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 14px 28px;
+}
+.landing-trust-grid p {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  max-width: none;
+  margin: 0;
+}
+.landing-trust-grid svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--accent);
+}
+.landing-plan-skeleton {
+  min-height: 320px;
+  background: linear-gradient(
+    100deg,
+    var(--surface) 40%,
+    var(--surface-alt) 50%,
+    var(--surface) 60%
+  ) !important;
+  background-size: 200% 100% !important;
+  animation: loading-pulse 1.4s ease-in-out infinite alternate;
+}
+.landing-faq > div {
+  display: grid;
+  gap: 10px;
+  max-width: 820px;
+}
+.landing-faq details {
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.landing-faq summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.landing-faq details p {
+  margin: 10px 0 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.landing-footer {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.landing-footer nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+@media (max-width: 900px) {
+  .landing-whatsapp {
+    grid-template-columns: 1fr;
+  }
+  .landing-phone {
+    position: static;
+    max-width: 380px;
+    justify-self: center;
+    width: 100%;
+  }
+}
+:root[data-theme="dark"] .landing-wa-actions code {
+  background: #1f3b2a;
+  color: #d9fdd3;
+}

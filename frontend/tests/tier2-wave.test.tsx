@@ -37,9 +37,13 @@ describe("Tier 2 GTM Landing Page", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByText(/Books you can trust, closed on time\./i)).toBeInTheDocument();
-    expect(screen.getByText(/Pakistan & Gulf bank auto-parsers/i)).toBeInTheDocument();
-    expect(screen.getByText(/2-Way WhatsApp & Urdu \/ Roman Urdu RTL/i)).toBeInTheDocument();
-    expect(screen.getByText(/Get paid via Stripe & Pakistan Raast/i)).toBeInTheDocument();
-    expect(screen.getByText(/Pakistan tax & Gulf VAT \+ ZATCA QR/i)).toBeInTheDocument();
+    expect(screen.getByText(/Local bank statement parsers/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /Run your books from WhatsApp/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Approve payment runs with your code/i)).toBeInTheDocument();
+    expect(screen.getByText(/Forward a receipt, get a draft bill/i)).toBeInTheDocument();
+    expect(screen.getByText(/Get paid via Stripe and Raast/i)).toBeInTheDocument();
+    expect(screen.getByText(/Pakistan tax, Gulf VAT and ZATCA/i)).toBeInTheDocument();
   });
 });

@@ -601,6 +601,7 @@ export function FinancialAudit() {
                     onDownloadPdf={() => downloadAuditMutation.mutate("pdf")}
                     onDownloadHtml={() => downloadAuditMutation.mutate("html")}
                     downloadBusy={downloadAuditMutation.isPending}
+                    downloadingFormat={downloadAuditMutation.variables}
                     onSendEmail={(addr) => {
                       setEmailNotice("");
                       emailAuditMutation.mutate(addr);

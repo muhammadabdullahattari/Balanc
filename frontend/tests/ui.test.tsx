@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AccessContext } from "../src/features/context";
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
@@ -15,6 +16,29 @@ describe("accounting presentation", () => {
   it("blocks repeat clicks while a command is pending", async () => {
     render(<Button busy>Approve & post</Button>);
     expect(screen.getByRole("button")).toBeDisabled();
+  });
+  it("spins only the button that was pressed when several share one request", async () => {
+    const user = userEvent.setup();
+    function Pair() {
+      const [busy, setBusy] = useState(false);
+      return (
+        <>
+          <Button busy={busy} onClick={() => setBusy(true)}>
+            Send on WhatsApp
+          </Button>
+          <Button busy={busy} onClick={() => setBusy(true)}>
+            Send on Slack
+          </Button>
+        </>
+      );
+    }
+    render(<Pair />);
+    await user.click(screen.getByRole("button", { name: "Send on Slack" }));
+    const slack = screen.getByRole("button", { name: "Send on Slack" });
+    const whatsapp = screen.getByRole("button", { name: "Send on WhatsApp" });
+    expect(slack).toHaveAttribute("aria-busy", "true");
+    expect(whatsapp).not.toHaveAttribute("aria-busy");
+    expect(whatsapp).toBeDisabled();
   });
   it("exposes actionable errors and correlation references", () => {
     render(

@@ -22,6 +22,7 @@ import {
   PageHeading,
   SectionTabs,
   Table,
+  plural,
 } from "../components/ui";
 import { useAccess, useBusiness } from "./context";
 import { FeedAccountSelect } from "./feed-account-select";
@@ -919,28 +920,44 @@ export function MultichannelReminders({
         </Field>
         <div className="p3-actions-row">
           <Button
-            busy={dispatchMutation.isPending}
+            busy={
+              dispatchMutation.isPending &&
+              dispatchMutation.variables === "whatsapp"
+            }
+            disabled={dispatchMutation.isPending}
             onClick={() => dispatchMutation.mutate("whatsapp")}
           >
             Send on WhatsApp
           </Button>
           <Button
             variant="secondary"
-            busy={dispatchMutation.isPending}
+            busy={
+              dispatchMutation.isPending &&
+              dispatchMutation.variables === "slack"
+            }
+            disabled={dispatchMutation.isPending}
             onClick={() => dispatchMutation.mutate("slack")}
           >
             Send on Slack
           </Button>
           <Button
             variant="secondary"
-            busy={dispatchMutation.isPending}
+            busy={
+              dispatchMutation.isPending &&
+              dispatchMutation.variables === "email"
+            }
+            disabled={dispatchMutation.isPending}
             onClick={() => dispatchMutation.mutate("email")}
           >
             Send by email
           </Button>
           <Button
             variant="secondary"
-            busy={dispatchMutation.isPending}
+            busy={
+              dispatchMutation.isPending &&
+              dispatchMutation.variables === undefined
+            }
+            disabled={dispatchMutation.isPending}
             onClick={() => dispatchMutation.mutate(undefined)}
           >
             Send via selected channel
@@ -2619,7 +2636,7 @@ export function ReconciliationSlaDashboard() {
       },
     onSuccess: (res) => {
       setChaseNotice(
-        `Sent ${res.chased_count} reminder(s) via ${channelName(chaseChannel)}. ${res.total_blockers} item(s) still open.`,
+        `Sent ${plural(res.chased_count, "reminder")} via ${channelName(chaseChannel)}. ${plural(res.total_blockers, "item")} still open.`,
       );
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "p3-reconciliation-sla"],
@@ -2890,7 +2907,7 @@ export function PayoutReconciliationHub() {
     onSuccess: (res) => {
       setPayoutNotice(
         [
-          `Imported ${res.imported_count} bank transaction(s) (${res.skipped_duplicates} duplicate(s) skipped).`,
+          `Imported ${plural(res.imported_count, "bank transaction")} (${plural(res.skipped_duplicates, "duplicate")} skipped).`,
           res.ignored_count
             ? `${res.ignored_count} could not be imported, for example because of another currency.`
             : "",
@@ -3489,7 +3506,7 @@ export function TenantEncryptionKeyVault() {
       setDestroyModalOpen(false);
       setConfirmPhrase("");
       setKeyNotice(
-        `Permanently erased encryption key version ${res.destroyed_key_version} (${res.shredded_records_count} saved credential(s) rendered unreadable).`,
+        `Permanently erased encryption key version ${res.destroyed_key_version} (${plural(res.shredded_records_count, "saved credential")} rendered unreadable).`,
       );
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "p3-encryption-keys"],

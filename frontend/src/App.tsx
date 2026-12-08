@@ -43,6 +43,25 @@ import {
   FileSearch,
   Search as SearchIcon,
   Download,
+  Bot,
+  Sparkles,
+  ShieldCheck,
+  WandSparkles,
+  Activity as ActivityIcon,
+  Bell,
+  Scale,
+  CalendarCheck,
+  Truck,
+  Wallet,
+  Gauge,
+  DatabaseZap,
+  Upload,
+  LifeBuoy,
+  Network,
+  Package,
+  Receipt,
+  HandCoins,
+  Layers,
 } from "lucide-react";
 import { usePwaInstall } from "./lib/pwa";
 import { LocaleProvider, useT, type AppLocale } from "./i18n";
@@ -55,12 +74,22 @@ import {
   result,
 } from "./api/runtime";
 import { Button, ErrorNotice, Loading, Modal } from "./components/ui";
-import { Auth } from "./features/auth";
-import { Landing } from "./features/landing";
-import { PublicPayLink } from "./features/public-pay-link";
 import { rememberReturningDevice, returningDevice } from "./returning";
 import { AUTOMATION_PAGE_CONFIG } from "./features/automation-routes";
 import { BusinessContext, AccessContext } from "./features/context";
+// Signed-in people never need the landing or sign-in screens, so neither is in
+// the workspace's first download.
+const Auth = lazy(() =>
+  import("./features/auth").then((m) => ({ default: m.Auth })),
+);
+const Landing = lazy(() =>
+  import("./features/landing").then((m) => ({ default: m.Landing })),
+);
+const PublicPayLink = lazy(() =>
+  import("./features/public-pay-link").then((m) => ({
+    default: m.PublicPayLink,
+  })),
+);
 const BusinessChooser = lazy(() =>
   import("./features/onboarding").then((m) => ({ default: m.BusinessChooser })),
 );
@@ -194,42 +223,95 @@ const TraderInventory = lazy(() =>
     default: m.Inventory,
   })),
 );
+/** Download a page's code ahead of the click (hover, focus or idle time). */
+const P3_AUTOMATION = () => import("./features/p3-automation");
+const ROUTE_CODE: Record<string, () => Promise<unknown>> = {
+  "/": () => import("./features/dashboard"),
+  "/review": () => import("./features/swipe-review"),
+  "/autonomous-office": () => import("./features/autonomous-ops"),
+  "/ai-assistant": () => import("./features/ai-copilot"),
+  "/financial-audit": () => import("./features/financial-audit"),
+  "/drafts": () => import("./features/drafts"),
+  "/refunds": () => import("./features/refunds"),
+  "/advances": () => import("./features/advances"),
+  "/rules": () => import("./features/rules"),
+  "/openings": () => import("./features/openings"),
+  "/activity": () => import("./features/activity"),
+  "/search": () => import("./features/activity"),
+  "/reconciliation": () => import("./features/reconciliation"),
+  "/ledger": () => import("./features/ledger"),
+  "/banking": () => import("./features/banking"),
+  "/sales": () => import("./features/trade"),
+  "/purchases": () => import("./features/trade"),
+  "/people": () => import("./features/directory"),
+  "/accounts": () => import("./features/directory"),
+  "/loans": () => import("./features/loans"),
+  "/evidence": () => import("./features/evidence"),
+  "/reports": () => import("./features/reports"),
+  "/tax": () => import("./features/tax-returns"),
+  "/portfolio": () => import("./features/portfolio-triage"),
+  "/projects": () => import("./features/projects"),
+  "/prepaids": () => import("./features/prepaids"),
+  "/close": () => import("./features/close"),
+  "/inventory": () => import("./features/inventory"),
+  "/settings": () => import("./features/settings"),
+  "/capture": () => import("./features/receipt-capture"),
+};
+for (const meta of Object.values(AUTOMATION_PAGE_CONFIG)) {
+  if (!ROUTE_CODE[meta.route]) ROUTE_CODE[meta.route] = P3_AUTOMATION;
+}
+const prefetched = new Set<string>();
+function prefetchRoute(path: string) {
+  if (prefetched.has(path)) return;
+  const load = ROUTE_CODE[path];
+  if (!load) return;
+  prefetched.add(path);
+  load().catch(() => prefetched.delete(path));
+}
+/** Hover and keyboard focus both start the download before the click lands. */
+function prefetchProps(path: string) {
+  return {
+    onMouseEnter: () => prefetchRoute(path),
+    onFocus: () => prefetchRoute(path),
+    onTouchStart: () => prefetchRoute(path),
+  };
+}
 const navigation = [
   { to: "/review", label: "Quick review", icon: ListChecks },
-  { to: "/autonomous-office", label: "Autonomous office", icon: CheckSquare },
-  { to: "/ai-assistant", label: "AI assistant", icon: CheckSquare },
-  { to: "/financial-audit", label: "Financial audit", icon: CheckSquare },
+  { to: "/autonomous-office", label: "Autonomous office", icon: Bot },
+  { to: "/ai-assistant", label: "AI assistant", icon: Sparkles },
+  { to: "/financial-audit", label: "Financial audit", icon: ShieldCheck },
   { to: "/drafts", label: "Draft review", icon: FileText },
-  { to: "/refunds", label: "Payments & refunds", icon: ArrowLeftRight },
+  { to: "/refunds", label: "Payments & refunds", icon: HandCoins },
   { to: "/advances", label: "Advances", icon: Landmark },
-  { to: "/rules", label: "Bank rules", icon: CheckSquare },
+  { to: "/rules", label: "Bank rules", icon: WandSparkles },
   { to: "/openings", label: "Opening balances", icon: BookOpen },
-  { to: "/activity", label: "Activity", icon: CheckSquare },
+  { to: "/activity", label: "Activity", icon: ActivityIcon },
   { to: "/search", label: "Search", icon: SearchIcon },
-  { to: "/reminders", label: "Reminders", icon: CheckSquare },
+  { to: "/reminders", label: "Reminders", icon: Bell },
   { to: "/supplier-portals", label: "Supplier portals", icon: FolderOpen },
-  { to: "/supplier-payments", label: "Supplier payments", icon: Landmark },
-  { to: "/usage-limits", label: "Usage limits", icon: SettingsIcon },
-  { to: "/data-migration", label: "Data migration", icon: BookOpen },
-  { to: "/bulk-import", label: "Bulk import", icon: FolderOpen },
-  { to: "/disaster-recovery", label: "Disaster recovery", icon: Landmark },
-  { to: "/inventory", label: "Inventory", icon: BarChart3 },
-  { to: "/group-reporting", label: "Group reporting", icon: Users },
-  { to: "/reconciliation", label: "Reconciliation", icon: CheckSquare },
+  { to: "/supplier-payments", label: "Supplier payments", icon: Wallet },
+  { to: "/usage-limits", label: "Usage limits", icon: Gauge },
+  { to: "/data-migration", label: "Data migration", icon: DatabaseZap },
+  { to: "/bulk-import", label: "Bulk import", icon: Upload },
+  { to: "/disaster-recovery", label: "Disaster recovery", icon: LifeBuoy },
+  { to: "/inventory", label: "Inventory", icon: Package },
+  { to: "/group-reporting", label: "Group reporting", icon: Network },
+  { to: "/reconciliation", label: "Reconciliation", icon: Scale },
   { to: "/ledger", label: "General ledger", icon: BookOpen },
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/banking", label: "Banking", icon: ArrowLeftRight },
   { to: "/sales", label: "Sales", icon: FileText },
-  { to: "/purchases", label: "Purchases", icon: BookOpen },
+  { to: "/purchases", label: "Purchases", icon: Truck },
   { to: "/people", label: "Contacts", icon: Users },
   { to: "/loans", label: "Loans", icon: Landmark },
   { to: "/evidence", label: "Documents", icon: FolderOpen },
   { to: "/reports", label: "Reports", icon: BarChart3 },
-  { to: "/tax", label: "Tax returns", icon: FileText },
+  { to: "/tax", label: "Tax returns", icon: Receipt },
   { to: "/portfolio", label: "Firm workspace", icon: Users },
   { to: "/projects", label: "Projects", icon: FolderOpen },
-  { to: "/prepaids", label: "Prepaid expenses", icon: BookOpen },
-  { to: "/accounts", label: "Accounts", icon: BookOpen },
+  { to: "/prepaids", label: "Prepaid expenses", icon: CalendarCheck },
+  { to: "/accounts", label: "Accounts", icon: Layers },
   { to: "/close", label: "Month-end close", icon: CheckSquare },
 ];
 class ErrorBoundary extends Component<
@@ -549,6 +631,29 @@ function Workspace() {
   useEffect(() => {
     if (session.data) rememberReturningDevice();
   }, [session.data]);
+  useEffect(() => {
+    if (!businessId) return;
+    const connection = (
+      navigator as Navigator & { connection?: { saveData?: boolean } }
+    ).connection;
+    if (connection?.saveData) return;
+    const warm = () =>
+      ["/", "/sales", "/purchases", "/banking", "/reports"].forEach(
+        prefetchRoute,
+      );
+    const idle = (
+      window as Window & {
+        requestIdleCallback?: (cb: () => void) => number;
+        cancelIdleCallback?: (id: number) => void;
+      }
+    ).requestIdleCallback;
+    if (idle) {
+      const id = idle(warm);
+      return () => window.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warm, 1500);
+    return () => window.clearTimeout(timer);
+  }, [businessId]);
   const isPublicUpload = location.pathname.startsWith("/upload/");
   const pageTitle = isPublicUpload
     ? "Upload receipt"
@@ -772,6 +877,7 @@ function Workspace() {
                           to={path}
                           key={path}
                           onClick={finishNavigation}
+                          {...prefetchProps(path)}
                         >
                           <n.icon size={18} />
                           {n.label}
@@ -799,6 +905,7 @@ function Workspace() {
                             to={path}
                             key={path}
                             onClick={finishNavigation}
+                            {...prefetchProps(path)}
                           >
                             <n.icon size={18} />
                             {n.label}
@@ -811,7 +918,11 @@ function Workspace() {
               ))}
             </nav>
             <div className="sidebar-bottom">
-              <NavLink to="/settings" onClick={finishNavigation}>
+              <NavLink
+                to="/settings"
+                onClick={finishNavigation}
+                {...prefetchProps("/settings")}
+              >
                 <SettingsIcon size={18} />
                 Settings
               </NavLink>
@@ -910,8 +1021,12 @@ function Workspace() {
                 </p>
               )}
               <ErrorNotice error={logout.error} />
-              <ViewErrorBoundary key={location.pathname}>
-                <Suspense fallback={<Loading />}>
+              {/* The Suspense boundary stays mounted across pages, so while the
+                  next page's code loads the current page stays on screen
+                  (navigation runs in a transition) instead of flashing a
+                  skeleton. The error boundary still resets per page. */}
+              <Suspense fallback={<Loading />}>
+                <ViewErrorBoundary key={location.pathname}>
                   <Routes>
                     <Route path="/drafts" element={<Drafts />} />
                     <Route path="/refunds" element={<Refunds />} />
@@ -1171,8 +1286,8 @@ function Workspace() {
                       }
                     />
                   </Routes>
-                </Suspense>
-              </ViewErrorBoundary>
+                </ViewErrorBoundary>
+              </Suspense>
               <footer className="workspace-footer">
                 <span>LedgerPilot · Your finance office</span>
                 <span>
