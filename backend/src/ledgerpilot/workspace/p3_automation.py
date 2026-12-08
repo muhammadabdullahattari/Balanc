@@ -1511,9 +1511,37 @@ def dispatch_multichannel_reminder(
         settings, "slack_default_channel", "SLACK_DEFAULT_CHANNEL"
     )
 
-    wa_phone = pref["whatsapp_phone"] if pref and pref["whatsapp_phone"] else default_wa
-    slack_ch = pref["slack_channel"] if pref and pref["slack_channel"] else default_slack
     raw_rkey = payload.recipient_key.strip()
+    rkey_digits = "".join(ch for ch in raw_rkey if ch.isdigit())
+    explicit_phone = (
+        raw_rkey
+        if 7 <= len(rkey_digits) <= 15 and all(ch.isdigit() or ch in "+- ()" for ch in raw_rkey)
+        else ""
+    )
+    wa_phone = (
+        (str(pref["whatsapp_phone"]).strip() if pref and pref["whatsapp_phone"] else "")
+        or explicit_phone
+        or default_wa
+    )
+    if not wa_phone:
+        bound_phone = db.execute(
+            text(
+                """
+                SELECT phone_e164
+                FROM app.whatsapp_bindings
+                WHERE business_id = :bid AND active = true
+                ORDER BY
+                    (lower(display_name) = lower(:rkey)) DESC,
+                    (user_id = :uid) DESC,
+                    COALESCE(last_inbound_at, updated_at, created_at) DESC
+                LIMIT 1
+                """
+            ),
+            {"bid": business_id, "rkey": raw_rkey, "uid": _actor_id(user)},
+        ).scalar_one_or_none()
+        if bound_phone:
+            wa_phone = str(bound_phone).strip()
+    slack_ch = pref["slack_channel"] if pref and pref["slack_channel"] else default_slack
     explicit_email = payload.recipient_email.strip() or (raw_rkey if "@" in raw_rkey else "")
     email_addr = (
         explicit_email

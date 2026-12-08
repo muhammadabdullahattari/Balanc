@@ -384,3 +384,52 @@ def test_confirmed_delivery_is_saved_as_sent(
     assert reply["status"] == "sent"
     assert outbound == [config["slack_webhook_url"]]
     assert inserted(db)
+
+
+def test_whatsapp_dispatch_uses_active_workspace_binding_when_pref_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    result = db.execute.return_value
+    result.mappings.return_value.first.return_value = None
+    result.scalar_one.return_value = 0
+    result.scalar_one_or_none.return_value = "+923412685261"
+    monkeypatch.setattr(p3, "require_role", lambda *_a: None)
+    monkeypatch.setattr(p3, "_record_p3_audit", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        p3,
+        "_load_workspace_channel_config",
+        lambda *_a: {
+            "whatsapp_access_token": "tok",
+            "whatsapp_phone_number_id": "1421331371072846",
+        },
+    )
+    sent_to: list[str] = []
+
+    def fake_send(
+        _settings: Settings, phone: str, _body: str, *_args: Any, **_kwargs: Any
+    ) -> tuple[str, dict[str, Any]]:
+        sent_to.append(phone)
+        return "wamid.test", {"mode": "meta_cloud_text_live", "to": phone}
+
+    monkeypatch.setattr(p3, "_send_whatsapp_cloud_message", fake_send)
+    user = MagicMock()
+    user.user.id = uuid4()
+    user.user.email = "member@example.test"
+    reply = p3.dispatch_multichannel_reminder(
+        business_id=BUSINESS,
+        payload=p3.ReminderDispatchInput(
+            target_kind="bill",
+            target_label="Bill #BILL-QB-90",
+            recipient_key="finance-team",
+            channel="whatsapp",
+            current_hour_override=12,
+        ),
+        user=user,
+        db=db,
+        settings=settings("local"),
+    )
+    assert sent_to == ["+923412685261"]
+    assert reply["status"] == "sent"
+    assert reply["destination"] == "+923412685261"
+    assert inserted(db)
