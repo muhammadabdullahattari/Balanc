@@ -15,6 +15,8 @@ from pydantic import SecretStr
 from ledgerpilot.ai.adapter import GroqModelAdapter, ModelGenerationResult, _text_only
 from ledgerpilot.config import Settings
 from ledgerpilot.shared.errors import DomainError
+from ledgerpilot.workspace import p3_automation
+from ledgerpilot.workspace import whatsapp_agent_actions as wa_actions
 from ledgerpilot.workspace import whatsapp_agent_graph as wag
 
 
@@ -78,16 +80,33 @@ def test_fallback_classifier_routes_questions_focus_docs_drafts_notes_and_approv
     q5 = wag._fallback_classify(
         "Create draft invoice for Balanc Test Customer LLC for PKR 25,000 consulting", known
     )
-    assert q5["intent"] == "create_draft"
-    assert q5["draft"]["kind"] == "invoice"
-    assert q5["draft"]["party_name"] == "Balanc Test Customer LLC"
-    assert q5["draft"]["amount"] == "25000"
+    assert q5["intent"] == "propose_action"
+    assert q5["action"]["action_type"] == "create_draft"
+    assert q5["action"]["kind"] == "invoice"
+    assert q5["action"]["party_name"] == "Balanc Test Customer LLC"
+    assert q5["action"]["amount"] == "25000"
 
     q6 = wag._fallback_classify("Create draft bill for K-Electric for 18500 electricity", known)
-    assert q6["intent"] == "create_draft"
-    assert q6["draft"]["kind"] == "bill"
-    assert q6["draft"]["party_name"] == "K-Electric"
-    assert q6["draft"]["amount"] == "18500"
+    assert q6["intent"] == "propose_action"
+    assert q6["action"]["action_type"] == "create_draft"
+    assert q6["action"]["kind"] == "bill"
+    assert q6["action"]["party_name"] == "K-Electric"
+    assert q6["action"]["amount"] == "18500"
+
+    q_accts = wag._fallback_classify("Can you create 2 accounts for the loan recieveable", known)
+    assert q_accts["intent"] == "propose_action"
+    assert q_accts["action"]["action_type"] == "create_accounts"
+    assert len(q_accts["action"]["accounts"]) == 2
+    assert q_accts["action"]["accounts"][0]["control"] == "loan_receivable"
+
+    q_rep = wag._fallback_classify("Can you send me the report", known)
+    assert q_rep["intent"] == "propose_action"
+    assert q_rep["action"]["action_type"] == "send_report"
+    assert q_rep["action"]["delivery"] == "whatsapp"
+
+    q_block = wag._fallback_classify("Delete all bills", known)
+    assert q_block["intent"] == "propose_action"
+    assert q_block["action"]["action_type"] == "unsupported_action"
 
 
 class _FakeAdapter:
@@ -217,11 +236,53 @@ def _sample_payables() -> dict[str, Any]:
     }
 
 
+def _sample_accounts() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": str(uuid4()),
+            "code": "1000",
+            "name": "Cash on Hand",
+            "kind": "asset",
+            "control": None,
+        },
+        {
+            "id": str(uuid4()),
+            "code": "1100",
+            "name": "Accounts Receivable",
+            "kind": "asset",
+            "control": "ar",
+        },
+        {
+            "id": str(uuid4()),
+            "code": "1250",
+            "name": "Existing Loan Receivable",
+            "kind": "asset",
+            "control": "loan_receivable",
+        },
+        {
+            "id": str(uuid4()),
+            "code": "2000",
+            "name": "Accounts Payable",
+            "kind": "liability",
+            "control": "ap",
+        },
+        {
+            "id": str(uuid4()),
+            "code": "2250",
+            "name": "Bank Loan Payable",
+            "kind": "liability",
+            "control": "loan_payable",
+        },
+    ]
+
+
 def _patch_common(
     monkeypatch: pytest.MonkeyPatch,
     bid: UUID,
     *,
     history: list[dict[str, str]] | None = None,
+    pending_proposal: dict[str, Any] | None = None,
+    accounts: list[dict[str, Any]] | None = None,
 ) -> None:
     biz = SimpleNamespace(
         id=bid,
@@ -245,8 +306,22 @@ def _patch_common(
             "Hall Properties",
         ],
     )
-    monkeypatch.setattr(wag, "authorize", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(wag, "record", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(wa_actions, "_verify_rls_scope", lambda _db, _bid: None)
+    monkeypatch.setattr(wa_actions, "authorize", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(wa_actions, "record", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(wa_actions, "get_business", lambda _db, _bid, **_kw: biz)
+    monkeypatch.setattr(
+        wa_actions,
+        "load_pending_proposal",
+        lambda _db, _bid, _fp: (
+            dict(pending_proposal) if isinstance(pending_proposal, dict) else None
+        ),
+    )
+    monkeypatch.setattr(
+        wa_actions,
+        "load_workspace_accounts",
+        lambda _db, _bid: list(accounts if accounts is not None else _sample_accounts()),
+    )
 
 
 def test_real_groq_adapter_returns_direct_highest_bill_answer_and_parses_think_fences(
@@ -494,8 +569,17 @@ def test_langgraph_draft_creation_and_approve_prompt_and_role_guard(
         created_calls.append(kwargs)
         return draft_uuid
 
-    monkeypatch.setattr(wag, "_match_existing_party", lambda _db, _bid, raw, _role: raw)
-    monkeypatch.setattr(wag, "_insert_document_create_draft", fake_insert)
+    monkeypatch.setattr(
+        wa_actions,
+        "_match_party_record",
+        lambda _db, _bid, raw, _role=None: {
+            "id": str(uuid4()),
+            "name": raw,
+            "email": "",
+            "roles": ["customer"],
+        },
+    )
+    monkeypatch.setattr(wa_actions, "_insert_document_create_draft", fake_insert)
     monkeypatch.setattr(
         wag,
         "_query_pending_work",
@@ -514,10 +598,10 @@ def test_langgraph_draft_creation_and_approve_prompt_and_role_guard(
         },
     )
     settings = Settings(_env_file=None, app_env="test")
-    principal = SimpleNamespace(user=SimpleNamespace(id=uid))
+    principal = SimpleNamespace(user=SimpleNamespace(id=uid, email="owner@carshop.pk"))
 
-    # 1. Text-to-draft invoice creates a reviewable draft (never auto-posted)
-    res_draft = wag.run_whatsapp_langgraph_agent(
+    # 1a. Text-to-draft invoice first shows Preview -> YES confirmation (never mutates unconfirmed)
+    res_preview = wag.run_whatsapp_langgraph_agent(
         None,  # type: ignore[arg-type]
         settings,
         business_id=bid,
@@ -528,8 +612,29 @@ def test_langgraph_draft_creation_and_approve_prompt_and_role_guard(
         actor_principal=principal,  # type: ignore[arg-type]
         adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
     )
+    assert res_preview["intent"] == "action_confirmation_pending"
+    assert res_preview["status"] == "awaiting_confirmation"
+    assert len(created_calls) == 0
+    proposal = res_preview["extra_meta"]["pending_proposal"]
+    assert proposal["action_type"] == "create_draft"
+    assert "Reply *YES* to confirm" in res_preview["reply_text"]
+
+    # 1b. Replying YES creates the reviewable draft (never auto-posted)
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: proposal)
+    res_draft = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="YES",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
     assert res_draft["intent"] == "draft_invoice_created"
     assert res_draft["linked_entity_id"] == draft_uuid
+    assert res_draft["extra_meta"]["resolved_proposal_id"] == proposal["proposal_id"]
     assert len(created_calls) == 1
     assert created_calls[0]["kind"] == "invoice"
     assert created_calls[0]["party_name"] == "Balanc Test Customer LLC"
@@ -537,6 +642,7 @@ def test_langgraph_draft_creation_and_approve_prompt_and_role_guard(
     assert "Draft review" in res_draft["reply_text"]
 
     # 2. Bare "APPROVE" lists pending runs instead of saving a comment
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: None)
     res_app = wag.run_whatsapp_langgraph_agent(
         None,  # type: ignore[arg-type]
         settings,
@@ -552,11 +658,11 @@ def test_langgraph_draft_creation_and_approve_prompt_and_role_guard(
     assert "Weekly Vendor Batch" in res_app["reply_text"]
     assert "APPROVE <6-digit" in res_app["reply_text"]
 
-    # 3. Unauthorized role (e.g. reviewer) gets a polite denial instead of an exception
+    # 3. Unauthorized role (e.g. reviewer) gets a polite denial upfront at preview stage
     def deny(*_args: Any, **_kwargs: Any) -> None:
         raise DomainError("ERR_FORBIDDEN", "Only owner, accountant, or bookkeeper can draft.", 403)
 
-    monkeypatch.setattr(wag, "authorize", deny)
+    monkeypatch.setattr(wa_actions, "authorize", deny)
     res_denied = wag.run_whatsapp_langgraph_agent(
         None,  # type: ignore[arg-type]
         settings,
@@ -568,5 +674,551 @@ def test_langgraph_draft_creation_and_approve_prompt_and_role_guard(
         actor_principal=principal,  # type: ignore[arg-type]
         adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
     )
-    assert res_denied["intent"] == "draft_create_denied"
+    assert res_denied["intent"] == "action_denied"
     assert res_denied["status"] == "rejected_policy"
+    assert "pending_proposal" not in res_denied["extra_meta"]
+
+
+def test_whatsapp_create_2_loan_receivable_accounts_preview_confirm_and_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E2E 2-step Preview -> YES/NO flow for 'create 2 accounts for the loan recieveable'."""
+    bid, uid = uuid4(), uuid4()
+    _patch_common(monkeypatch, bid)
+
+    class _FakeDB:
+        def __init__(self) -> None:
+            self.added: list[Any] = []
+
+        def scalars(self, _stmt: Any) -> list[str]:
+            return []
+
+        def add(self, obj: Any) -> None:
+            if getattr(obj, "id", None) is None:
+                obj.id = uuid4()
+            self.added.append(obj)
+
+        def flush(self) -> None:
+            return None
+
+    fake_db = _FakeDB()
+    settings = Settings(_env_file=None, app_env="test")
+    principal = SimpleNamespace(user=SimpleNamespace(id=uid, email="owner@carshop.pk"))
+
+    # Turn 1: Preview allocates next free codes after existing 1250 -> 1251 & 1252
+    res_preview = wag.run_whatsapp_langgraph_agent(
+        fake_db,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="Can you create 2 accounts for the loan recieveable",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert res_preview["intent"] == "action_confirmation_pending"
+    assert len(fake_db.added) == 0
+    prop = res_preview["extra_meta"]["pending_proposal"]
+    accts = prop["payload"]["accounts"]
+    assert len(accts) == 2
+    assert [a["code"] for a in accts] == ["1251", "1252"]
+    assert all(a["kind"] == "asset" and a["control"] == "loan_receivable" for a in accts)
+    assert "1251" in res_preview["reply_text"] and "1252" in res_preview["reply_text"]
+
+    # Turn 2a: Reply NO cancels cleanly without creating anything
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: prop)
+    res_cancel = wag.run_whatsapp_langgraph_agent(
+        fake_db,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="NO",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert res_cancel["intent"] == "action_cancelled"
+    assert res_cancel["extra_meta"]["resolved_proposal_id"] == prop["proposal_id"]
+    assert len(fake_db.added) == 0
+
+    # Turn 2b: Reply YES creates both accounts atomically in app.accounts
+    res_yes = wag.run_whatsapp_langgraph_agent(
+        fake_db,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="YES",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert res_yes["intent"] == "accounts_created"
+    assert res_yes["status"] == "processed"
+    assert res_yes["extra_meta"]["resolved_proposal_id"] == prop["proposal_id"]
+    assert len(fake_db.added) == 2
+    assert [a.code for a in fake_db.added] == ["1251", "1252"]
+    assert all(a.control == "loan_receivable" for a in fake_db.added)
+
+
+def test_whatsapp_send_report_pdf_on_whatsapp_and_email_restores_redacted_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bid, uid = uuid4(), uuid4()
+    _patch_common(monkeypatch, bid)
+    wa_docs: list[dict[str, Any]] = []
+    emailed: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(
+        wa_actions.report_visuals,
+        "build_financial_visual_export",
+        lambda _db, _s, _bid, **kw: {
+            "bytes": b"%PDF-1.4 fake"
+            if kw["fmt"] == "pdf"
+            else b"<html><body>Report</body></html>",
+            "filename": f"balanc-{kw['report_type']}.{kw['fmt']}",
+        },
+    )
+    monkeypatch.setattr(wa_actions, "_load_workspace_channel_config", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        wa_actions,
+        "_send_whatsapp_cloud_document",
+        lambda _s, phone, **kw: (
+            wa_docs.append({"phone": phone, **kw})
+            or ("wamid.doc.1", {"mode": "meta_cloud_document_live"})
+        ),
+    )
+    monkeypatch.setattr(wa_actions, "is_email_suppressed", lambda _db, _e: False)
+    monkeypatch.setattr(
+        wa_actions,
+        "deliver_workspace_email",
+        lambda _s, to, subj, body, **kw: (
+            emailed.append({"to": to, "subj": subj, **kw}) or (True, "brevo", [])
+        ),
+    )
+
+    settings = Settings(_env_file=None, app_env="test")
+    principal = SimpleNamespace(user=SimpleNamespace(id=uid, email="owner@carshop.pk"))
+
+    # 1. "Can you send me the report" -> Preview -> YES delivers PDF on WhatsApp
+    r1 = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="Can you send me the report",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert r1["intent"] == "action_confirmation_pending"
+    prop1 = r1["extra_meta"]["pending_proposal"]
+    assert prop1["action_type"] == "send_report"
+    assert prop1["payload"]["delivery"] == "whatsapp"
+
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: prop1)
+    r1_yes = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="YES",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert r1_yes["intent"] == "report_sent"
+    assert len(wa_docs) == 1
+    assert wa_docs[0]["filename"] == "balanc-monthly-summary.pdf"
+    assert wa_docs[0]["phone"] == "+923412685261"
+
+    # 2. Email report through real GroqModelAdapter: PII redactor turns email into [EMAIL],
+    #    router returns [EMAIL], and local restorer recovers real email safely!
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: None)
+
+    def fake_groq_email_router(req: Any, _timeout: float) -> tuple[int, dict[str, str], bytes]:
+        sent_body = json.loads(req.data.decode("utf-8"))
+        # Verify real email was redacted before reaching Groq
+        assert "gamehalludba@gmail.com" not in json.dumps(sent_body)
+        router_json = json.dumps(
+            {
+                "intent": "propose_action",
+                "action": {
+                    "action_type": "send_report",
+                    "report_type": "profit-loss",
+                    "delivery": "email",
+                    "recipient_email": "[EMAIL]",
+                },
+            }
+        )
+        return (
+            200,
+            {},
+            json.dumps({"choices": [{"message": {"content": router_json}}], "usage": {}}).encode(
+                "utf-8"
+            ),
+        )
+
+    live_settings = Settings(
+        _env_file=None,
+        app_env="local",
+        groq_api_key=SecretStr("gsk_test_whatsapp_email_restore"),
+        ai_max_retries=0,
+    )
+    real_adapter = GroqModelAdapter(
+        live_settings,
+        http_sender=fake_groq_email_router,
+        sleep_fn=lambda _d: None,
+        force_live_in_test=True,
+    )
+    r2 = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        live_settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="Send Profit & Loss report to gamehalludba@gmail.com",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=real_adapter,
+    )
+    assert r2["intent"] == "action_confirmation_pending"
+    prop2 = r2["extra_meta"]["pending_proposal"]
+    assert prop2["payload"]["recipient_email"] == "gamehalludba@gmail.com"
+    assert prop2["payload"]["report_type"] == "profit-loss"
+    assert prop2["payload"]["delivery"] == "email"
+
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: prop2)
+    r2_yes = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        live_settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="YES",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=real_adapter,
+    )
+    assert r2_yes["intent"] == "report_sent"
+    assert len(emailed) == 1
+    assert emailed[0]["to"] == "gamehalludba@gmail.com"
+    assert emailed[0]["attachments"][0][0] == "balanc-profit-loss.pdf"
+
+
+def test_whatsapp_contact_journal_reminder_and_project_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bid, uid = uuid4(), uuid4()
+    _patch_common(monkeypatch, bid)
+    settings = Settings(_env_file=None, app_env="test")
+    principal = SimpleNamespace(user=SimpleNamespace(id=uid, email="owner@carshop.pk"))
+
+    # 1. Create Contact
+    created_parties: list[Any] = []
+    party_id = uuid4()
+    monkeypatch.setattr(wa_actions, "_match_party_record", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        wa_actions.trade_service,
+        "create_party",
+        lambda _db, _p, _bid, data: (
+            created_parties.append(data)
+            or SimpleNamespace(id=party_id, name=data.name, roles=data.roles, email=data.email)
+        ),
+    )
+    c_prev = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="Add customer Acme Motors (billing@acme.com)",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert c_prev["intent"] == "action_confirmation_pending"
+    c_prop = c_prev["extra_meta"]["pending_proposal"]
+    assert c_prop["payload"]["name"] == "Acme Motors"
+    assert c_prop["payload"]["email"] == "billing@acme.com"
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: c_prop)
+    c_yes = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="YES",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert c_yes["intent"] == "contact_created"
+    assert len(created_parties) == 1
+
+    # 2. Balanced Draft Journal ("Record 50,000 loan given to Ali") — never auto-posted
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: None)
+    draft_journals: list[Any] = []
+    j_id = uuid4()
+    monkeypatch.setattr(
+        wa_actions.accounting_drafts,
+        "create",
+        lambda _db, _p, _bid, data: draft_journals.append(data) or SimpleNamespace(id=j_id),
+    )
+    j_prev = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="Record 50,000 loan given to Ali",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert j_prev["intent"] == "action_confirmation_pending"
+    j_prop = j_prev["extra_meta"]["pending_proposal"]
+    assert j_prop["action_type"] == "create_journal_draft"
+    assert j_prop["payload"]["debit_account"]["control"] == "loan_receivable"
+    assert j_prop["payload"]["credit_account"]["name"] == "Cash on Hand"
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: j_prop)
+    j_yes = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="YES",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert j_yes["intent"] == "journal_draft_created"
+    assert len(draft_journals) == 1
+    lines = draft_journals[0].lines
+    assert sum(Decimal(str(ln.debit)) for ln in lines) == Decimal("50000.00")
+    assert sum(Decimal(str(ln.credit)) for ln in lines) == Decimal("50000.00")
+
+    # 3. Send Slack Reminder
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: None)
+    rem_calls: list[Any] = []
+    monkeypatch.setattr(
+        wa_actions,
+        "dispatch_multichannel_reminder",
+        lambda **kw: (
+            rem_calls.append(kw["payload"])
+            or {"id": str(uuid4()), "channel": "slack", "destination": "#alerts", "status": "sent"}
+        ),
+    )
+    rm_prev = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="Send Slack reminder for overdue supplier bills",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert rm_prev["intent"] == "action_confirmation_pending"
+    rm_prop = rm_prev["extra_meta"]["pending_proposal"]
+    assert rm_prop["payload"]["channel"] == "slack"
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: rm_prop)
+    rm_yes = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="YES",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert rm_yes["intent"] == "reminder_sent"
+    assert len(rem_calls) == 1
+    assert rem_calls[0].channel == "slack"
+
+    # 4. Create Project
+    cust_id = uuid4()
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: None)
+    monkeypatch.setattr(
+        wa_actions,
+        "_match_party_record",
+        lambda _db, _bid, raw, _role=None: {
+            "id": str(cust_id),
+            "name": "Balanc Test Customer LLC",
+            "email": "",
+            "roles": ["customer"],
+        },
+    )
+    proj_id = uuid4()
+    proj_calls: list[Any] = []
+    monkeypatch.setattr(
+        wa_actions.projects_service,
+        "create_project",
+        lambda _db, _p, _bid, data: (
+            proj_calls.append(data) or {"id": str(proj_id), "name": data.name}
+        ),
+    )
+    pr_prev = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="Create project Engine Overhaul for Balanc Test Customer LLC",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert pr_prev["intent"] == "action_confirmation_pending"
+    pr_prop = pr_prev["extra_meta"]["pending_proposal"]
+    assert pr_prop["payload"]["project_name"] == "Engine Overhaul"
+    monkeypatch.setattr(wa_actions, "load_pending_proposal", lambda _db, _bid, _fp: pr_prop)
+    pr_yes = wag.run_whatsapp_langgraph_agent(
+        None,  # type: ignore[arg-type]
+        settings,
+        business_id=bid,
+        user_id=uid,
+        from_phone="+923412685261",
+        locale="en",
+        message_text="YES",
+        actor_principal=principal,  # type: ignore[arg-type]
+        adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+    )
+    assert pr_yes["intent"] == "project_created"
+    assert len(proj_calls) == 1
+    assert proj_calls[0].customer_id == cust_id
+
+
+def test_whatsapp_policy_blocks_unsafe_actions_and_prevents_double_confirm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_load_pending = wa_actions.load_pending_proposal
+    bid, uid = uuid4(), uuid4()
+    _patch_common(monkeypatch, bid)
+    settings = Settings(_env_file=None, app_env="test")
+    principal = SimpleNamespace(user=SimpleNamespace(id=uid, email="owner@carshop.pk"))
+
+    for unsafe_msg in (
+        "Delete all bills",
+        "Auto-post invoice #1041 without review",
+        "Close the accounting period for November",
+    ):
+        res = wag.run_whatsapp_langgraph_agent(
+            None,  # type: ignore[arg-type]
+            settings,
+            business_id=bid,
+            user_id=uid,
+            from_phone="+923412685261",
+            locale="en",
+            message_text=unsafe_msg,
+            actor_principal=principal,  # type: ignore[arg-type]
+            adapter=_FakeAdapter("", fallback_used=True),  # type: ignore[arg-type]
+        )
+        assert res["intent"] == "action_blocked_policy"
+        assert res["status"] == "rejected_policy"
+        assert "pending_proposal" not in res["extra_meta"]
+
+    # Replay / idempotency: once a newer DB row contains resolved_proposal_id,
+    # load_pending_proposal returns None so a second YES cannot double-execute.
+    class _MockResult:
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            self._rows = rows
+
+        def mappings(self) -> _MockResult:
+            return self
+
+        def all(self) -> list[dict[str, Any]]:
+            return self._rows
+
+    class _MockDB:
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            self._rows = rows
+
+        def execute(self, *_a: Any, **_kw: Any) -> _MockResult:
+            return _MockResult(self._rows)
+
+    prop = {
+        "proposal_id": "abc123def456",
+        "action_type": "create_accounts",
+        "payload": {"accounts": []},
+        "expires_at": "2099-01-01T00:00:00+00:00",
+    }
+    unresolved_db = _MockDB([{"metadata_json": {"pending_proposal": prop}, "created_at": None}])
+    assert real_load_pending(unresolved_db, bid, "+923412685261") == prop  # type: ignore[arg-type]
+
+    resolved_db = _MockDB(
+        [
+            {"metadata_json": {"resolved_proposal_id": "abc123def456"}, "created_at": None},
+            {"metadata_json": {"pending_proposal": prop}, "created_at": None},
+        ]
+    )
+    assert real_load_pending(resolved_db, bid, "+923412685261") is None  # type: ignore[arg-type]
+
+
+def test_send_whatsapp_cloud_document_uploads_media_and_sends_attachment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        def __init__(self, payload: dict[str, Any], status: int = 200) -> None:
+            self._raw = json.dumps(payload).encode("utf-8")
+            self.status = status
+
+        def read(self) -> bytes:
+            return self._raw
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+    def fake_urlopen(req: Any, timeout: float = 0) -> _FakeResp:
+        calls.append(
+            {
+                "url": req.full_url,
+                "content_type": req.get_header("Content-type"),
+                "data": req.data,
+                "timeout": timeout,
+            }
+        )
+        if req.full_url.endswith("/media"):
+            return _FakeResp({"id": "media_998877"})
+        return _FakeResp({"messages": [{"id": "wamid.doc.live123"}]})
+
+    monkeypatch.setattr(p3_automation.urllib.request, "urlopen", fake_urlopen)
+    live_settings = Settings(
+        _env_file=None,
+        app_env="local",
+        whatsapp_access_token=SecretStr("EAAG_fake_token"),
+        whatsapp_phone_number_id="1421331371072846",
+    )
+    msg_id, meta = p3_automation._send_whatsapp_cloud_document(
+        live_settings,
+        "+923412685261",
+        filename="balanc-profit-loss.pdf",
+        file_bytes=b"%PDF-1.4\nhello",
+        caption="The car shop — Profit & Loss",
+    )
+    assert msg_id == "wamid.doc.live123"
+    assert meta["mode"] == "meta_cloud_document_live"
+    assert meta["media_id"] == "media_998877"
+    assert len(calls) == 2
+    assert calls[0]["url"] == "https://graph.facebook.com/v22.0/1421331371072846/media"
+    assert "multipart/form-data" in str(calls[0]["content_type"])
+    assert b"%PDF-1.4\nhello" in calls[0]["data"]
+    assert calls[1]["url"] == "https://graph.facebook.com/v22.0/1421331371072846/messages"
+    msg_body = json.loads(calls[1]["data"].decode("utf-8"))
+    assert msg_body["type"] == "document"
+    assert msg_body["to"] == "923412685261"
+    assert msg_body["document"]["id"] == "media_998877"
+    assert msg_body["document"]["filename"] == "balanc-profit-loss.pdf"

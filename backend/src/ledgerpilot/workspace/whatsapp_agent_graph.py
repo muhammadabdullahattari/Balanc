@@ -1,16 +1,19 @@
-"""LangGraph 2-Way WhatsApp Finance Agent (Workspace Q&A + Draft Creation + Safe Actions).
+"""LangGraph 2-Way WhatsApp Finance Agent (Workspace Q&A + Guarded Actions + Drafts).
 
 Connects live Meta WhatsApp Cloud API messages to a multi-node, self-correcting LangGraph
 StateGraph backed by:
-- Conversation memory loaded per (business_id, from_phone) from `app.whatsapp_messages`
+- Conversation memory & active pending action proposals loaded per (business_id, from_phone)
+  from `app.whatsapp_messages`
 - Strictly tenant-RLS-scoped deterministic accounting tools (P&L, Balance Sheet, Cash & Runway,
   AR/AP Aging with exact overdue days/extremes/party totals, Document Lookup, Party Lookup,
   Pending Drafts/Approvals, Recent Transactions)
-- Groq LLM intent/date-range/focus routing and direct, concise WhatsApp reply composition
+- Groq LLM intent/date-range/focus/action routing and direct, concise WhatsApp reply composition
   (English, Roman Urdu, and Urdu) with `text_fields=frozenset({"reply"})`
 - Conditional `verify_reply` self-correction edge (`verify_no_invented_numbers` -> retry once
   with exact feedback -> question-aware deterministic safety net)
-- Safe human-reviewed draft invoice/bill creation into `app.source_drafts` (never auto-posted)
+- 2-step Preview -> YES confirmation workflow for safe workspace actions (create accounts,
+  send PDF visual reports on WhatsApp/Email, add contacts, draft invoices/bills/journals/
+  payments, send reminders, create projects) with RBAC + zero auto-posting guardrails
 - Explicit `NOTE` / `REF` clarification notes and `APPROVE` guidance without hijacking questions
 """
 
@@ -20,10 +23,10 @@ import calendar
 import json
 import logging
 import re
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, TypedDict
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import text
@@ -37,15 +40,13 @@ from ledgerpilot.ai.adapter import (
 )
 from ledgerpilot.ai.tools import _verify_rls_scope
 from ledgerpilot.audit.polisher import collect_allowed_numbers, verify_no_invented_numbers
-from ledgerpilot.audit.service import record
 from ledgerpilot.config import Settings
 from ledgerpilot.identity.dependencies import Principal
 from ledgerpilot.notifications.cash_warning import WarningLocale, evaluate_cash_warnings
 from ledgerpilot.reports import service as reports_service
-from ledgerpilot.shared.errors import DomainError
-from ledgerpilot.tenancy.service import authorize, business_today, get_business
+from ledgerpilot.tenancy.service import business_today, get_business
 from ledgerpilot.workspace import comments as comments_service
-from ledgerpilot.workspace.p3_automation import _insert_document_create_draft
+from ledgerpilot.workspace import whatsapp_agent_actions as wa_actions
 
 logger = logging.getLogger("ledgerpilot.operations")
 
@@ -53,7 +54,9 @@ WhatsAppAgentIntent = Literal[
     "help",
     "approval_prompt",
     "clarification_note",
-    "create_draft",
+    "propose_action",
+    "confirm_action",
+    "cancel_action",
     "workspace_query",
 ]
 
@@ -177,6 +180,7 @@ class WhatsAppAgentState(TypedDict, total=False):
     linked_entity_id: str | None
 
     conversation_history: list[dict[str, str]]
+    pending_proposal: dict[str, Any] | None
     intent: WhatsAppAgentIntent
     tools: list[str]
     period_key: str
@@ -186,7 +190,7 @@ class WhatsAppAgentState(TypedDict, total=False):
     party_query: str
     document_query: str
     query_focus: str
-    draft_spec: dict[str, Any]
+    action_spec: dict[str, Any]
 
     tool_data: dict[str, Any]
     deterministic_reply: str
@@ -440,6 +444,8 @@ def _fallback_classify(
     message: str,
     known_parties: list[str],
     history: list[dict[str, str]] | None = None,
+    *,
+    default_email: str = "",
 ) -> dict[str, Any]:
     """Deterministic keyword classifier used when Groq is unavailable or in test mode."""
     clean = message.strip()
@@ -458,6 +464,19 @@ def _fallback_classify(
         return {"intent": "clarification_note", "tools": [], "query_focus": "general"}
     if upper in _BALANCE_SET:
         return {"intent": "workspace_query", "tools": ["cash_runway"], "query_focus": "general"}
+
+    # Always block forbidden actions first (delete posted records, auto-post, close period)
+    if wa_actions.is_forbidden_action(clean):
+        blocked = wa_actions.fallback_detect_action(
+            clean, known_parties, default_email=default_email
+        )
+        if blocked is not None:
+            return {
+                "intent": "propose_action",
+                "tools": [],
+                "query_focus": "general",
+                "action": blocked,
+            }
 
     if _DRAFT_TRIGGER_RE.search(clean):
         kind: Literal["invoice", "bill"] = "bill" if re.search(r"\bbill\b", low) else "invoice"
@@ -489,17 +508,31 @@ def _fallback_classify(
             after = clean.split(amt_match, 1)[-1].strip(" ,.-:")
             if len(after) >= 3:
                 desc = after
+        draft_action = {
+            "action_type": "create_draft",
+            "kind": kind,
+            "party_name": matched_party,
+            "amount": amt_match or "",
+            "description": desc[:200],
+            "due_days": 14,
+        }
         return {
-            "intent": "create_draft",
+            "intent": "propose_action",
             "tools": [],
             "query_focus": "general",
-            "draft": {
-                "kind": kind,
-                "party_name": matched_party,
-                "amount": amt_match or "",
-                "description": desc[:200],
-                "due_days": 14,
-            },
+            "action": draft_action,
+            "draft": draft_action,
+        }
+
+    detected_action = wa_actions.fallback_detect_action(
+        clean, known_parties, default_email=default_email
+    )
+    if detected_action is not None:
+        return {
+            "intent": "propose_action",
+            "tools": [],
+            "query_focus": "general",
+            "action": detected_action,
         }
 
     focus = _detect_query_focus(clean)
@@ -653,41 +686,34 @@ def _load_conversation_history(
     return turns
 
 
-def _match_existing_party(
-    db: Session, bid: UUID, raw_name: str, expected_role: Literal["customer", "supplier"]
-) -> str:
-    """Resolve a user-supplied contact name to the exact existing party name when possible."""
-    cleaned = raw_name.strip()
-    if not cleaned:
-        return ""
-    rows = (
-        db.execute(
-            text(
-                """
-                SELECT name, roles
-                FROM app.parties
-                WHERE business_id = :bid AND active = true
-                ORDER BY name ASC
-                LIMIT 200
-                """
-            ),
-            {"bid": bid},
-        )
-        .mappings()
-        .all()
+def _restore_redacted_action_fields(
+    action: dict[str, Any],
+    raw_message: str,
+    pending_proposal: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Restore real emails locally when LLM saw `[EMAIL]` due to PII redaction."""
+    out = dict(action)
+    msg_email_m = wa_actions._EMAIL_RE.search(raw_message or "")
+    msg_email = msg_email_m.group(0) if msg_email_m else ""
+    raw_prev_payload = (
+        pending_proposal.get("payload") if isinstance(pending_proposal, dict) else None
     )
-    low = cleaned.lower()
-    for r in rows:
-        name = str(r["name"] or "")
-        roles = r["roles"] if isinstance(r["roles"], list) else []
-        if name.lower() == low and expected_role in roles:
-            return name
-    for r in rows:
-        name = str(r["name"] or "")
-        roles = r["roles"] if isinstance(r["roles"], list) else []
-        if expected_role in roles and (low in name.lower() or name.lower() in low):
-            return name
-    return cleaned[:160]
+    prev_payload: dict[str, Any] = raw_prev_payload if isinstance(raw_prev_payload, dict) else {}
+    for field in ("recipient_email", "email"):
+        val = str(out.get(field) or "").strip()
+        if "[EMAIL]" in val or (not val and msg_email):
+            out[field] = msg_email or str(prev_payload.get(field) or "")
+        elif (
+            not val
+            and field in prev_payload
+            and out.get("action_type")
+            == (pending_proposal.get("action_type") if isinstance(pending_proposal, dict) else "")
+        ):
+            out[field] = str(prev_payload.get(field) or "")
+    rkey = str(out.get("recipient_key") or "").strip()
+    if "[EMAIL]" in rkey:
+        out["recipient_key"] = msg_email or str(prev_payload.get("recipient_key") or "finance-team")
+    return out
 
 
 def _load_known_party_names(db: Session, bid: UUID) -> list[str]:
@@ -709,38 +735,42 @@ def _render_help_text(business_name: str, locale: str) -> str:
     if locale == "ur":
         return (
             f"*{business_name} — Balanc AI WhatsApp*\n"
-            "آپ اپنے اکاؤنٹس کے بارے میں کوئی بھی سوال پوچھ سکتے ہیں:\n"
-            "- پچھلے مہینے کا منافع کتنا تھا؟\n"
-            "- سب سے بڑا واجب الادا بل کون سا ہے؟\n"
-            "- کس گاہک کے پیسے باقی ہیں؟\n"
-            "- BALANCE -> نقدی اور کیش فلو\n"
+            "آپ سوال پوچھ سکتے ہیں یا محفوظ ایکشن چلا سکتے ہیں (پریویو -> YES سے تصدیق):\n"
+            "- پچھلے مہینے کا منافع / سب سے بڑا واجب الادا بل / کس گاہک کے پیسے باقی ہیں؟\n"
+            "- اکاؤنٹس بنائیں: 'Create 2 accounts for Loan Receivable'\n"
+            "- PDF رپورٹ منگوائیں: 'Send me the Profit & Loss report'\n"
+            "- کانٹیکٹ/ڈرافٹ بنائیں: 'Add customer ...' یا 'Create draft invoice ...'\n"
             "- رسید کی تصویر/PDF بھیجیں -> ڈرافٹ بل بن جائے گا\n"
-            "- APPROVE <6-digit code> -> پیمنٹ رن منظور کریں\n"
-            "- NOTE <تفصیل> -> ٹرانزیکشن پر نوٹ محفوظ کریں"
+            "- BALANCE | APPROVE <6-digit code> | NOTE <تفصیل>"
         )
     if locale == "ur-Latn":
         return (
             f"*{business_name} — Balanc AI WhatsApp*\n"
-            "Apne accounts ke bare mein kuch bhi poochain:\n"
-            '- "Pichle mahine ka net profit kitna tha?"\n'
-            '- "Sab se bara bill konsa due hai?"\n'
-            '- "Kis customer ke paise baqi hain?"\n'
-            '- "BALANCE" -> cash aur 6-week runway\n'
-            '- "Create draft invoice for <Customer> for <Amount> <Detail>"\n'
+            "Sawal poochain ya safe workspace actions chalain (Preview -> YES confirm):\n"
+            '- *Q&A:* "Pichle mahine ka profit?", "Sab se bara bill konsa due hai?", "BALANCE"\n'
+            '- *Accounts:* "Create 2 accounts for Loan Receivable"\n'
+            '- *PDF Reports:* "Send me the Profit & Loss report" '
+            'ya "Email Balance Sheet to <email>"\n'
+            '- *Contacts & Drafts:* "Add customer Acme", '
+            '"Create draft invoice for <Customer> for <Amount>"\n'
+            '- *Journals & Reminders:* "Record 50,000 loan given to Ali", "Send Slack reminder"\n'
             "- Receipt photo/PDF bhejain -> draft bill ban jayega\n"
-            "- APPROVE <6-digit code> -> payment run approve karain\n"
-            "- NOTE <text> -> transaction par note save karain"
+            "- `APPROVE <6-digit code>` | `NOTE <text>`"
         )
     return (
         f"*{business_name} — Balanc AI WhatsApp*\n"
-        "Ask anything about your books in plain English, Roman Urdu, or Urdu:\n"
-        '- "Which is the highest bill due?" / "Which bills are overdue?"\n'
-        '- "Who owes me the most?" / "What was the net profit last month?"\n'
-        '- "What is pending my approval?" / "BALANCE"\n'
-        '- "Create draft invoice for <Customer> for <Amount> <Description>"\n'
-        "- Forward a receipt photo/PDF -> creates a reviewable draft bill\n"
-        "- APPROVE <6-digit TOTP> -> approve pending payment run\n"
-        "- NOTE <text> -> attach a comment to the latest entry"
+        "Ask about your books or run safe workspace actions (Preview -> YES to confirm):\n"
+        '- *Books Q&A:* "Which is the highest bill due?", '
+        '"Who owes me the most?", "Net profit last month?"\n'
+        '- *Accounts:* "Create 2 accounts for Loan Receivable"\n'
+        '- *PDF Reports:* "Send me the Profit & Loss report" or "Email Balance Sheet to <email>"\n'
+        '- *Contacts:* "Add customer Acme Motors (billing@acme.com)"\n'
+        "- *Drafts (never auto-posted):* "
+        '"Create draft invoice for <Customer> for <Amount> <Detail>"\n'
+        '- *Journals & Reminders:* "Record 50,000 loan given to Ali", '
+        '"Send Slack reminder for overdue bills"\n'
+        "- *Receipts:* Forward a photo/PDF -> creates a reviewable draft bill\n"
+        "- *2FA / Notes:* `APPROVE <6-digit TOTP>` | `NOTE <text>` | `BALANCE`"
     )
 
 
@@ -1612,17 +1642,26 @@ def build_whatsapp_agent_graph(
 
     def load_conversation_memory(state: WhatsAppAgentState) -> dict[str, Any]:
         bid = UUID(state["business_id"])
-        history = _load_conversation_history(db, bid, state.get("from_phone", ""))
-        return {"conversation_history": history}
+        from_phone = state.get("from_phone", "")
+        history = _load_conversation_history(db, bid, from_phone)
+        pending = wa_actions.load_pending_proposal(db, bid, from_phone)
+        return {"conversation_history": history, "pending_proposal": pending}
 
     def classify_and_plan(state: WhatsAppAgentState) -> dict[str, Any]:
         bid = UUID(state["business_id"])
         today = date.fromisoformat(state["today"])
         safe_msg, _ = sanitize_untrusted_text(state.get("message_text", ""), max_length=1200)
-        known_parties = _load_known_party_names(db, bid)
         history = state.get("conversation_history") or []
+        pending_proposal = state.get("pending_proposal")
 
-        # Fast deterministic path for exact commands / greetings / explicit notes
+        # 1. Active 2-step confirmation check (YES / NO)
+        if isinstance(pending_proposal, dict) and pending_proposal.get("proposal_id"):
+            if wa_actions.is_confirm_reply(safe_msg):
+                return {"intent": "confirm_action", "tools": [], "message_text": safe_msg}
+            if wa_actions.is_cancel_reply(safe_msg):
+                return {"intent": "cancel_action", "tools": [], "message_text": safe_msg}
+
+        # 2. Fast deterministic path for exact commands / greetings / explicit notes
         upper = safe_msg.strip().upper()
         if not safe_msg or upper in _GREETING_SET:
             return {"intent": "help", "tools": [], "message_text": safe_msg}
@@ -1646,97 +1685,175 @@ def build_whatsapp_agent_graph(
                 "party_query": "",
                 "document_query": "",
                 "query_focus": "general",
+                "action_spec": {},
                 "message_text": safe_msg,
             }
 
-        plan: dict[str, Any] = _fallback_classify(safe_msg, known_parties, history=history)
+        known_parties = _load_known_party_names(db, bid)
+        known_accounts = wa_actions.load_workspace_accounts(db, bid)
+        actor_email = str(
+            getattr(getattr(actor_principal, "user", None), "email", "") or ""
+        ).strip()
+        plan: dict[str, Any] = _fallback_classify(
+            safe_msg, known_parties, history=history, default_email=actor_email
+        )
 
-        # Use Groq LLM router (with conversation memory) for natural questions, follow-ups & drafts
-        try:
-            party_hint = ", ".join(known_parties[:35]) if known_parties else "(none)"
-            sys_prompt = (
-                "You route WhatsApp bookkeeping messages for an accounting app. "
-                "Reply with ONE strict JSON object only (no prose, no markdown):\n"
-                "{\n"
-                '  "intent": "workspace_query" | "create_draft" | "approval_prompt" | '
-                '"clarification_note" | "help",\n'
-                '  "tools": subset of ["profit_loss","balance_sheet","cash_runway",'
-                '"receivables","payables","pending_work","party_lookup",'
-                '"document_lookup","recent_transactions"],\n'
-                '  "query_focus": "general" | "highest" | "second_highest" | "lowest" | '
-                '"most_overdue" | "upcoming" | "overdue_only" | "count" | "by_party",\n'
-                '  "period": "this_month" | "last_month" | "this_quarter" | "last_quarter" | '
-                '"this_year" | "last_year" | "custom",\n'
-                '  "start_date": "YYYY-MM-DD or null",\n'
-                '  "end_date": "YYYY-MM-DD or null",\n'
-                '  "party_query": "matched contact name or empty string",\n'
-                '  "document_query": "specific invoice/bill number or empty string",\n'
-                '  "draft": {"kind":"invoice|bill","party_name":"...",'
-                '"amount":"numeric string","description":"...","due_days":14} or null\n'
-                "}\n"
-                "Rules:\n"
-                "- Any question about profit, sales, expenses, cash, balances, invoices, bills, "
-                "who owes money, assets, drafts, or status MUST be intent='workspace_query'.\n"
-                "- Use recent conversation_history to resolve follow-ups like 'What about the "
-                "second highest?', 'Who is that vendor?', or 'Create a draft bill for them'.\n"
-                "- Pick ONLY the minimal tools needed (e.g. 'highest bill due' -> ['payables'] "
-                "and query_focus='highest').\n"
-                "- Requests to create/draft/make an invoice or bill MUST be intent='create_draft' "
-                "(never auto-posted).\n"
-                "- Only use clarification_note if the user explicitly gives a note about an "
-                "existing transaction.\n"
-                f"- Today is {today.isoformat()}. Currency is {state['currency']}.\n"
-                f"- Known contacts: {party_hint}"
-            )
-            router_payload = json.dumps(
-                {
-                    "conversation_history": history[-4:],
-                    "current_message": redact_personal_data(safe_msg),
-                },
-                ensure_ascii=False,
-            )
-            parsed, _meta = llm.draft_json(
-                system_prompt=sys_prompt,
-                user_prompt=router_payload,
-            )
-            llm_intent = str(parsed.get("intent") or "").strip()
-            if llm_intent in {
-                "help",
-                "approval_prompt",
-                "clarification_note",
-                "create_draft",
-                "workspace_query",
-            }:
-                plan["intent"] = llm_intent
-                raw_tools = parsed.get("tools")
-                if isinstance(raw_tools, list):
-                    valid = [str(t) for t in raw_tools if str(t) in _VALID_TOOLS]
-                    if valid:
-                        plan["tools"] = valid
-                raw_focus = str(parsed.get("query_focus") or "").strip()
-                if raw_focus in _VALID_FOCUSES:
-                    plan["query_focus"] = raw_focus
-                if isinstance(parsed.get("period"), str):
-                    plan["period"] = parsed["period"]
-                if isinstance(parsed.get("start_date"), str):
-                    plan["start_date"] = parsed["start_date"]
-                if isinstance(parsed.get("end_date"), str):
-                    plan["end_date"] = parsed["end_date"]
-                if isinstance(parsed.get("party_query"), str) and parsed["party_query"].strip():
-                    plan["party_query"] = parsed["party_query"].strip()
-                    if "party_lookup" not in plan.get("tools", []):
-                        plan.setdefault("tools", []).append("party_lookup")
-                if (
-                    isinstance(parsed.get("document_query"), str)
-                    and parsed["document_query"].strip()
-                ):
-                    plan["document_query"] = parsed["document_query"].strip()
-                    if "document_lookup" not in plan.get("tools", []):
-                        plan.setdefault("tools", []).append("document_lookup")
-                if isinstance(parsed.get("draft"), dict) and llm_intent == "create_draft":
-                    plan["draft"] = parsed["draft"]
-        except (AIModelError, Exception) as exc:
-            logger.info("whatsapp.agent_router_fallback reason=%s", str(exc)[:120])
+        # Hard security lock: never let LLM override a blocked forbidden action
+        is_hard_blocked = (
+            plan.get("intent") == "propose_action"
+            and isinstance(plan.get("action"), dict)
+            and plan["action"].get("action_type") == "unsupported_action"
+        )
+
+        # 3. Groq LLM router (with conversation memory, known accounts & pending proposal)
+        if not is_hard_blocked:
+            try:
+                party_hint = ", ".join(known_parties[:35]) if known_parties else "(none)"
+                acct_hint = (
+                    ", ".join(
+                        f"{a['code']} {a['name']} ({a['kind']}"
+                        + (f"/{a['control']}" if a.get("control") else "")
+                        + ")"
+                        for a in known_accounts[:30]
+                    )
+                    if known_accounts
+                    else "(none)"
+                )
+                sys_prompt = (
+                    "You route WhatsApp bookkeeping messages for an accounting app. "
+                    "Reply with ONE strict JSON object only (no prose, no markdown):\n"
+                    "{\n"
+                    '  "intent": "workspace_query" | "propose_action" | "approval_prompt" | '
+                    '"clarification_note" | "help",\n'
+                    '  "tools": subset of ["profit_loss","balance_sheet","cash_runway",'
+                    '"receivables","payables","pending_work","party_lookup",'
+                    '"document_lookup","recent_transactions"],\n'
+                    '  "query_focus": "general" | "highest" | "second_highest" | "lowest" | '
+                    '"most_overdue" | "upcoming" | "overdue_only" | "count" | "by_party",\n'
+                    '  "period": "this_month" | "last_month" | "this_quarter" | "last_quarter" | '
+                    '"this_year" | "last_year" | "custom",\n'
+                    '  "start_date": "YYYY-MM-DD or null",\n'
+                    '  "end_date": "YYYY-MM-DD or null",\n'
+                    '  "party_query": "matched contact name or empty string",\n'
+                    '  "document_query": "specific invoice/bill number or empty string",\n'
+                    '  "action": null OR one of:\n'
+                    '    {"action_type":"create_accounts","accounts":[{"name":"...",'
+                    '"kind":"asset|liability|equity|income|expense",'
+                    '"control":"ar|ap|loan_receivable|loan_payable|tax|clearing|null",'
+                    '"code":"optional"}]}\n'
+                    '    {"action_type":"send_report","report_type":"profit-loss|balance-sheet|'
+                    'monthly-summary|yearly-summary","delivery":"whatsapp|email|both",'
+                    '"recipient_email":"optional"}\n'
+                    '    {"action_type":"create_contact","name":"...",'
+                    '"roles":["customer|supplier|lender|borrower"],"email":"optional"}\n'
+                    '    {"action_type":"create_draft","kind":"invoice|bill","party_name":"...",'
+                    '"amount":"numeric","description":"...","due_days":14}\n'
+                    '    {"action_type":"create_journal_draft","amount":"numeric",'
+                    '"debit_account_hint":"...","credit_account_hint":"...","memo":"..."}\n'
+                    '    {"action_type":"create_payment_draft","direction":"payment|receipt",'
+                    '"party_name":"...","amount":"numeric","bank_account_hint":"cash",'
+                    '"memo":"..."}\n'
+                    '    {"action_type":"send_reminder","channel":"auto|whatsapp|slack|email",'
+                    '"recipient_key":"...","recipient_email":"optional","target_label":"...",'
+                    '"custom_message":"..."}\n'
+                    '    {"action_type":"create_project","project_name":"...",'
+                    '"customer_name":"..."}\n'
+                    '    {"action_type":"unsupported_action","reason":"..."}\n'
+                    "}\n"
+                    "Rules:\n"
+                    "- Questions about balances, profit, bills, invoices, contacts, or status -> "
+                    "intent='workspace_query' with minimal tools.\n"
+                    "- Commands to CREATE/ADD/MAKE/OPEN accounts, contacts, draft invoices/bills, "
+                    "draft journals, draft payments/receipts, projects, OR to SEND/EMAIL a PDF "
+                    "report or reminder -> intent='propose_action' with the matching `action` "
+                    "(uses Preview -> YES confirmation; ledger drafts never auto-post).\n"
+                    "- If `pending_proposal` is present and the user asks to edit/rename/change "
+                    "it (e.g. 'rename them to X and Y' or 'make it Balance Sheet instead'), return "
+                    "intent='propose_action' with the updated full `action` object.\n"
+                    "- Requests to delete/void posted records, auto-post without review, or "
+                    "close/lock periods -> intent='propose_action' with "
+                    "action_type='unsupported_action'.\n"
+                    "- Use conversation_history to resolve follow-ups like 'second highest?' or "
+                    "'draft a bill for them'.\n"
+                    f"- Today is {today.isoformat()}. Currency is {state['currency']}.\n"
+                    f"- Known contacts: {party_hint}\n"
+                    f"- Existing accounts: {acct_hint}"
+                )
+                sanitized_pending = (
+                    json.loads(redact_personal_data(json.dumps(pending_proposal, default=str)))
+                    if isinstance(pending_proposal, dict)
+                    else None
+                )
+                router_payload = json.dumps(
+                    {
+                        "conversation_history": history[-4:],
+                        "pending_proposal": sanitized_pending,
+                        "current_message": redact_personal_data(safe_msg),
+                    },
+                    ensure_ascii=False,
+                )
+                parsed, _meta = llm.draft_json(
+                    system_prompt=sys_prompt,
+                    user_prompt=router_payload,
+                )
+                llm_intent = str(parsed.get("intent") or "").strip()
+                # Normalize legacy create_draft LLM outputs into propose_action
+                if llm_intent == "create_draft" and isinstance(parsed.get("draft"), dict):
+                    llm_intent = "propose_action"
+                    parsed["action"] = {"action_type": "create_draft", **parsed["draft"]}
+
+                if llm_intent == "propose_action" and isinstance(parsed.get("action"), dict):
+                    atype = str(parsed["action"].get("action_type") or "").strip()
+                    if atype in wa_actions.VALID_ACTION_TYPES:
+                        plan["intent"] = "propose_action"
+                        plan["action"] = _restore_redacted_action_fields(
+                            parsed["action"], safe_msg, pending_proposal
+                        )
+                        if isinstance(parsed.get("period"), str):
+                            plan["period"] = parsed["period"]
+                        if isinstance(parsed.get("start_date"), str):
+                            plan["start_date"] = parsed["start_date"]
+                        if isinstance(parsed.get("end_date"), str):
+                            plan["end_date"] = parsed["end_date"]
+                elif llm_intent in {
+                    "help",
+                    "approval_prompt",
+                    "clarification_note",
+                    "workspace_query",
+                }:
+                    # Don't let LLM downgrade a clear deterministic action into generic help
+                    if not (llm_intent == "help" and plan.get("intent") == "propose_action"):
+                        plan["intent"] = llm_intent
+                        raw_tools = parsed.get("tools")
+                        if isinstance(raw_tools, list):
+                            valid = [str(t) for t in raw_tools if str(t) in _VALID_TOOLS]
+                            if valid:
+                                plan["tools"] = valid
+                        raw_focus = str(parsed.get("query_focus") or "").strip()
+                        if raw_focus in _VALID_FOCUSES:
+                            plan["query_focus"] = raw_focus
+                        if isinstance(parsed.get("period"), str):
+                            plan["period"] = parsed["period"]
+                        if isinstance(parsed.get("start_date"), str):
+                            plan["start_date"] = parsed["start_date"]
+                        if isinstance(parsed.get("end_date"), str):
+                            plan["end_date"] = parsed["end_date"]
+                        if (
+                            isinstance(parsed.get("party_query"), str)
+                            and parsed["party_query"].strip()
+                        ):
+                            plan["party_query"] = parsed["party_query"].strip()
+                            if "party_lookup" not in plan.get("tools", []):
+                                plan.setdefault("tools", []).append("party_lookup")
+                        if (
+                            isinstance(parsed.get("document_query"), str)
+                            and parsed["document_query"].strip()
+                        ):
+                            plan["document_query"] = parsed["document_query"].strip()
+                            if "document_lookup" not in plan.get("tools", []):
+                                plan.setdefault("tools", []).append("document_lookup")
+            except (AIModelError, Exception) as exc:
+                logger.info("whatsapp.agent_router_fallback reason=%s", str(exc)[:120])
 
         s, e, lbl = resolve_date_range(
             today=today,
@@ -1755,7 +1872,7 @@ def build_whatsapp_agent_graph(
             "party_query": str(plan.get("party_query") or ""),
             "document_query": str(plan.get("document_query") or ""),
             "query_focus": str(plan.get("query_focus") or _detect_query_focus(safe_msg)),
-            "draft_spec": plan.get("draft") if isinstance(plan.get("draft"), dict) else {},
+            "action_spec": plan.get("action") if isinstance(plan.get("action"), dict) else {},
             "message_text": safe_msg,
             "compose_attempts": 0,
             "verify_errors": [],
@@ -1763,7 +1880,14 @@ def build_whatsapp_agent_graph(
 
     def route_after_classify(state: WhatsAppAgentState) -> str:
         intent = state.get("intent", "workspace_query")
-        if intent in {"help", "approval_prompt", "clarification_note", "create_draft"}:
+        if intent in {
+            "help",
+            "approval_prompt",
+            "clarification_note",
+            "propose_action",
+            "confirm_action",
+            "cancel_action",
+        }:
             return intent
         return "workspace_query"
 
@@ -1846,89 +1970,68 @@ def build_whatsapp_agent_graph(
             "extra_meta": {"comment_id": created["id"]},
         }
 
-    def execute_draft_creation(state: WhatsAppAgentState) -> dict[str, Any]:
+    def prepare_action_proposal(state: WhatsAppAgentState) -> dict[str, Any]:
         bid = UUID(state["business_id"])
-        uid = UUID(state["user_id"])
-        _verify_rls_scope(db, bid)
-        try:
-            authorize(db, actor_principal, bid, {"owner", "accountant", "bookkeeper"})
-        except DomainError as exc:
-            return {
-                "reply_text": f"Cannot create draft: {exc.message}",
-                "result_intent": "draft_create_denied",
-                "result_status": "rejected_policy",
-            }
-
-        spec = state.get("draft_spec") or {}
-        raw_kind = str(spec.get("kind") or "invoice").strip().lower()
-        kind: Literal["invoice", "bill"] = "bill" if raw_kind == "bill" else "invoice"
-        raw_party = str(spec.get("party_name") or "").strip()
-        raw_amt = str(spec.get("amount") or "").replace(",", "").strip()
-        raw_desc = str(spec.get("description") or "").strip() or (
-            "WhatsApp draft invoice" if kind == "invoice" else "WhatsApp draft bill"
+        pending = state.get("pending_proposal")
+        prev_id = str(pending.get("proposal_id") or "") if isinstance(pending, dict) else ""
+        return wa_actions.prepare_action_proposal(
+            db=db,
+            settings=settings,
+            actor_principal=actor_principal,
+            business_id=bid,
+            business_name=state["business_name"],
+            currency=state["currency"],
+            today=date.fromisoformat(state["today"]),
+            start_date=date.fromisoformat(state["start_date"]),
+            end_date=date.fromisoformat(state["end_date"]),
+            period_label=state.get("period_label", ""),
+            action_spec=state.get("action_spec") or {},
+            previous_proposal_id=prev_id,
         )
-        try:
-            due_days = max(0, min(180, int(spec.get("due_days") or 14)))
-        except (TypeError, ValueError):
-            due_days = 14
 
-        amount_dec = Decimal("0")
-        if raw_amt:
-            try:
-                amount_dec = Decimal(raw_amt).quantize(Decimal("0.01"))
-            except InvalidOperation:
-                amount_dec = Decimal("0")
-
-        if not raw_party or amount_dec <= Decimal("0"):
+    def execute_confirmed_action(state: WhatsAppAgentState) -> dict[str, Any]:
+        bid = UUID(state["business_id"])
+        pending = state.get("pending_proposal")
+        if not isinstance(pending, dict) or not pending.get("proposal_id"):
             return {
                 "reply_text": (
-                    "To create a reviewable draft, include both the contact name and amount.\n"
-                    'Example: `"Create draft invoice for Balanc Test Customer LLC '
-                    'for 25000 consulting"`\n'
-                    'Or: `"Create draft bill for K-Electric for 18500 electricity"`'
+                    "There is no pending action waiting for confirmation (or it expired after "
+                    "20 minutes). Tell me what you'd like to do and I'll prepare a fresh preview."
                 ),
-                "result_intent": "draft_create_needs_info",
-                "result_status": "needs_info",
+                "result_intent": "action_no_pending",
+                "result_status": "no_pending_action",
             }
-
-        role: Literal["customer", "supplier"] = "customer" if kind == "invoice" else "supplier"
-        matched_party = _match_existing_party(db, bid, raw_party, role)
-        today = date.fromisoformat(state["today"])
-        due_date = today + timedelta(days=due_days)
-        prefix = "WA-INV" if kind == "invoice" else "WA-BILL"
-        doc_number = f"{prefix}-{uuid4().hex[:6].upper()}"
-        draft_id = _insert_document_create_draft(
+        return wa_actions.execute_confirmed_proposal(
             db=db,
+            settings=settings,
+            actor_principal=actor_principal,
             business_id=bid,
-            actor_id=uid,
-            kind=kind,
-            number=doc_number,
-            party_name=matched_party,
-            accounting_date=today,
-            due_date=due_date,
-            total_amount=amount_dec,
-            description=raw_desc[:240],
-            idempotency_key=f"wa-draft-{uuid4().hex[:20]}",
+            business_name=state["business_name"],
+            currency=state["currency"],
+            basis=state["basis"],
+            today=date.fromisoformat(state["today"]),
+            from_phone=state.get("from_phone", ""),
+            proposal=pending,
         )
-        record(db, uid, "whatsapp.draft_created", bid, draft_id)
-        label = "Invoice" if kind == "invoice" else "Supplier Bill"
-        role_lbl = "Customer" if kind == "invoice" else "Supplier"
+
+    def cancel_pending_action(state: WhatsAppAgentState) -> dict[str, Any]:
+        pending = state.get("pending_proposal")
+        if not isinstance(pending, dict) or not pending.get("proposal_id"):
+            return {
+                "reply_text": f"Nothing pending to cancel in *{state['business_name']}*.",
+                "result_intent": "action_no_pending",
+                "result_status": "no_pending_action",
+            }
+        pid = str(pending.get("proposal_id") or "")
         return {
-            "reply_text": (
-                f"*Draft {label} Created (Pending Review)*\n"
-                f"- Number: {doc_number}\n"
-                f"- {role_lbl}: {matched_party}\n"
-                f"- Amount: {_fmt_money(amount_dec, state['currency'])}\n"
-                f"- Description: {raw_desc[:120]}\n"
-                f"- Due date: {due_date.isoformat()}\n\n"
-                "Review & approve in Balanc -> Draft review (/drafts). "
-                "Nothing is posted to the ledger until you approve it."
-            ),
-            "result_intent": f"draft_{kind}_created",
-            "result_status": "processed",
-            "out_entity_type": "source_draft",
-            "out_entity_id": str(draft_id),
-            "extra_meta": {"source_draft_id": str(draft_id), "draft_kind": kind},
+            "reply_text": f"Cancelled — nothing was changed in *{state['business_name']}*.",
+            "result_intent": "action_cancelled",
+            "result_status": "cancelled",
+            "extra_meta": {
+                "resolved_proposal_id": pid,
+                "proposal_outcome": "cancelled",
+                "action_type": str(pending.get("action_type") or ""),
+            },
         }
 
     def run_workspace_tools(state: WhatsAppAgentState) -> dict[str, Any]:
@@ -2152,7 +2255,9 @@ def build_whatsapp_agent_graph(
     workflow.add_node("render_help", render_help)
     workflow.add_node("list_pending_approvals", list_pending_approvals)
     workflow.add_node("save_clarification_note", save_clarification_note)
-    workflow.add_node("execute_draft_creation", execute_draft_creation)
+    workflow.add_node("prepare_action_proposal", prepare_action_proposal)
+    workflow.add_node("execute_confirmed_action", execute_confirmed_action)
+    workflow.add_node("cancel_pending_action", cancel_pending_action)
     workflow.add_node("run_workspace_tools", run_workspace_tools)
     workflow.add_node("compose_reply", compose_reply)
     workflow.add_node("verify_reply", verify_reply)
@@ -2166,7 +2271,9 @@ def build_whatsapp_agent_graph(
             "help": "render_help",
             "approval_prompt": "list_pending_approvals",
             "clarification_note": "save_clarification_note",
-            "create_draft": "execute_draft_creation",
+            "propose_action": "prepare_action_proposal",
+            "confirm_action": "execute_confirmed_action",
+            "cancel_action": "cancel_pending_action",
             "workspace_query": "run_workspace_tools",
         },
     )
@@ -2183,7 +2290,9 @@ def build_whatsapp_agent_graph(
     workflow.add_edge("render_help", END)
     workflow.add_edge("list_pending_approvals", END)
     workflow.add_edge("save_clarification_note", END)
-    workflow.add_edge("execute_draft_creation", END)
+    workflow.add_edge("prepare_action_proposal", END)
+    workflow.add_edge("execute_confirmed_action", END)
+    workflow.add_edge("cancel_pending_action", END)
     return workflow.compile()
 
 

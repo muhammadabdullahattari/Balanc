@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import struct
 import time
@@ -844,6 +845,124 @@ def _send_whatsapp_cloud_message(
         "recipient": clean_to,
         "note": sandbox_note,
         "preview": message_body,
+    }
+
+
+def _send_whatsapp_cloud_document(
+    settings: Settings,
+    phone_number: str,
+    *,
+    filename: str,
+    file_bytes: bytes,
+    mime_type: str = "application/pdf",
+    caption: str = "",
+    override_token: str = "",
+    override_phone_id: str = "",
+) -> tuple[str, dict[str, Any]]:
+    """Upload a PDF/document to Meta Cloud Media API and deliver it as a WhatsApp attachment."""
+    token, phone_id = override_token.strip(), override_phone_id.strip()
+    if not (token or phone_id):
+        token = _platform_messaging(settings, "whatsapp_access_token", "WHATSAPP_ACCESS_TOKEN")
+        phone_id = _platform_messaging(
+            settings, "whatsapp_phone_number_id", "WHATSAPP_PHONE_NUMBER_ID"
+        )
+    clean_to = "".join(ch for ch in phone_number if ch.isdigit())
+    if not clean_to:
+        raise DomainError(
+            "ERR_REMINDER_NO_DESTINATION",
+            "No WhatsApp number is set for this recipient.",
+            422,
+        )
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", (filename or "report.pdf").strip())[:120]
+    if not safe_name.lower().endswith(".pdf") and mime_type == "application/pdf":
+        safe_name = f"{safe_name}.pdf"
+
+    if token and phone_id and settings.app_env != "test":
+        boundary = f"----BalancWAMedia{uuid4().hex}"
+        crlf = b"\r\n"
+        parts = [
+            f"--{boundary}".encode(),
+            b'Content-Disposition: form-data; name="messaging_product"',
+            b"",
+            b"whatsapp",
+            f"--{boundary}".encode(),
+            b'Content-Disposition: form-data; name="type"',
+            b"",
+            mime_type.encode("utf-8"),
+            f"--{boundary}".encode(),
+            f'Content-Disposition: form-data; name="file"; filename="{safe_name}"'.encode(),
+            f"Content-Type: {mime_type}".encode(),
+            b"",
+            file_bytes,
+            f"--{boundary}--".encode(),
+            b"",
+        ]
+        multipart_body = crlf.join(parts)
+        try:
+            upload_req = urllib.request.Request(
+                f"https://graph.facebook.com/v22.0/{phone_id}/media",
+                data=multipart_body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(upload_req, timeout=20) as resp:
+                up_data = json.loads(resp.read().decode("utf-8"))
+            media_id = str(up_data.get("id") or "").strip()
+            if not media_id:
+                raise ValueError("Meta media upload did not return a media ID")
+
+            doc_obj: dict[str, Any] = {"id": media_id, "filename": safe_name}
+            if caption.strip():
+                doc_obj["caption"] = caption.strip()[:900]
+            msg_payload = {
+                "messaging_product": "whatsapp",
+                "to": clean_to,
+                "type": "document",
+                "document": doc_obj,
+            }
+            send_req = urllib.request.Request(
+                f"https://graph.facebook.com/v22.0/{phone_id}/messages",
+                data=json.dumps(msg_payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(send_req, timeout=15) as resp2:
+                send_data = json.loads(resp2.read().decode("utf-8"))
+                msg_id = (send_data.get("messages") or [{}])[0].get(
+                    "id"
+                ) or f"wamid.doc.{uuid4().hex[:16]}"
+                return msg_id, {
+                    "mode": "meta_cloud_document_live",
+                    "media_id": media_id,
+                    "filename": safe_name,
+                    "http_status": resp2.status,
+                }
+        except Exception as exc:
+            err_txt = _extract_meta_http_error(exc)
+            _whatsapp_log.warning(
+                "whatsapp.cloud_document_failed recipient_last4=%s filename=%s detail=%s",
+                clean_to[-4:],
+                safe_name,
+                err_txt,
+            )
+            return f"wamid.doc.fail.{uuid4().hex[:14]}", {
+                "mode": "whatsapp_document_failed",
+                "recipient": clean_to,
+                "filename": safe_name,
+                "note": err_txt[:320],
+            }
+
+    return f"wamid.doc.sandbox.{uuid4().hex[:14]}", {
+        "mode": "whatsapp_document_sandbox",
+        "recipient": clean_to,
+        "filename": safe_name,
+        "size_bytes": len(file_bytes),
     }
 
 
