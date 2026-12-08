@@ -142,11 +142,25 @@ class BackgroundWorker:
 
         future = self._executor.submit(_execute)
         try:
-            future.result(timeout=timeout_sec)
+            res = future.result(timeout=timeout_sec)
             self.jobs_processed += 1
             self.last_error = ""
+            logger.info(
+                "Background job succeeded: id=%s kind=%s queue=%s result=%s",
+                job_id,
+                kind,
+                queue,
+                str(res)[:240],
+            )
         except TimeoutError:
             self.last_error = f"{kind}:ERR_JOB_TIMEOUT"
+            logger.warning(
+                "Background job timed out: id=%s kind=%s queue=%s timeout=%ss",
+                job_id,
+                kind,
+                queue,
+                timeout_sec,
+            )
             with Session(self.engine) as fail_db:
                 service.fail_job(
                     fail_db,
@@ -161,6 +175,15 @@ class BackgroundWorker:
             err_code = getattr(exc, "code", "ERR_JOB_EXECUTION")
             err_msg = getattr(exc, "message", str(exc))
             self.last_error = f"{kind}:{err_code}"
+            logger.warning(
+                "Background job failed: id=%s kind=%s queue=%s attempt=%s code=%s error=%s",
+                job_id,
+                kind,
+                queue,
+                attempts,
+                err_code,
+                str(err_msg)[:240],
+            )
             with Session(self.engine) as fail_db:
                 service.fail_job(
                     fail_db,
