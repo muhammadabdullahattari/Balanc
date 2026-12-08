@@ -39,7 +39,13 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
   const isOwner = role === "owner";
   const canManageTeam = role === "owner" || role === "accountant";
   const path = { business_id: b.id };
+  const [supplierView, setSupplierView] = useState<"portals" | "payments">(() =>
+    initialSection === "payments" ? "payments" : "portals",
+  );
   const [section, setSection] = useState(() => {
+    if (initialSection === "portals" || initialSection === "payments") {
+      return "suppliers";
+    }
     if (initialSection) return initialSection;
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
@@ -190,8 +196,8 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
           ["integrations", "Integrations"],
           ["whatsapp", "WhatsApp"],
           ["slack", "Slack"],
-          ["portals", "Supplier Portals"],
-          ["payments", "Supplier Payments"],
+          ["reminders", "Reminders"],
+          ["suppliers", "Suppliers"],
           ["security", "Security"],
           ["privacy", "Privacy"],
         ]}
@@ -344,15 +350,51 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
         {section === "billing" && <BillingSettings />}
         {section === "permissions" && <RolePermissions />}
         {section === "integrations" && <QuickBooksImport />}
-        {(section === "whatsapp" || section === "reminders") && (
+        {section === "whatsapp" && (
           <>
             <WhatsAppTwoWayPanel />
-            <MultichannelReminders channelFilter="whatsapp" />
+            <MultichannelReminders
+              channelFilter="whatsapp"
+              showConnections
+              showReminderDispatch={false}
+            />
           </>
         )}
-        {section === "slack" && <MultichannelReminders channelFilter="slack" />}
-        {section === "portals" && <SupplierPortalConnectors />}
-        {section === "payments" && <HumanApprovedSupplierPayments />}
+        {section === "slack" && (
+          <MultichannelReminders
+            channelFilter="slack"
+            showConnections
+            showReminderDispatch={false}
+          />
+        )}
+        {section === "reminders" && (
+          <MultichannelReminders
+            channelFilter="all"
+            showConnections={false}
+            showReminderDispatch
+          />
+        )}
+        {section === "suppliers" && (
+          <div className="stack">
+            <SectionTabs
+              id="settings-suppliers"
+              label="Supplier sections"
+              value={supplierView}
+              onChange={(v) =>
+                setSupplierView(v === "payments" ? "payments" : "portals")
+              }
+              items={[
+                ["portals", "Supplier Portals"],
+                ["payments", "Supplier Payments"],
+              ]}
+            />
+            {supplierView === "portals" ? (
+              <SupplierPortalConnectors />
+            ) : (
+              <HumanApprovedSupplierPayments />
+            )}
+          </div>
+        )}
         {section === "security" && (
           <>
             <h2>Keep your workspace protected.</h2>

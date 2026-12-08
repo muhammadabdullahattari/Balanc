@@ -231,8 +231,12 @@ interface PaymentsData {
 
 export function MultichannelReminders({
   channelFilter = "all",
+  showConnections = true,
+  showReminderDispatch = true,
 }: {
   channelFilter?: "all" | "whatsapp" | "slack";
+  showConnections?: boolean;
+  showReminderDispatch?: boolean;
 } = {}) {
   const b = useBusiness();
   const path = { business_id: b.id };
@@ -448,33 +452,41 @@ export function MultichannelReminders({
       ? connectChannelsMutation.error
       : null;
 
-  const showWhatsapp = channelFilter === "all" || channelFilter === "whatsapp";
-  const showSlack = channelFilter === "all" || channelFilter === "slack";
+  const showWhatsapp =
+    showConnections &&
+    (channelFilter === "all" || channelFilter === "whatsapp");
+  const showSlack =
+    showConnections && (channelFilter === "all" || channelFilter === "slack");
+  const showWhatsappBadge =
+    channelFilter === "all" || channelFilter === "whatsapp";
+  const showSlackBadge = channelFilter === "all" || channelFilter === "slack";
 
   return (
     <div className="stack">
       <div className="panel">
         <h2>
           {channelFilter === "whatsapp"
-            ? "WhatsApp notifications"
+            ? "WhatsApp connection"
             : channelFilter === "slack"
-              ? "Slack notifications"
+              ? "Slack connection"
               : "Reminders"}
         </h2>
         <p className="muted">
           {channelFilter === "whatsapp"
-            ? "Connect your WhatsApp Business account independently to send document requests and payment reminders."
+            ? "Connect your WhatsApp Business account independently. Send and track reminders anytime from the Reminders tab."
             : channelFilter === "slack"
-              ? "Connect your Slack workspace independently to post finance reminders and approval alerts to your team."
-              : "Connect WhatsApp and Slack separately below, then send reminders for missing receipts, overdue bills, or pending approvals. Email backup is always enabled."}
+              ? "Connect your Slack workspace independently. Send and track finance alerts anytime from the Reminders tab."
+              : showConnections
+                ? "Connect WhatsApp and Slack separately below, then send reminders for missing receipts, overdue bills, or pending approvals. Email backup is always enabled."
+                : "Send reminders for missing receipts, overdue bills, or pending approvals across WhatsApp, Slack, and Email. Manage channel connections in the WhatsApp and Slack tabs."}
         </p>
         <div className="p3-badge-row">
-          {showWhatsapp && (
+          {showWhatsappBadge && (
             <Badge tone={whatsappConnected ? "good" : "neutral"}>
               WhatsApp: {whatsappConnected ? "Connected" : "Not connected yet"}
             </Badge>
           )}
-          {showSlack && (
+          {showSlackBadge && (
             <Badge tone={slackConnected ? "good" : "neutral"}>
               Slack: {slackConnected ? "Connected" : "Not connected yet"}
             </Badge>
@@ -799,8 +811,10 @@ export function MultichannelReminders({
         </div>
       )}
 
-      <div className="panel">
-        <h3>Send a reminder</h3>
+      {showReminderDispatch && (
+        <>
+          <div className="panel">
+            <h3>Send a reminder</h3>
         <p className="muted">
           Pick an open bill or invoice (or describe what you are chasing), then
           choose where to send the reminder.
@@ -1133,6 +1147,8 @@ export function MultichannelReminders({
             ]}
           />
         </div>
+      )}
+        </>
       )}
     </div>
   );
