@@ -115,12 +115,15 @@ def _deliver_raw(
 
     errors: list[str] = []
 
-    resend_key = os.environ.get("RESEND_API_KEY")
-    if resend_key:
-        resend_key = resend_key.strip().strip("'\"")
-        sender = os.environ.get("RESEND_FROM") or "onboarding@resend.dev"
+    resend_key = (os.environ.get("RESEND_API_KEY") or "").strip().strip("'\"")
+    resend_sender = (os.environ.get("RESEND_FROM") or "").strip() or "onboarding@resend.dev"
+    resend_is_sandbox = "onboarding@resend.dev" in resend_sender.lower()
+
+    def _try_resend() -> bool:
+        if not resend_key:
+            return False
         body_obj: dict[str, Any] = {
-            "from": sender,
+            "from": resend_sender,
             "to": [recipient],
             "subject": subject,
             "text": body_text,
@@ -141,7 +144,7 @@ def _deliver_raw(
             with urllib.request.urlopen(req, timeout=15) as resp:
                 if resp.status in (200, 201):
                     logger.info("Email (%s) delivered to %s via Resend HTTPS", tag, recipient)
-                    return []
+                    return True
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode()
             logger.warning("Resend delivery failed (%s): %s", exc.code, err_body)
@@ -149,6 +152,12 @@ def _deliver_raw(
         except Exception as exc:
             logger.warning("Resend delivery failed: %s", exc)
             errors.append(f"Resend: {exc}")
+        return False
+
+    # Verified custom Resend domain runs first; unverified onboarding@resend.dev waits behind
+    # Brevo / SendGrid / SMTP so external recipients aren't slowed down by Resend sandbox 403s.
+    if resend_key and not resend_is_sandbox and _try_resend():
+        return []
 
     brevo_key = os.environ.get("BREVO_API_KEY")
     if brevo_key:
@@ -262,6 +271,9 @@ def _deliver_raw(
             )
             errors.append(f"SMTP ({settings.smtp_host}:{settings.smtp_port}): {exc}")
 
+    if resend_key and resend_is_sandbox and _try_resend():
+        return []
+
     if not errors:
         errors.append(
             "No active email providers configured (set BREVO_API_KEY, RESEND_API_KEY, "
@@ -364,13 +376,23 @@ def deliver_workspace_email(
         )
         return False, "failed", errors
 
+    resend_from_env = (os.environ.get("RESEND_FROM") or "").strip().lower()
+    has_verified_resend = bool(
+        (os.environ.get("RESEND_API_KEY") or "").strip()
+        and resend_from_env
+        and "onboarding@resend.dev" not in resend_from_env
+    )
     provider = (
         "resend"
-        if (os.environ.get("RESEND_API_KEY") or "").strip()
+        if has_verified_resend
         else (
             "brevo"
             if (os.environ.get("BREVO_API_KEY") or "").strip()
-            else ("sendgrid" if (os.environ.get("SENDGRID_API_KEY") or "").strip() else "mail")
+            else (
+                "sendgrid"
+                if (os.environ.get("SENDGRID_API_KEY") or "").strip()
+                else ("resend" if (os.environ.get("RESEND_API_KEY") or "").strip() else "mail")
+            )
         )
     )
     return True, provider, []

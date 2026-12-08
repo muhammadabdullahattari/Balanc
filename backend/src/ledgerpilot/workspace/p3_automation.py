@@ -40,8 +40,9 @@ from ledgerpilot.config import Settings, get_settings
 from ledgerpilot.identity.dependencies import DB, Principal
 from ledgerpilot.identity.dependencies import Identity as CurrentUser
 from ledgerpilot.identity.mail import (
-    enqueue_workspace_email,
+    deliver_workspace_email,
     format_mail_error_for_user,
+    is_email_suppressed,
 )
 from ledgerpilot.identity.models import MFAFactor
 from ledgerpilot.identity.security import digest, mfa_secret, totp_counter
@@ -1698,16 +1699,20 @@ def dispatch_multichannel_reminder(
                     provider_msg_id = f"test.email.{uuid4().hex[:14]}"
                     provider_resp = {"mode": "email_test", "recipient": email_addr}
                 else:
-                    ok, prov_used, mail_errors, mail_job_id = enqueue_workspace_email(
-                        db,
-                        settings,
-                        business_id=business_id,
-                        actor_id=_actor_id(user),
-                        recipient=email_addr,
-                        subject=f"LedgerPilot Reminder: {payload.target_label}",
-                        body_text=message_body,
-                        tag="reminder",
-                    )
+                    if is_email_suppressed(db, email_addr):
+                        ok = False
+                        prov_used = "suppressed"
+                        mail_errors = [
+                            "This email address previously hard-bounced or reported spam and is suppressed."
+                        ]
+                    else:
+                        ok, prov_used, mail_errors = deliver_workspace_email(
+                            settings,
+                            email_addr,
+                            f"Balanc Reminder: {payload.target_label}",
+                            message_body,
+                            tag="reminder",
+                        )
                     if not ok:
                         if payload.channel == "auto" and idx < len(eligible) - 1:
                             failed_channels.append("email")
@@ -1717,15 +1722,10 @@ def dispatch_multichannel_reminder(
                             f"Could not send email reminder to {email_addr}. {format_mail_error_for_user(mail_errors)}",
                             502,
                         )
-                    provider_msg_id = (
-                        f"queued.{mail_job_id}"
-                        if mail_job_id is not None
-                        else f"{prov_used}.{uuid4().hex[:14]}"
-                    )
+                    provider_msg_id = f"{prov_used}.{uuid4().hex[:14]}"
                     provider_resp = {
                         "mode": f"email_{prov_used}",
                         "recipient": email_addr,
-                        **({"job_id": str(mail_job_id)} if mail_job_id else {}),
                     }
 
             if candidate_ch != "email" and not _reminder_delivered(settings, provider_resp):
