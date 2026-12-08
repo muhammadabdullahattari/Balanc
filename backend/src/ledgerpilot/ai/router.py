@@ -39,7 +39,11 @@ from ledgerpilot.audit.service import record as record_audit
 from ledgerpilot.config import Settings, get_settings
 from ledgerpilot.database import set_context
 from ledgerpilot.identity.dependencies import DB, Identity
-from ledgerpilot.identity.mail import enqueue_workspace_email, format_mail_error_for_user
+from ledgerpilot.identity.mail import (
+    deliver_workspace_email,
+    format_mail_error_for_user,
+    is_email_suppressed,
+)
 from ledgerpilot.shared.errors import DomainError
 from ledgerpilot.shared.schemas import Schema
 from ledgerpilot.tenancy.service import authorize, effective_policy, get_business
@@ -1413,10 +1417,25 @@ def create_ai_client_clarification(
         f"Please attach: {', '.join(req_docs)} covering the applicable accounting period.",
     ]
     clean_recipient = payload.recipient_key.strip()
+    is_synthetic_test = settings.app_env == "test" and not settings.auth_delivery_enabled
+    clar_lines = [
+        "Hello,",
+        "",
+        f"{biz.name} needs a quick clarification regarding {clean_ref}:",
+        f"Details: {clean_ctx}",
+        "",
+        "Questions:",
+        *[f"  {idx + 1}. {q}" for idx, q in enumerate(questions)],
+        "",
+        f"Requested documents: {', '.join(req_docs)}",
+        "",
+        f"Thank you,\n{biz.name} Accounting Team",
+    ]
+    clar_body = "\n".join(clar_lines)
+
     if opted_out:
         initial_status = "opted_out"
     elif payload.channel == "email":
-        is_synthetic_test = settings.app_env == "test" and not settings.auth_delivery_enabled
         if is_synthetic_test and "@" not in clean_recipient:
             initial_status = "sent"
         else:
@@ -1432,27 +1451,20 @@ def create_ai_client_clarification(
             if is_synthetic_test:
                 initial_status = "sent"
             else:
-                email_lines = [
-                    "Hello,",
-                    "",
-                    f"{biz.name} needs a quick clarification regarding {clean_ref}:",
-                    f"Details: {clean_ctx}",
-                    "",
-                    "Questions:",
-                    *[f"  {idx + 1}. {q}" for idx, q in enumerate(questions)],
-                    "",
-                    f"Requested documents: {', '.join(req_docs)}",
-                    "",
-                    f"Thank you,\n{biz.name} Accounting Team",
-                ]
-                ok, prov_used, mail_errors, _job_id = enqueue_workspace_email(
-                    db,
+                if is_email_suppressed(db, clean_recipient):
+                    raise DomainError(
+                        "ERR_EMAIL_DELIVERY_FAILED",
+                        (
+                            f"Could not send email to {clean_recipient}. "
+                            "This email address previously hard-bounced or reported spam."
+                        ),
+                        502,
+                    )
+                ok, _prov_used, mail_errors = deliver_workspace_email(
                     settings,
-                    business_id=business_id,
-                    actor_id=user.user.id,
-                    recipient=clean_recipient,
-                    subject=f"{biz.name} — Document request: {clean_ref}",
-                    body_text="\n".join(email_lines),
+                    clean_recipient,
+                    f"{biz.name} — Document request: {clean_ref}",
+                    clar_body,
                     tag="clarification",
                 )
                 if not ok:
@@ -1462,7 +1474,110 @@ def create_ai_client_clarification(
                         f"Could not send email to {clean_recipient}. {err_hint}",
                         502,
                     )
-                initial_status = "queued" if prov_used == "queued" else "sent"
+                initial_status = "sent"
+    elif payload.channel == "whatsapp":
+        if is_synthetic_test:
+            initial_status = "sent"
+        else:
+            from ledgerpilot.workspace.p3_automation import (
+                _load_workspace_channel_config,
+                _platform_messaging,
+                _reminder_delivered,
+                _send_whatsapp_cloud_message,
+            )
+
+            ws_cfg = _load_workspace_channel_config(db, settings, business_id)
+            digits = "".join(ch for ch in clean_recipient if ch.isdigit())
+            wa_phone = (
+                clean_recipient
+                if 7 <= len(digits) <= 15
+                and all(ch.isdigit() or ch in "+- ()" for ch in clean_recipient)
+                else ""
+            )
+            if not wa_phone:
+                pref_phone = db.execute(
+                    text(
+                        "SELECT whatsapp_phone FROM app.channel_reminder_preferences "
+                        "WHERE business_id = :bid AND recipient_key = :rkey"
+                    ),
+                    {"bid": business_id, "rkey": clean_recipient},
+                ).scalar_one_or_none()
+                wa_phone = str(pref_phone or "").strip()
+            if not wa_phone:
+                wa_phone = ws_cfg.get(
+                    "default_whatsapp_recipient", ""
+                ).strip() or _platform_messaging(
+                    settings, "whatsapp_default_recipient", "WHATSAPP_DEFAULT_RECIPIENT"
+                )
+            if not wa_phone:
+                bound_phone = db.execute(
+                    text(
+                        """
+                        SELECT phone_e164
+                        FROM app.whatsapp_bindings
+                        WHERE business_id = :bid AND active = true
+                        ORDER BY
+                            (lower(display_name) = lower(:rkey)) DESC,
+                            (user_id = :uid) DESC,
+                            COALESCE(last_inbound_at, updated_at, created_at) DESC
+                        LIMIT 1
+                        """
+                    ),
+                    {"bid": business_id, "rkey": clean_recipient, "uid": user.user.id},
+                ).scalar_one_or_none()
+                wa_phone = str(bound_phone or "").strip()
+
+            _msg_id, wa_resp = _send_whatsapp_cloud_message(
+                settings,
+                wa_phone,
+                clar_body,
+                override_token=ws_cfg.get("whatsapp_access_token", ""),
+                override_phone_id=ws_cfg.get("whatsapp_phone_number_id", ""),
+            )
+            if not _reminder_delivered(settings, wa_resp):
+                raise DomainError(
+                    "ERR_REMINDER_NOT_DELIVERED",
+                    "Could not send WhatsApp clarification. Check your WhatsApp connection.",
+                    502,
+                )
+            initial_status = "sent"
+    elif payload.channel == "slack":
+        if is_synthetic_test:
+            initial_status = "sent"
+        else:
+            from ledgerpilot.workspace.p3_automation import (
+                _load_workspace_channel_config,
+                _platform_messaging,
+                _reminder_delivered,
+                _send_slack_reminder_message,
+            )
+
+            ws_cfg = _load_workspace_channel_config(db, settings, business_id)
+            slack_ch = (
+                clean_recipient
+                if clean_recipient.startswith("#")
+                else (
+                    ws_cfg.get("default_slack_channel", "").strip()
+                    or _platform_messaging(
+                        settings, "slack_default_channel", "SLACK_DEFAULT_CHANNEL"
+                    )
+                    or "#general"
+                )
+            )
+            _msg_id, slack_resp = _send_slack_reminder_message(
+                settings,
+                slack_ch,
+                clar_body,
+                override_webhook_url=ws_cfg.get("slack_webhook_url", ""),
+                override_bot_token=ws_cfg.get("slack_bot_token", ""),
+            )
+            if not _reminder_delivered(settings, slack_resp):
+                raise DomainError(
+                    "ERR_REMINDER_NOT_DELIVERED",
+                    "Could not send Slack clarification. Check your Slack connection in Settings.",
+                    502,
+                )
+            initial_status = "sent"
     else:
         initial_status = "sent"
     fallback_payload = {

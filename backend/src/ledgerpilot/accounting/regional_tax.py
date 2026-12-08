@@ -934,6 +934,7 @@ def run_tax_filing_reminders_scheduled(
             ),
             tag="tax_filing_reminder",
             idempotency_key=f"tax-rem:{r['id']}:{window}",
+            prefer_sync=True,
         )
         if ok:
             col = "reminded_2d_at" if window == "2d" else "reminded_7d_at"

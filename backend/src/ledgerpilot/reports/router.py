@@ -11,7 +11,11 @@ from pydantic import Field
 
 from ledgerpilot.config import Settings
 from ledgerpilot.identity.dependencies import DB, Identity
-from ledgerpilot.identity.mail import enqueue_workspace_email, format_mail_error_for_user
+from ledgerpilot.identity.mail import (
+    deliver_workspace_email,
+    format_mail_error_for_user,
+    is_email_suppressed,
+)
 from ledgerpilot.reports import cache, service, visuals
 from ledgerpilot.reports.schemas import ReportExportRequest, ReportExportResponse
 from ledgerpilot.reports.uncertainty import CashInterval, interval
@@ -548,30 +552,56 @@ def email_visual_report(
             "visual_source": built["visual_source"],
         }
     report_title = body.report_type.replace("-", " ").title()
-    ok, provider, errors, job_id = enqueue_workspace_email(
-        db,
+    clean_recipient = body.recipient_email.strip()
+    if is_email_suppressed(db, clean_recipient):
+        raise DomainError(
+            "ERR_EMAIL_DELIVERY_FAILED",
+            (
+                f"Could not email report to {clean_recipient}. "
+                "This email address previously hard-bounced or reported spam and is suppressed."
+            ),
+            502,
+        )
+    attachments: list[tuple[str, bytes, str]] = []
+    try:
+        pdf_built = visuals.build_financial_visual_export(
+            db,
+            settings,
+            business_id,
+            report_type=body.report_type,
+            start=start_dt,
+            end=end_dt,
+            basis=body.basis,
+            fmt="pdf",
+            theme=body.theme,
+        )
+        attachments.append(
+            (str(pdf_built["filename"]), bytes(pdf_built["bytes"]), "application/pdf")
+        )
+    except Exception:
+        pass
+    ok, provider, errors = deliver_workspace_email(
         settings,
-        business_id=business_id,
-        actor_id=identity.user.id,
-        recipient=body.recipient_email.strip(),
-        subject=f"{biz.name} — Visual {report_title} ({end_dt.isoformat()})",
-        body_text=plain_text,
+        clean_recipient,
+        f"{biz.name} — Visual {report_title} ({end_dt.isoformat()})",
+        plain_text,
         tag="visual_report",
         html_body=html_body,
+        attachments=attachments or None,
     )
     if not ok:
         err_hint = format_mail_error_for_user(errors)
         raise DomainError(
             "ERR_EMAIL_DELIVERY_FAILED",
-            f"Could not email report to {body.recipient_email.strip()}. {err_hint}",
+            f"Could not email report to {clean_recipient}. {err_hint}",
             502,
         )
     return {
-        "status": "queued" if provider == "queued" else "sent",
+        "status": "sent",
         "provider": provider,
-        "recipient": body.recipient_email.strip(),
+        "recipient": clean_recipient,
         "visual_source": built["visual_source"],
-        **({"job_id": str(job_id)} if job_id else {}),
+        "pdf_attached": bool(attachments),
     }
 
 

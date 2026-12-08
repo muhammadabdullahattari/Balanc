@@ -441,7 +441,7 @@ def run_cash_warning_scheduled(
 
     sent = 0
     for email in recipients:
-        enqueue_workspace_email(
+        ok, _prov, _errs, _jid = enqueue_workspace_email(
             db,
             settings,
             business_id=business_id,
@@ -455,8 +455,10 @@ def run_cash_warning_scheduled(
             ),
             tag="cash_flow_early_warning",
             idempotency_key=f"cashwarn:{business_id}:{breach_start}:{email}",
+            prefer_sync=True,
         )
-        sent += 1
+        if ok:
+            sent += 1
 
     db.execute(
         text(

@@ -367,6 +367,7 @@ def _issue_from_template(
             ),
             tag="recurring_invoice",
             idempotency_key=f"rec-mail:{tid}:{issue_dt.isoformat()}",
+            prefer_sync=True,
         )
         emailed = ok
 

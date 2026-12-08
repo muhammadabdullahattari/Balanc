@@ -203,6 +203,7 @@ def create_comment(
             ),
             tag="comment_mention",
             idempotency_key=f"mention:{cid}:{target['user_id']}",
+            prefer_sync=True,
         )
         if ok:
             notified += 1

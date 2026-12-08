@@ -409,6 +409,7 @@ def run_scheduled_reports(
                 ),
                 tag="scheduled_report",
                 idempotency_key=f"saved-rep:{r['id']}:{as_of.isoformat()}:{email}",
+                prefer_sync=True,
             )
             if ok:
                 sent += 1

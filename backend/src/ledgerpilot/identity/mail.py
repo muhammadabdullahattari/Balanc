@@ -106,14 +106,20 @@ def _deliver_raw(
     *,
     tag: str = "transactional",
     html_body: str | None = None,
+    attachments: list[tuple[str, bytes, str]] | None = None,
 ) -> list[str]:
-    """Deliver via Resend -> Brevo -> SendGrid -> SMTP. Empty list means success."""
+    """Deliver via verified Resend -> Brevo -> SendGrid -> SMTP -> Resend sandbox."""
     import json
     import os
     import urllib.error
     import urllib.request
 
     errors: list[str] = []
+    clean_attachments = [
+        (fn.strip() or "attachment.bin", raw, mime or "application/octet-stream")
+        for fn, raw, mime in (attachments or [])
+        if raw
+    ]
 
     resend_key = (os.environ.get("RESEND_API_KEY") or "").strip().strip("'\"")
     resend_sender = (os.environ.get("RESEND_FROM") or "").strip() or "onboarding@resend.dev"
@@ -130,6 +136,14 @@ def _deliver_raw(
         }
         if html_body:
             body_obj["html"] = html_body
+        if clean_attachments:
+            body_obj["attachments"] = [
+                {
+                    "filename": fn,
+                    "content": base64.b64encode(raw).decode("ascii"),
+                }
+                for fn, raw, _mime in clean_attachments
+            ]
         req = urllib.request.Request(
             "https://api.resend.com/emails",
             data=json.dumps(body_obj).encode("utf-8"),
@@ -172,6 +186,14 @@ def _deliver_raw(
         }
         if html_body:
             brevo_obj["htmlContent"] = html_body
+        if clean_attachments:
+            brevo_obj["attachment"] = [
+                {
+                    "name": fn,
+                    "content": base64.b64encode(raw).decode("ascii"),
+                }
+                for fn, raw, _mime in clean_attachments
+            ]
         req = urllib.request.Request(
             "https://api.brevo.com/v3/smtp/email",
             data=json.dumps(brevo_obj).encode("utf-8"),
@@ -205,12 +227,21 @@ def _deliver_raw(
         contents = [{"type": "text/plain", "value": body_text}]
         if html_body:
             contents.append({"type": "text/html", "value": html_body})
-        sg_obj = {
+        sg_obj: dict[str, Any] = {
             "personalizations": [{"to": [{"email": recipient}]}],
             "from": {"email": sender_email, "name": sender_name},
             "subject": subject,
             "content": contents,
         }
+        if clean_attachments:
+            sg_obj["attachments"] = [
+                {
+                    "filename": fn,
+                    "type": mime,
+                    "content": base64.b64encode(raw).decode("ascii"),
+                }
+                for fn, raw, mime in clean_attachments
+            ]
         req = urllib.request.Request(
             "https://api.sendgrid.com/v3/mail/send",
             data=json.dumps(sg_obj).encode("utf-8"),
@@ -242,6 +273,14 @@ def _deliver_raw(
         message.set_content(body_text)
         if html_body:
             message.add_alternative(html_body, subtype="html")
+        for fn, raw, mime in clean_attachments:
+            maintype, _, subtype = mime.partition("/")
+            message.add_attachment(
+                raw,
+                maintype=maintype or "application",
+                subtype=subtype or "octet-stream",
+                filename=fn,
+            )
         try:
             smtp_cls = smtplib.SMTP_SSL if settings.smtp_port == 465 else smtplib.SMTP
             with smtp_cls(settings.smtp_host, settings.smtp_port, timeout=15) as client:
@@ -335,6 +374,7 @@ def deliver_workspace_email(
     *,
     tag: str = "workspace",
     html_body: str | None = None,
+    attachments: list[tuple[str, bytes, str]] | None = None,
 ) -> tuple[bool, str, list[str]]:
     """Send a workspace email and return (confirmed, provider_mode, errors)."""
     clean_to = (recipient or "").strip()
@@ -366,7 +406,15 @@ def deliver_workspace_email(
         logger.error("Workspace email (%s) to %s aborted: %s", tag, clean_to, msg)
         return False, "unconfigured", [msg]
 
-    errors = _deliver_raw(settings, clean_to, subject, body_text, tag=tag, html_body=html_body)
+    errors = _deliver_raw(
+        settings,
+        clean_to,
+        subject,
+        body_text,
+        tag=tag,
+        html_body=html_body,
+        attachments=attachments,
+    )
     if errors:
         logger.error(
             "Workspace email (%s) to %s failed: %s",
@@ -555,8 +603,10 @@ def enqueue_workspace_email(
     body_text: str,
     tag: str = "workspace",
     html_body: str | None = None,
+    attachments: list[tuple[str, bytes, str]] | None = None,
     idempotency_key: str | None = None,
     status_target: dict[str, str] | None = None,
+    prefer_sync: bool = False,
 ) -> tuple[bool, str, list[str], UUID | None]:
     """Queue a workspace email on the durable worker outbox when enabled, or send synchronously."""
     clean_to = (recipient or "").strip()
@@ -576,7 +626,9 @@ def enqueue_workspace_email(
         )
 
     is_async_db = (
-        getattr(settings, "email_async_outbox", False)
+        not prefer_sync
+        and not attachments
+        and getattr(settings, "email_async_outbox", False)
         and db is not None
         and type(db).__name__ != "MagicMock"
     )
@@ -614,6 +666,7 @@ def enqueue_workspace_email(
         body_text,
         tag=tag,
         html_body=html_body,
+        attachments=attachments,
     )
     return ok, provider, errors, None
 
