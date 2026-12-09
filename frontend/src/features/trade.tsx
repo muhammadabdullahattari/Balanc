@@ -9,7 +9,8 @@ import {
   ZatcaQrInlineCard,
 } from "./trade-extensions";
 import { PaymentLinksPanel } from "./payment-links";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useForm, useFieldArray } from "react-hook-form";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Plus, Trash2, ArrowUpRight } from "lucide-react";
@@ -55,6 +56,8 @@ type Draft = {
 };
 export function Trade({ kind }: { kind: "invoice" | "bill" }) {
   const b = useBusiness();
+  const [searchParams] = useSearchParams();
+  const handledDocParam = useRef<string | null>(null);
   const [tradeTab, setTradeTab] = useState("documents");
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState<string | undefined>();
@@ -75,6 +78,20 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
           params: {
             path: { business_id: b.id },
             query: { as_of: asOf, kind: documentKind, cursor, limit: 50 },
+          },
+        }),
+      ),
+  });
+  const originalDocs = useQuery({
+    queryKey: [...keys.business(b.id), "documents", kind, "originals", asOf],
+    enabled: open,
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/trade-documents", {
+          signal,
+          params: {
+            path: { business_id: b.id },
+            query: { as_of: asOf, kind, limit: 200 },
           },
         }),
       ),
@@ -110,7 +127,7 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
       due_date: today(b.timezone),
       control_account_id: "",
       document_currency: b.currency,
-      fx_rate: "1",
+      fx_rate: "",
       lines: [
         {
           account_id: "",
@@ -124,6 +141,25 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
     },
   });
   const lines = useFieldArray({ control: form.control, name: "lines" });
+  const watchedCurrency = form.watch("document_currency");
+  const watchedPartyId = form.watch("party_id");
+  const prevCurrencyRef = useRef(b.currency);
+  useEffect(() => {
+    if (watchedCurrency && watchedCurrency !== prevCurrencyRef.current) {
+      prevCurrencyRef.current = watchedCurrency;
+      form.setValue("fx_rate", "");
+    }
+  }, [watchedCurrency, form]);
+  useEffect(() => {
+    const docId = searchParams.get("document");
+    if (!docId || handledDocParam.current === docId) return;
+    const match = docs.data?.items.find((d) => d.id === docId);
+    if (match) {
+      handledDocParam.current = docId;
+      setTradeTab("documents");
+      setSelected(match);
+    }
+  }, [searchParams, docs.data?.items]);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
   };
@@ -138,10 +174,11 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
       const isForeign =
         !!document_currency &&
         document_currency.toUpperCase() !== b.currency.toUpperCase();
+      const trimmedFx = fx_rate.trim();
       const body = {
         ...documentValues,
         document_currency: document_currency || b.currency,
-        fx_rate: isForeign && fx_rate ? fx_rate : null,
+        fx_rate: isForeign && trimmedFx ? trimmedFx : null,
         bank_account_id: values.bank_account_id || null,
         original_id: values.original_id || null,
         lines: values.lines.map((line) => ({
@@ -312,7 +349,7 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
             }}
           >
             <Plus size={16} />
-            New {kind}
+            {`New ${kind}`}
           </Button>
         }
       />
@@ -336,6 +373,12 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
         }
       />
       {kind === "bill" && <FraudShieldBanner />}
+      <div
+        id={`trade-${kind}-panel`}
+        role="tabpanel"
+        aria-labelledby={`trade-${kind}-${tradeTab}`}
+        className="tab-panel"
+      >
       {tradeTab === "payment-links" && kind === "invoice" && (
         <PaymentLinksPanel
           accounts={accounts.data?.items ?? []}
@@ -473,6 +516,7 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
           </section>
         </>
       )}
+      </div>
       <Modal
         open={open}
         onClose={() => {
@@ -618,11 +662,15 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
                 <Field label="Original document (credit note)">
                   <select {...form.register("original_id")}>
                     <option value="">Not applicable</option>
-                    {docs.data?.items.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.number}
-                      </option>
-                    ))}
+                    {(originalDocs.data?.items ?? [])
+                      .filter(
+                        (d) => !watchedPartyId || d.party_id === watchedPartyId,
+                      )
+                      .map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.number}
+                        </option>
+                      ))}
                   </select>
                 </Field>
                 <Field label="Document number">
@@ -885,7 +933,9 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
                     <select name="bank" required>
                       <option value="">Choose account</option>
                       {accounts.data?.items
-                        .filter((a) => a.kind === "asset" && a.active)
+                        .filter(
+                          (a) => a.kind === "asset" && a.active && !a.control,
+                        )
                         .map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.name}

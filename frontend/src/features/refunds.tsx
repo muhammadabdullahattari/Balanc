@@ -233,7 +233,7 @@ export function Refunds() {
         title="Payments and refunds"
         description="Refunds link back to an original settlement, issued credit note and document."
       />
-      <ErrorNotice error={payments.error} />
+      <ErrorNotice error={payments.error || parties.error} />
       <section className="panel">
         {payments.data?.items.length ? (
           <>
@@ -380,19 +380,15 @@ export function Refunds() {
                 ))}
               </select>
             </Field>
-            <Field
-              label={`Issued ${creditKindLabel}`}
-              hint={
-                matchingCredits.length > 0
-                  ? "Refunds must link to a posted credit note for the selected document."
-                  : undefined
-              }
-            >
-              {creditNotes.isPending ? (
-                <p className="muted" style={{ margin: "6px 0" }}>
-                  Loading issued credit notes…
-                </p>
-              ) : matchingCredits.length > 0 ? (
+            {creditNotes.isPending ? (
+              <p className="muted" style={{ margin: "6px 0" }}>
+                Loading issued credit notes…
+              </p>
+            ) : matchingCredits.length > 0 ? (
+              <Field
+                label={`Issued ${creditKindLabel}`}
+                hint="Refunds must link to a posted credit note for the selected document."
+              >
                 <select
                   name="credit"
                   required
@@ -420,54 +416,54 @@ export function Refunds() {
                     </option>
                   ))}
                 </select>
-              ) : effectiveDocId ? (
-                <div
-                  role="status"
-                  style={{
-                    padding: "10px 12px",
-                    border: "1px solid var(--border)",
-                    borderRadius: "8px",
-                    background: "var(--surface-muted)",
-                    display: "grid",
-                    gap: "8px",
-                  }}
-                >
-                  {laterCredits.length > 0 ? (
+              </Field>
+            ) : effectiveDocId ? (
+              <div
+                role="status"
+                style={{
+                  margin: "8px 0 12px",
+                  padding: "10px 12px",
+                  border: "1px solid var(--border)",
+                  borderRadius: "8px",
+                  background: "var(--surface-muted)",
+                  display: "grid",
+                  gap: "8px",
+                }}
+              >
+                {laterCredits.length > 0 ? (
+                  <p style={{ margin: 0 }}>
+                    Credit note <strong>#{laterCredits[0].number}</strong> is
+                    dated <strong>{laterCredits[0].accounting_date}</strong>,
+                    which is after your selected refund date ({refundDate}).
+                    Choose a refund date on or after{" "}
+                    <strong>{laterCredits[0].accounting_date}</strong>.
+                  </p>
+                ) : (
+                  <>
                     <p style={{ margin: 0 }}>
-                      Credit note <strong>#{laterCredits[0].number}</strong> is
-                      dated <strong>{laterCredits[0].accounting_date}</strong>,
-                      which is after your selected refund date ({refundDate}).
-                      Choose a refund date on or after{" "}
-                      <strong>{laterCredits[0].accounting_date}</strong>.
+                      No {creditKindLabel} has been issued for{" "}
+                      <strong>{docLabel(effectiveDocId)}</strong> yet. Issue a{" "}
+                      {creditKindLabel} first, then return here to record the
+                      cash refund.
                     </p>
-                  ) : (
-                    <>
-                      <p style={{ margin: 0 }}>
-                        No {creditKindLabel} has been issued for{" "}
-                        <strong>{docLabel(effectiveDocId)}</strong> yet. Issue a{" "}
-                        {creditKindLabel} first, then return here to record the
-                        cash refund.
-                      </p>
-                      <div>
-                        <Link
-                          to={creditRoute}
-                          className="button secondary"
-                          onClick={() => setSelected(undefined)}
-                        >
-                          Go to {isReceipt ? "Sales" : "Purchases"} to issue{" "}
-                          {isReceipt ? "a credit note" : "a supplier credit"}
-                        </Link>
-                      </div>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <p className="muted" style={{ margin: "6px 0" }}>
-                  Choose the paid {sourceDocLabel} first to load its credit
-                  notes.
-                </p>
-              )}
-            </Field>
+                    <div>
+                      <Link
+                        to={creditRoute}
+                        className="button secondary"
+                        onClick={() => setSelected(undefined)}
+                      >
+                        Go to {isReceipt ? "Sales" : "Purchases"} to issue{" "}
+                        {isReceipt ? "a credit note" : "a supplier credit"}
+                      </Link>
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <p className="muted" style={{ margin: "6px 0" }}>
+                Choose the paid {sourceDocLabel} first to load its credit notes.
+              </p>
+            )}
             <Field label="Refund date">
               <input
                 name="date"

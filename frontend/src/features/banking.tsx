@@ -16,6 +16,7 @@ import {
   Table,
   humanize,
   money,
+  plural,
 } from "../components/ui";
 import { useBusiness } from "./context";
 import { CommentThreadDrawer } from "../components/comment-drawer";
@@ -26,10 +27,11 @@ export function Banking() {
   const path = { business_id: b.id };
   const [action, setAction] =
     useState<components["schemas"]["BankDisposition"]["action"]>("categorize");
-  const [splits, setSplits] = useState([
-    { account_id: "", amount: "" },
-    { account_id: "", amount: "" },
-  ]);
+  const makeDefaultSplits = () => [
+    { id: crypto.randomUUID(), account_id: "", amount: "" },
+    { id: crypto.randomUUID(), account_id: "", amount: "" },
+  ];
+  const [splits, setSplits] = useState(makeDefaultSplits);
   const [bank, setBank] = useState("");
   const [cursor, setCursor] = useState<string | undefined>();
   const [upload, setUpload] = useState(false);
@@ -240,7 +242,7 @@ export function Banking() {
         peer_id: String(v.get("peer") || "") || null,
         splits:
           action === "split"
-            ? splits
+            ? splits.map(({ account_id, amount }) => ({ account_id, amount }))
             : action === "categorize"
               ? [
                   {
@@ -346,6 +348,8 @@ export function Banking() {
                         disabled={r.state !== "for_review"}
                         onClick={() => {
                           setRow(r);
+                          setAction("categorize");
+                          setSplits(makeDefaultSplits());
                           setCommand(undefined);
                           review.reset();
                           disposition.reset();
@@ -388,6 +392,7 @@ export function Banking() {
           <Button
             type="button"
             variant={importMode === "regional" ? "primary" : "secondary"}
+            aria-pressed={importMode === "regional"}
             onClick={() => setImportMode("regional")}
           >
             Pakistan &amp; Gulf Auto-Detect (CSV / PDF)
@@ -395,6 +400,7 @@ export function Banking() {
           <Button
             type="button"
             variant={importMode === "custom" ? "primary" : "secondary"}
+            aria-pressed={importMode === "custom"}
             onClick={() => setImportMode("custom")}
           >
             Custom CSV Mapping
@@ -435,7 +441,11 @@ export function Banking() {
                   >
                     {regionalPreview.data.balance_check.verified
                       ? "Running balance verified"
-                      : `${regionalPreview.data.balance_check.mismatches} balance check mismatch(es)`}
+                      : plural(
+                          regionalPreview.data.balance_check.mismatches,
+                          "balance check mismatch",
+                          "balance check mismatches",
+                        )}
                   </Badge>
                 )}
               </div>
@@ -636,7 +646,7 @@ export function Banking() {
         description={row ? `${row.accounting_date} · ${row.description}` : ""}
       >
         <ErrorNotice error={review.error || disposition.error} />
-        {row && <h2>{money(row.amount, b.currency)}</h2>}
+        {row && <p className="review-amount">{money(row.amount, b.currency)}</p>}
         {command ? (
           <>
             <dl className="review-summary">
@@ -654,8 +664,8 @@ export function Banking() {
             {review.data && (
               <Table
                 caption="Server-calculated accounting impact"
-                rows={review.data.lines}
-                rowKey={(l) => l.account_id}
+                rows={review.data.lines.map((l, idx) => ({ ...l, _idx: idx }))}
+                rowKey={(l) => `${l.account_id}-${l._idx}`}
                 columns={[
                   {
                     label: "Account",
@@ -712,18 +722,28 @@ export function Banking() {
                 <option value="exclude">Exclude from bookkeeping</option>
               </select>
             </Field>
-            <Field label="Account (for categorization)">
-              <select name="account">
-                <option value="">Choose account</option>
-                {accounts.data?.items
-                  .filter((a) => a.active)
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
+            {["categorize", "transfer", "card_payment"].includes(action) && (
+              <Field
+                label={
+                  action === "transfer"
+                    ? "Transfer destination account"
+                    : action === "card_payment"
+                      ? "Credit card account"
+                      : "Account (for categorization)"
+                }
+              >
+                <select name="account" required defaultValue="">
+                  <option value="">Choose account</option>
+                  {accounts.data?.items
+                    .filter((a) => a.active)
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+            )}
             {action === "match" && (
               <fieldset>
                 <legend>Suggested existing journals</legend>
@@ -755,15 +775,15 @@ export function Banking() {
               <fieldset>
                 <legend>Split amounts</legend>
                 {splits.map((item, i) => (
-                  <div className="form-grid" key={i}>
+                  <div className="form-grid" key={item.id}>
                     <Field label={`Account ${i + 1}`}>
                       <select
                         required
                         value={item.account_id}
                         onChange={(e) =>
                           setSplits((items) =>
-                            items.map((v, j) =>
-                              j === i
+                            items.map((v) =>
+                              v.id === item.id
                                 ? { ...v, account_id: e.target.value }
                                 : v,
                             ),
@@ -787,8 +807,10 @@ export function Banking() {
                         value={item.amount}
                         onChange={(e) =>
                           setSplits((items) =>
-                            items.map((v, j) =>
-                              j === i ? { ...v, amount: e.target.value } : v,
+                            items.map((v) =>
+                              v.id === item.id
+                                ? { ...v, amount: e.target.value }
+                                : v,
                             ),
                           )
                         }
@@ -799,7 +821,9 @@ export function Banking() {
                       variant="ghost"
                       disabled={splits.length <= 2}
                       onClick={() =>
-                        setSplits((items) => items.filter((_, j) => i !== j))
+                        setSplits((items) =>
+                          items.filter((v) => v.id !== item.id),
+                        )
                       }
                     >
                       Remove split {i + 1}
@@ -813,7 +837,7 @@ export function Banking() {
                   onClick={() =>
                     setSplits((items) => [
                       ...items,
-                      { account_id: "", amount: "" },
+                      { id: crypto.randomUUID(), account_id: "", amount: "" },
                     ])
                   }
                 >

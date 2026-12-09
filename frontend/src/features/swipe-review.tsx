@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, result } from "../api/runtime";
+import { api, keys, queryClient, result } from "../api/runtime";
 import { Camera, CheckCircle2, Sparkles, Upload } from "lucide-react";
 import {
   Badge,
@@ -56,19 +56,36 @@ export function SwipeReview() {
   const [selectedCategory, setSelectedCategory] = useState("");
   const [note, setNote] = useState("");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [ofxAccountId, setOfxAccountId] = useState("");
   const [ofxText, setOfxText] = useState("");
   const [ofxResult, setOfxResult] = useState<string | null>(null);
   const [dragX, setDragX] = useState(0);
   const dragStartRef = useRef<number | null>(null);
 
+  const accountsQuery = useQuery({
+    queryKey: [...keys.business(id), "accounts"],
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/accounts", {
+          signal,
+          params: { path: { business_id: id }, query: { limit: 200 } },
+        }),
+      ),
+  });
+  const bankAccounts = (accountsQuery.data?.items ?? []).filter(
+    (a) =>
+      a.active && !a.control && (a.kind === "asset" || a.kind === "liability"),
+  );
+  const targetOfxAccountId = ofxAccountId || bankAccounts[0]?.id || "";
+
   const autoLearnQuery = useQuery({
-    queryKey: ["auto-learn-rules", id],
+    queryKey: [...keys.business(id), "auto-learn-rules"],
     retry: false,
-    queryFn: async () =>
+    queryFn: async ({ signal }) =>
       (await result(
         api.GET(
           "/api/v1/businesses/{business_id}/bank-rules/auto-learn-suggestions",
-          { params: { path: { business_id: id } } },
+          { signal, params: { path: { business_id: id } } },
         ),
       )) as {
         items: Array<{
@@ -104,15 +121,19 @@ export function SwipeReview() {
       setStatusMessage(
         `Saved draft rule for "${vars.suggested_contains}" → ${vars.account_name}. Review or activate it anytime in Rules.`,
       );
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(id), "rules"],
+      });
       void autoLearnQuery.refetch();
     },
   });
 
   const queueQuery = useQuery({
-    queryKey: ["review-queue", id],
-    queryFn: async () =>
+    queryKey: [...keys.business(id), "review-queue"],
+    queryFn: async ({ signal }) =>
       (await result(
         api.GET("/api/v1/businesses/{business_id}/review-queue", {
+          signal,
           params: { path: { business_id: id } },
         }),
       )) as { items: QueueItem[]; count: number },
@@ -147,34 +168,37 @@ export function SwipeReview() {
       setSelectedCategory("");
       setNote("");
       // Decisions are saved on the server, so the next item comes from a fresh read.
-      void queueQuery.refetch();
-      void autoLearnQuery.refetch();
+      void queryClient.invalidateQueries({ queryKey: keys.business(id) });
     },
   });
 
   const importOfx = useMutation({
-    mutationFn: async () =>
-      (await result(
+    mutationFn: async () => {
+      if (!targetOfxAccountId) {
+        throw new Error("Choose a bank or card account before importing.");
+      }
+      return (await result(
         api.POST(
           "/api/v1/businesses/{business_id}/bank-accounts/{account_id}/imports/ofx",
           {
             params: {
               path: {
                 business_id: id,
-                account_id: id,
+                account_id: targetOfxAccountId,
               },
             },
             body: { ofx_content: ofxText },
           },
         ),
-      )) as { imported_count: number },
+      )) as { imported_count: number };
+    },
     onSuccess: (data) => {
       setOfxResult(
         `Read ${data.imported_count} transactions and cleaned their merchant names. ` +
           "To add them to your books, import the statement from Banking.",
       );
       setOfxText("");
-      void queueQuery.refetch();
+      void queryClient.invalidateQueries({ queryKey: keys.business(id) });
     },
   });
 
@@ -211,7 +235,13 @@ export function SwipeReview() {
       />
 
       <ErrorNotice
-        error={queueQuery.error || decide.error || createAutoRule.error}
+        error={
+          queueQuery.error ||
+          autoLearnQuery.error ||
+          accountsQuery.error ||
+          decide.error ||
+          createAutoRule.error
+        }
       />
       {statusMessage ? (
         <p className="notice success" role="status">
@@ -424,6 +454,23 @@ export function SwipeReview() {
           Paste OFX or QFX statement content to read its transactions and clean
           up merchant names.
         </p>
+        <Field label="Bank or card account">
+          <select
+            value={targetOfxAccountId}
+            onChange={(e) => setOfxAccountId(e.target.value)}
+            required
+          >
+            {bankAccounts.length === 0 ? (
+              <option value="">No active bank or card accounts</option>
+            ) : (
+              bankAccounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.code} · {a.name}
+                </option>
+              ))
+            )}
+          </select>
+        </Field>
         <Field label="Statement content">
           <textarea
             className="mono"
@@ -444,7 +491,7 @@ export function SwipeReview() {
             type="button"
             variant="secondary"
             busy={importOfx.isPending}
-            disabled={ofxText.trim().length < 10}
+            disabled={!targetOfxAccountId || ofxText.trim().length < 10}
             onClick={() => importOfx.mutate()}
           >
             <Upload size={16} />

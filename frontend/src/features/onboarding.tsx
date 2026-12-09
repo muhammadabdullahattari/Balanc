@@ -1,6 +1,4 @@
-import { PortfolioTriage } from "./portfolio-triage";
-import { QRCodeSVG } from "qrcode.react";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -19,6 +17,7 @@ import {
 } from "lucide-react";
 import { api, result, keys, queryClient, clearSession } from "../api/runtime";
 import { useT, type AppLocale } from "../i18n";
+import { safeHttpsUrl } from "../lib/safe-url";
 import { TimezoneSelect } from "../components/timezone-select";
 import {
   Button,
@@ -29,6 +28,13 @@ import {
   Badge,
 } from "../components/ui";
 import type { components } from "../api/generated/schema";
+
+const PortfolioTriage = lazy(() =>
+  import("./portfolio-triage").then((m) => ({ default: m.PortfolioTriage })),
+);
+const QRCodeSVG = lazy(() =>
+  import("qrcode.react").then((m) => ({ default: m.QRCodeSVG })),
+);
 
 type PlanKey = "starter" | "growth" | "enterprise";
 
@@ -186,12 +192,14 @@ export function MFASetup({
             key below.
           </p>
           <div className="mfa-qr">
-            <QRCodeSVG
-              value={enroll.data.provisioning_uri}
-              size={192}
-              level="M"
-              title="Scan to add LedgerPilot to your authenticator"
-            />
+            <Suspense fallback={<Loading />}>
+              <QRCodeSVG
+                value={enroll.data.provisioning_uri}
+                size={192}
+                level="M"
+                title="Scan to add LedgerPilot to your authenticator"
+              />
+            </Suspense>
           </div>
           <code className="setup-key">{enroll.data.secret}</code>
           <Field label="Six-digit authenticator code">
@@ -356,8 +364,9 @@ export function BusinessChooser({
         }),
       ),
     onSuccess: (data) => {
-      if (data.url) {
-        window.location.assign(data.url);
+      const target = safeHttpsUrl(data.url);
+      if (target) {
+        window.location.assign(target);
       }
     },
   });
@@ -633,7 +642,9 @@ export function BusinessChooser({
       {portfolio && (
         <details className="chooser-details">
           <summary>Review and assign portfolio exceptions</summary>
-          <PortfolioTriage />
+          <Suspense fallback={<Loading />}>
+            <PortfolioTriage />
+          </Suspense>
         </details>
       )}
       {businesses.isPending ? (
@@ -755,22 +766,23 @@ export function BusinessChooser({
                 </p>
               </div>
             </div>
-            {(paidOnboarding.invoice_url || paidOnboarding.invoice_pdf) && (
+            {(safeHttpsUrl(paidOnboarding.invoice_url) ||
+              safeHttpsUrl(paidOnboarding.invoice_pdf)) && (
               <div className="invoice-actions">
-                {paidOnboarding.invoice_url && (
+                {safeHttpsUrl(paidOnboarding.invoice_url) && (
                   <a
                     className="invoice-link"
-                    href={paidOnboarding.invoice_url}
+                    href={safeHttpsUrl(paidOnboarding.invoice_url)}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
                     <ExternalLink size={14} /> View Invoice
                   </a>
                 )}
-                {paidOnboarding.invoice_pdf && (
+                {safeHttpsUrl(paidOnboarding.invoice_pdf) && (
                   <a
                     className="invoice-link"
-                    href={paidOnboarding.invoice_pdf}
+                    href={safeHttpsUrl(paidOnboarding.invoice_pdf)}
                     target="_blank"
                     rel="noopener noreferrer"
                   >

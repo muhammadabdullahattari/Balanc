@@ -156,9 +156,11 @@ it("renders authenticator QR locally and keeps manual setup available", async ()
   );
   expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeVisible();
   expect(
-    screen
-      .getByTitle("Scan to add LedgerPilot to your authenticator")
-      .closest("svg"),
+    (
+      await screen.findByTitle(
+        "Scan to add LedgerPilot to your authenticator",
+      )
+    ).closest("svg"),
   ).not.toBeNull();
   expect(view.container.querySelector('img[src^="http"]')).toBeNull();
 });

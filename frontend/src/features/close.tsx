@@ -77,6 +77,17 @@ export function Close() {
         }),
       ),
   });
+  const evidence = useQuery({
+    queryKey: [...keys.business(b.id), "evidence-options"],
+    enabled: !!selected,
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/evidence", {
+          signal,
+          params: { path, query: { limit: 200 } },
+        }),
+      ),
+  });
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
   };
@@ -192,7 +203,11 @@ export function Close() {
         )}
       </div>
       <LiveCloseReadinessCard periodId={period} />
-      <MonthEndFxRevaluationCard asOfDate={readinessDate} periodId={period} />
+      <MonthEndFxRevaluationCard
+        key={period}
+        asOfDate={readinessDate}
+        periodId={period}
+      />
       {readiness.data && (
         <section className="readiness-banner">
           <CheckCircle2 />
@@ -335,7 +350,7 @@ export function Close() {
             update.mutate(e.currentTarget);
           }}
         >
-          <ErrorNotice error={update.error} />
+          <ErrorNotice error={update.error || evidence.error} />
           <Field label="Status">
             <select name="state" defaultValue={selected?.state}>
               <option value="open">Open</option>
@@ -343,8 +358,23 @@ export function Close() {
               <option value="approved">Approved</option>
             </select>
           </Field>
-          <Field label="Supporting document reference (optional)">
-            <input name="evidence" defaultValue={selected?.evidence_id || ""} />
+          <Field label="Supporting document (optional)">
+            <select name="evidence" defaultValue={selected?.evidence_id || ""}>
+              <option value="">None</option>
+              {selected?.evidence_id &&
+                !evidence.data?.items.some(
+                  (ev) => ev.id === selected.evidence_id,
+                ) && (
+                  <option value={selected.evidence_id}>
+                    Linked document ({selected.evidence_id.slice(0, 8)})
+                  </option>
+                )}
+              {evidence.data?.items.map((ev) => (
+                <option key={ev.id} value={ev.id}>
+                  {ev.filename} ({ev.id.slice(0, 8)})
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="Review comment">
             <textarea

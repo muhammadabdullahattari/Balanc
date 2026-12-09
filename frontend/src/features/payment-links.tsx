@@ -17,6 +17,7 @@ import {
   Table,
 } from "../components/ui";
 import { useBusiness } from "./context";
+import { safeHttpsUrl } from "../lib/safe-url";
 
 interface GatewayCap {
   provider: "stripe" | "safepay" | "payfast";
@@ -49,6 +50,7 @@ interface AccountOpt {
   name: string;
   kind: string;
   control?: string | null;
+  active?: boolean;
 }
 
 interface InvoiceOpt {
@@ -77,7 +79,9 @@ export function PaymentLinksPanel({
   const b = useBusiness();
   const path = { business_id: b.id };
 
-  const bankAccounts = accounts.filter((a) => a.kind === "asset" && !a.control);
+  const bankAccounts = accounts.filter(
+    (a) => a.kind === "asset" && !a.control && a.active !== false,
+  );
   const openInvoices = documents.filter(
     (d) =>
       d.kind === "invoice" &&
@@ -174,10 +178,14 @@ export function PaymentLinksPanel({
       const mode = String(res.delivery?.mode || "");
       const isLive = mode.endsWith("_live");
       const digits = (res.recipient_phone || waPhone).replace(/\D/g, "");
-      const waUrl =
+      const waUrl = safeHttpsUrl(
         res.wa_me_url ||
-        `https://wa.me/${digits}?text=${encodeURIComponent(res.message_preview || "")}`;
+          `https://wa.me/${digits}?text=${encodeURIComponent(res.message_preview || "")}`,
+      );
       setWaShare({ ...res, wa_me_url: waUrl });
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "wa-2way-messages"],
+      });
       if (isLive) {
         setNotice(
           `WhatsApp invoice & payment link sent live to ${res.recipient_phone} via Meta Cloud API.`,
@@ -186,7 +194,9 @@ export function PaymentLinksPanel({
         setNotice(
           `Logged in WhatsApp sandbox for ${res.recipient_phone}. Click "Open in WhatsApp" below to send immediately from your WhatsApp app or connect Meta Cloud API in Settings -> WhatsApp.`,
         );
-        window.open(waUrl, "_blank", "noopener,noreferrer");
+        if (waUrl) {
+          window.open(waUrl, "_blank", "noopener,noreferrer");
+        }
       }
       setTimeout(
         () => waShareRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }),
@@ -276,7 +286,10 @@ export function PaymentLinksPanel({
 
       <ErrorNotice
         error={
-          createLink.error || simulateSettle.error || sendViaWhatsApp.error
+          linksQ.error ||
+          createLink.error ||
+          simulateSettle.error ||
+          sendViaWhatsApp.error
         }
       />
       {notice && (
@@ -409,9 +422,9 @@ export function PaymentLinksPanel({
                     style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}
                   >
                     <a
-                      href={`/pay/${r.public_token}`}
+                      href={`/pay/${encodeURIComponent(r.public_token)}`}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="button ghost"
                       style={{ fontSize: "0.8rem" }}
                     >
@@ -421,8 +434,16 @@ export function PaymentLinksPanel({
                       type="button"
                       variant="ghost"
                       onClick={() => {
-                        void navigator.clipboard?.writeText(r.checkout_url);
-                        setNotice("Payment link copied to clipboard.");
+                        navigator.clipboard
+                          ?.writeText(r.checkout_url)
+                          .then(() =>
+                            setNotice("Payment link copied to clipboard."),
+                          )
+                          .catch(() =>
+                            setNotice(
+                              "Could not copy automatically — copy the link from the page.",
+                            ),
+                          );
                       }}
                     >
                       <Copy size={13} /> Copy
@@ -526,9 +547,9 @@ export function PaymentLinksPanel({
             {waShare.message_preview}
           </pre>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-            {waShare.wa_me_url && (
+            {safeHttpsUrl(waShare.wa_me_url) && (
               <a
-                href={waShare.wa_me_url}
+                href={safeHttpsUrl(waShare.wa_me_url)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="button primary"
@@ -540,8 +561,16 @@ export function PaymentLinksPanel({
               type="button"
               variant="ghost"
               onClick={() => {
-                void navigator.clipboard?.writeText(waShare.message_preview);
-                setNotice("WhatsApp message copied to clipboard.");
+                navigator.clipboard
+                  ?.writeText(waShare.message_preview)
+                  .then(() =>
+                    setNotice("WhatsApp message copied to clipboard."),
+                  )
+                  .catch(() =>
+                    setNotice(
+                      "Could not copy automatically — select and copy the message above.",
+                    ),
+                  );
               }}
             >
               <Copy size={14} /> Copy message

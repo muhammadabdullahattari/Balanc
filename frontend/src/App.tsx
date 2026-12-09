@@ -255,6 +255,11 @@ const ROUTE_CODE: Record<string, () => Promise<unknown>> = {
   "/close": () => import("./features/close"),
   "/inventory": () => import("./features/inventory"),
   "/settings": () => import("./features/settings"),
+  "/settings/billing": () => import("./features/settings"),
+  "/purchase-orders": () => import("./features/purchase-orders"),
+  "/collections": () => import("./features/purchase-orders"),
+  "/connectors": () => import("./features/connectors-and-api"),
+  "/developer-api": () => import("./features/connectors-and-api"),
   "/capture": () => import("./features/receipt-capture"),
 };
 for (const meta of Object.values(AUTOMATION_PAGE_CONFIG)) {
@@ -338,8 +343,12 @@ class ErrorBoundary extends Component<
 }
 const OTHER_PAGES: Record<string, string> = {
   "/settings": "Settings",
+  "/settings/billing": "Billing",
+  "/purchase-orders": "Purchase orders",
+  "/collections": "Collections",
+  "/connectors": "Connectors",
+  "/developer-api": "Developer API",
   "/capture": "Receipt capture",
-  "/portfolio": "Client portfolio",
 };
 /** The name shown in the header and the browser tab for a page. */
 function pageLabel(path: string) {
@@ -675,9 +684,13 @@ function Workspace() {
     document.title = tx(pageTitle) + " · LedgerPilot";
   }, [pageTitle, tx]);
   if (isPublicUpload) {
-    const token = decodeURIComponent(
-      location.pathname.slice("/upload/".length),
-    );
+    const rawToken = location.pathname.slice("/upload/".length);
+    let token = rawToken;
+    try {
+      token = decodeURIComponent(rawToken);
+    } catch {
+      token = rawToken;
+    }
     return <PublicReceiptUpload token={token} />;
   }
   if (location.pathname.startsWith("/pay/")) {
@@ -795,7 +808,7 @@ function Workspace() {
               </NavLink>
               <button
                 className="icon-button mobile-only"
-                aria-label="Close navigation"
+                aria-label={tx("Close navigation")}
                 onClick={closeNavigation}
               >
                 <X size={20} />
@@ -1011,16 +1024,20 @@ function Workspace() {
                 </select>
                 <button
                   className="icon-button"
-                  aria-label={
+                  aria-label={tx(
                     theme === "light"
                       ? "Switch to dark mode"
-                      : "Switch to light mode"
-                  }
+                      : "Switch to light mode",
+                  )}
                   onClick={() => setTheme(theme === "light" ? "dark" : "light")}
                 >
                   {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
                 </button>
-                <span className="user-avatar" title={session.data.email}>
+                <span
+                  className="user-avatar"
+                  title={session.data.email}
+                  aria-label={session.data.email}
+                >
                   {session.data.email.slice(0, 1).toUpperCase()}
                 </span>
                 <button
@@ -1036,7 +1053,7 @@ function Workspace() {
             <main id="main-content" className="main-content" tabIndex={-1}>
               {offline && (
                 <p className="notice" role="status">
-                  You’re offline. Reconnect before saving changes.
+                  {tx("You’re offline. Reconnect before saving changes.")}
                 </p>
               )}
               <ErrorNotice error={logout.error} />
@@ -1403,42 +1420,6 @@ function Workspace() {
                       run: () => navigate("/enterprise-sso"),
                     },
                     {
-                      id: "/usage-limits",
-                      label: "Usage limits",
-                      hint: "Page",
-                      run: () => navigate("/usage-limits"),
-                    },
-                    {
-                      id: "/data-migration",
-                      label: "Data migration",
-                      hint: "Page",
-                      run: () => navigate("/data-migration"),
-                    },
-                    {
-                      id: "/bulk-import",
-                      label: "Bulk document import",
-                      hint: "Page",
-                      run: () => navigate("/bulk-import"),
-                    },
-                    {
-                      id: "/disaster-recovery",
-                      label: "Disaster recovery",
-                      hint: "Page",
-                      run: () => navigate("/disaster-recovery"),
-                    },
-                    {
-                      id: "/inventory",
-                      label: "Inventory",
-                      hint: "Page",
-                      run: () => navigate("/inventory"),
-                    },
-                    {
-                      id: "/group-reporting",
-                      label: "Group reporting",
-                      hint: "Page",
-                      run: () => navigate("/group-reporting"),
-                    },
-                    {
                       id: "/capture",
                       label: "Snap a mobile receipt",
                       hint: "Page",
@@ -1493,20 +1474,35 @@ function Workspace() {
                       id: "action-switch-business",
                       label: "Switch workspace",
                       hint: business.data.name,
-                      run: () => setBusinessId(undefined),
+                      run: () => {
+                        void (async () => {
+                          await queryClient.cancelQueries({
+                            queryKey: keys.business(businessId),
+                          });
+                          queryClient.removeQueries({
+                            queryKey: keys.business(businessId),
+                          });
+                          setBusinessId(undefined);
+                        })();
+                      },
                     },
                   ].filter((item) => {
                     const q = paletteQuery.trim().toLowerCase();
                     if (!q) return true;
                     return (
                       item.label.toLowerCase().includes(q) ||
-                      item.hint.toLowerCase().includes(q)
+                      tx(item.label).toLowerCase().includes(q) ||
+                      item.hint.toLowerCase().includes(q) ||
+                      tx(item.hint).toLowerCase().includes(q)
                     );
                   });
                   const activeIdx =
                     paletteItems.length > 0
                       ? Math.min(paletteIndex, paletteItems.length - 1)
                       : 0;
+                  const activeOptionId = paletteItems[activeIdx]
+                    ? `command-palette-option-${activeIdx}`
+                    : undefined;
                   return (
                     <Modal
                       open={true}
@@ -1517,7 +1513,12 @@ function Workspace() {
                       <div className="command-palette">
                         <input
                           type="search"
-                          aria-label="Filter workspace commands"
+                          role="combobox"
+                          aria-expanded={true}
+                          aria-controls="command-palette-listbox"
+                          aria-activedescendant={activeOptionId}
+                          aria-autocomplete="list"
+                          aria-label={tx("Filter workspace commands")}
                           placeholder={tx(
                             "Jump to any view or action (e.g. Supplier payments, WhatsApp, Reconciliation)…",
                           )}
@@ -1555,9 +1556,10 @@ function Workspace() {
                           }}
                         />
                         <div
+                          id="command-palette-listbox"
                           className="command-palette-list"
                           role="listbox"
-                          aria-label="Workspace commands"
+                          aria-label={tx("Workspace commands")}
                         >
                           {paletteItems.length === 0 ? (
                             <p className="muted" style={{ padding: "12px" }}>
@@ -1568,6 +1570,7 @@ function Workspace() {
                               <button
                                 type="button"
                                 key={item.id}
+                                id={`command-palette-option-${idx}`}
                                 role="option"
                                 aria-selected={idx === activeIdx}
                                 className={`command-palette-item ${idx === activeIdx ? "is-active" : ""}`}

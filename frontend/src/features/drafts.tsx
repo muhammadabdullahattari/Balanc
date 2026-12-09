@@ -140,7 +140,7 @@ export function Drafts() {
           <details>
             <summary>Edit prepared document</summary>
             <form
-              key={selected.version}
+              key={`${selected.id}-${selected.version}`}
               onSubmit={(e) => {
                 e.preventDefault();
                 edit.mutate(e.currentTarget);
@@ -197,8 +197,11 @@ export function Drafts() {
             </dl>
             <Table
               caption="Draft lines"
-              rows={selected.payload.lines}
-              rowKey={(l) => l.account_id + l.description}
+              rows={selected.payload.lines.map((l, idx) => ({
+                ...l,
+                _idx: idx,
+              }))}
+              rowKey={(l) => `${l.account_id}-${l._idx}`}
               columns={[
                 { label: "Description", render: (l) => l.description },
                 { label: "Amount", render: (l) => l.amount },

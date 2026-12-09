@@ -560,6 +560,7 @@ def export_to_accounting_system(
 def import_from_xero(
     business_id: UUID,
     body: XeroImportRequest,
+    request: Request,
     identity: Identity,
     db: DB,
 ) -> dict[str, Any]:
@@ -569,6 +570,13 @@ def import_from_xero(
 
     authorize(db, identity, business_id, {"owner", "accountant"})
     biz = get_business(db, business_id)
+    if not body.records and is_hosted(request.app.state.settings):
+        raise DomainError(
+            "ERR_VALIDATION",
+            "Provide explicit Xero accounts/journals records or connect live OAuth "
+            "credentials to import.",
+            422,
+        )
     supplied = body.records or {
         "Accounts": [
             {"Code": "4090", "Name": "Xero Consulting Revenue", "Class": "REVENUE"},

@@ -1,7 +1,7 @@
 import { EntryTools } from "./accountant-tools";
 import { LookupMore } from "./lookup-more";
-import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { api, result, keys, queryClient } from "../api/runtime";
 import {
@@ -25,10 +25,16 @@ export function Ledger() {
   const path = { business_id: b.id };
   const [searchParams] = useSearchParams();
   const [start, setStart] = useState(
-    () => searchParams.get("start") || today(b.timezone).slice(0, 7) + "-01",
+    () =>
+      searchParams.get("start") ||
+      searchParams.get("from") ||
+      today(b.timezone).slice(0, 7) + "-01",
   );
   const [end, setEnd] = useState(
-    () => searchParams.get("end") || today(b.timezone),
+    () =>
+      searchParams.get("end") ||
+      searchParams.get("to") ||
+      today(b.timezone),
   );
   const [account, setAccount] = useState(
     () => searchParams.get("account") || "",
@@ -36,8 +42,11 @@ export function Ledger() {
   const currentYear = today(b.timezone).slice(0, 4);
   const [selectedQuarter, setSelectedQuarter] = useState(`${currentYear}-Q4`);
   const [cursor, setCursor] = useState<string>();
-  const [journal, setJournal] = useState<string>();
+  const [journal, setJournal] = useState<string | undefined>(
+    () => searchParams.get("journal") || undefined,
+  );
   const [reversal, setReversal] = useState<{
+    journalId: string;
     accounting_date: string;
     memo: string;
     idempotency_key: string;
@@ -45,11 +54,14 @@ export function Ledger() {
   }>();
   const prepareReversal = useMutation({
     mutationFn: async (form: HTMLFormElement) => {
+      if (!journal) throw new Error("No journal selected.");
+      const targetJournalId = journal;
       const v = new FormData(form),
         current = await result(
           api.GET("/api/v1/businesses/{business_id}", { params: { path } }),
         );
       setReversal({
+        journalId: targetJournalId,
         accounting_date: String(v.get("date")),
         memo: String(v.get("memo")),
         expected_version: current.version,
@@ -58,21 +70,50 @@ export function Ledger() {
     },
   });
   const reverse = useMutation({
-    mutationFn: () =>
-      result(
+    mutationFn: () => {
+      if (!journal || !reversal || reversal.journalId !== journal) {
+        throw new Error(
+          "Reversal details do not match the open journal. Prepare the reversal again.",
+        );
+      }
+      const { journalId, ...body } = reversal;
+      return result(
         api.POST(
           "/api/v1/businesses/{business_id}/journals/{journal_id}/reversal",
           {
-            params: { path: { ...path, journal_id: journal! } },
-            body: reversal!,
+            params: { path: { ...path, journal_id: journalId } },
+            body,
           },
         ),
-      ),
+      );
+    },
     onSuccess: () => {
       setReversal(undefined);
       void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
     },
   });
+  const selectJournal = (next?: string) => {
+    setReversal(undefined);
+    prepareReversal.reset();
+    reverse.reset();
+    setJournal(next);
+  };
+  useEffect(() => {
+    const nextStart = searchParams.get("start") || searchParams.get("from");
+    const nextEnd = searchParams.get("end") || searchParams.get("to");
+    const nextAccount = searchParams.get("account");
+    const nextJournal = searchParams.get("journal");
+    if (nextStart) setStart(nextStart);
+    if (nextEnd) setEnd(nextEnd);
+    if (nextAccount !== null) setAccount(nextAccount);
+    if (nextJournal) {
+      setReversal(undefined);
+      prepareReversal.reset();
+      reverse.reset();
+      setJournal(nextJournal);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
   const accounts = useQuery({
     queryKey: [...keys.business(b.id), "accounts"],
     queryFn: ({ signal }) =>
@@ -258,7 +299,7 @@ export function Ledger() {
                     >
                       <Button
                         variant="ghost"
-                        onClick={() => setJournal(r.journal_id)}
+                        onClick={() => selectJournal(r.journal_id)}
                       >
                         View journal
                       </Button>
@@ -286,7 +327,7 @@ export function Ledger() {
       </section>
       <Modal
         open={!!journal}
-        onClose={() => setJournal(undefined)}
+        onClose={() => selectJournal(undefined)}
         title="Journal & source trail"
         description="Posted journal entries are immutable. Corrections use linked reversals."
       >
@@ -312,9 +353,12 @@ export function Ledger() {
                   <>
                     <dt>Fixed asset</dt>
                     <dd>
-                      <a href={`/ledger?asset=${detail.data.asset_id}`}>
+                      <Link
+                        to={`/ledger?asset=${encodeURIComponent(detail.data.asset_id)}`}
+                        onClick={() => selectJournal(undefined)}
+                      >
                         View linked asset
-                      </a>
+                      </Link>
                     </dd>
                   </>
                 )}
@@ -341,7 +385,7 @@ export function Ledger() {
                 ) : (
                   <details>
                     <summary>Correct with a linked reversal</summary>
-                    {reversal ? (
+                    {reversal && reversal.journalId === journal ? (
                       <>
                         <p>
                           Reverse on {reversal.accounting_date}: {reversal.memo}

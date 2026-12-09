@@ -18,9 +18,14 @@ export default function LandingShell({ onLeave }: { onLeave: () => void }) {
   useEffect(() => {
     // Someone already signed in (for example before this device was remembered).
     let active = true;
-    void api.GET("/api/v1/auth/me").then((reply) => {
-      if (active && reply.response.ok) onLeave();
-    });
+    void api
+      .GET("/api/v1/auth/me")
+      .then((reply) => {
+        if (active && reply.response.ok) onLeave();
+      })
+      .catch(() => {
+        /* Offline or timed out; visitor stays on landing page. */
+      });
     return () => {
       active = false;
     };

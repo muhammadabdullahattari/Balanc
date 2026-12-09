@@ -350,6 +350,7 @@ function CleanupReview({
   const [eventOffset, setEventOffset] = useState(0);
   const events = useQuery({
     queryKey: [...key, "events", id, eventOffset],
+    enabled: !!id,
     queryFn: ({ signal }) =>
       result(
         api.GET(
@@ -435,8 +436,8 @@ function CleanupReview({
       </Button>
       {preview.data && (
         <div role="status">
-          <p>{preview.data.action}</p>
-          <p>Decision: {preview.data.reason}</p>
+          <p>{humanize(preview.data.action)}</p>
+          <p>Decision: {humanize(preview.data.reason)}</p>
           {!preview.data.execution_enabled && (
             <p>Destructive execution is disabled on the server.</p>
           )}
@@ -526,8 +527,8 @@ function CleanupReview({
             render: (r) => new Date(r.created_at).toLocaleString(),
           },
           { label: "Who", render: (r) => r.actor_id },
-          { label: "Action", render: (r) => r.action },
-          { label: "Detail", render: (r) => r.detail.reason },
+          { label: "Action", render: (r) => humanize(r.action) },
+          { label: "Detail", render: (r) => humanize(r.detail.reason) },
         ]}
       />
       <div className="pagination-row">

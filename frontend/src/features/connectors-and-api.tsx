@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, keys, queryClient, result } from "../api/runtime";
 import {
@@ -9,10 +9,12 @@ import {
   Field,
   Loading,
   PageHeading,
+  SectionTabs,
   Table,
   humanize,
 } from "../components/ui";
 import { useBusiness } from "./context";
+import { useWorkspaceCapabilities } from "./use-capabilities";
 import { RegionalPayrollCard } from "./regional-payroll";
 import {
   EcommerceWebhooksPanel,
@@ -63,6 +65,14 @@ export function ConnectorsAndApi({
   const b = useBusiness();
   const path = { business_id: b.id };
   const [tab, setTab] = useState<ConnectorTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+  const caps = useWorkspaceCapabilities(b.id);
+  const canBankSync = caps.isAllowed("connector_bank_feed_sync");
+  const canEcomSync = caps.isAllowed("ecommerce_sync");
+  const canDriveSync = caps.isAllowed("cloud_drive_sync");
+  const isHostedWorkspace = caps.capabilities.hosted;
   const [connectorKind, setConnectorKind] = useState<
     | "plaid"
     | "stripe_fc"
@@ -98,6 +108,7 @@ export function ConnectorsAndApi({
 
   const connectors = useQuery({
     queryKey: [...keys.business(b.id), "connectors-overview"],
+    enabled: tab === "connectors",
     queryFn: async ({ signal }) =>
       (await result(
         api.GET("/api/v1/businesses/{business_id}/connectors", {
@@ -109,6 +120,7 @@ export function ConnectorsAndApi({
 
   const devPlatform = useQuery({
     queryKey: [...keys.business(b.id), "developer-platform"],
+    enabled: tab === "developer",
     queryFn: async ({ signal }) =>
       (await result(
         api.GET("/api/v1/businesses/{business_id}/developer", {
@@ -156,9 +168,7 @@ export function ConnectorsAndApi({
         ),
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: [...keys.business(b.id), "connectors-overview"],
-      });
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
     },
   });
 
@@ -213,9 +223,7 @@ export function ConnectorsAndApi({
         ),
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: [...keys.business(b.id), "connectors-overview"],
-      });
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
     },
   });
 
@@ -231,9 +239,7 @@ export function ConnectorsAndApi({
         ),
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: [...keys.business(b.id), "connectors-overview"],
-      });
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
     },
   });
 
@@ -334,26 +340,16 @@ export function ConnectorsAndApi({
         description="Connect bank feeds, import and export QuickBooks or Xero books, sync Shopify and Square sales, forward supplier bills by email, and manage external API tokens."
       />
 
-      <div className="tabs" role="tablist" aria-label="Integration sections">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "connectors"}
-          className={tab === "connectors" ? "tab is-active" : "tab"}
-          onClick={() => setTab("connectors")}
-        >
-          Feeds, accounting & cloud folders
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "developer"}
-          className={tab === "developer" ? "tab is-active" : "tab"}
-          onClick={() => setTab("developer")}
-        >
-          Developer API keys & webhooks
-        </button>
-      </div>
+      <SectionTabs
+        id="connectors-api"
+        label="Integration sections"
+        value={tab}
+        onChange={(next) => setTab(next as ConnectorTab)}
+        items={[
+          ["connectors", "Feeds, accounting & cloud folders"],
+          ["developer", "Developer API keys & webhooks"],
+        ]}
+      />
 
       <ErrorNotice
         error={
@@ -371,6 +367,13 @@ export function ConnectorsAndApi({
           testWebhook.error
         }
       />
+
+      <div
+        id="connectors-api-panel"
+        role="tabpanel"
+        aria-labelledby={`connectors-api-${tab}`}
+        className="tab-panel"
+      >
 
       {tab === "connectors" ? (
         connectors.isPending ? (
@@ -459,6 +462,13 @@ export function ConnectorsAndApi({
                 </div>
               </form>
 
+              {(isHostedWorkspace || !canEcomSync || !canDriveSync) && (
+                <p className="notice" style={{ marginTop: "14px" }}>
+                  Sample connector imports are turned off in this hosted
+                  workspace to protect your books. Connect a live provider
+                  integration or import real exports from QuickBooks / CSV.
+                </p>
+              )}
               <div
                 style={{
                   display: "flex",
@@ -469,6 +479,12 @@ export function ConnectorsAndApi({
               >
                 <Button
                   variant="secondary"
+                  disabled={isHostedWorkspace}
+                  title={
+                    isHostedWorkspace
+                      ? "Provide a real Xero export or connect live OAuth in hosted workspaces."
+                      : undefined
+                  }
                   busy={runXeroImport.isPending}
                   onClick={() => runXeroImport.mutate()}
                 >
@@ -476,6 +492,12 @@ export function ConnectorsAndApi({
                 </Button>
                 <Button
                   variant="secondary"
+                  disabled={!canEcomSync}
+                  title={
+                    !canEcomSync
+                      ? "Ecommerce connector sync is disabled in this hosted workspace."
+                      : undefined
+                  }
                   busy={syncEcommerce.isPending}
                   onClick={() => syncEcommerce.mutate("shopify")}
                 >
@@ -483,6 +505,12 @@ export function ConnectorsAndApi({
                 </Button>
                 <Button
                   variant="secondary"
+                  disabled={!canEcomSync}
+                  title={
+                    !canEcomSync
+                      ? "Ecommerce connector sync is disabled in this hosted workspace."
+                      : undefined
+                  }
                   busy={syncEcommerce.isPending}
                   onClick={() => syncEcommerce.mutate("square")}
                 >
@@ -490,6 +518,12 @@ export function ConnectorsAndApi({
                 </Button>
                 <Button
                   variant="secondary"
+                  disabled={!canDriveSync}
+                  title={
+                    !canDriveSync
+                      ? "Cloud folder sync is disabled in this hosted workspace."
+                      : undefined
+                  }
                   busy={syncDrive.isPending}
                   onClick={() => syncDrive.mutate("google_drive")}
                 >
@@ -497,6 +531,12 @@ export function ConnectorsAndApi({
                 </Button>
                 <Button
                   variant="secondary"
+                  disabled={!canDriveSync}
+                  title={
+                    !canDriveSync
+                      ? "Cloud folder sync is disabled in this hosted workspace."
+                      : undefined
+                  }
                   busy={syncDrive.isPending}
                   onClick={() => syncDrive.mutate("dropbox")}
                 >
@@ -599,7 +639,12 @@ export function ConnectorsAndApi({
                         r.connector_kind === "stripe_fc" ? (
                           <Button
                             variant="ghost"
-                            disabled={!feedAccount}
+                            disabled={!feedAccount || !canBankSync}
+                            title={
+                              !canBankSync
+                                ? "Automated bank feed sync is disabled in this hosted workspace."
+                                : undefined
+                            }
                             busy={syncBank.isPending}
                             onClick={() => syncBank.mutate(r.id)}
                           >
@@ -648,7 +693,8 @@ export function ConnectorsAndApi({
                   required
                 />
               </Field>
-              <Field label="Allowed permissions">
+              <fieldset className="field-group">
+                <legend>Allowed permissions</legend>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
                   {(
                     devPlatform.data?.available_scopes ?? [
@@ -676,7 +722,7 @@ export function ConnectorsAndApi({
                     </label>
                   ))}
                 </div>
-              </Field>
+              </fieldset>
               <div style={{ display: "flex", alignItems: "end" }}>
                 <Button
                   type="submit"
@@ -822,6 +868,7 @@ export function ConnectorsAndApi({
           <ZapierMakePackCard />
         </div>
       )}
+      </div>
     </>
   );
 }

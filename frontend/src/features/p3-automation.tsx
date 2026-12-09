@@ -22,11 +22,13 @@ import {
   PageHeading,
   SectionTabs,
   Table,
+  money,
   plural,
 } from "../components/ui";
 import { useAccess, useBusiness } from "./context";
 import { useT } from "../i18n";
 import { FeedAccountSelect } from "./feed-account-select";
+import { useWorkspaceCapabilities } from "./use-capabilities";
 
 function humanize(value: string | null | undefined): string {
   if (!value) return "—";
@@ -508,7 +510,7 @@ export function MultichannelReminders({
           {cs?.whatsapp_mode === "platform_default" ? (
             <>
               <p className="notice" role="status" style={{ marginBottom: "12px" }}>
-                <strong>Connected via Balanc WhatsApp</strong> — ready to use.
+                <strong>Connected via LedgerPilot WhatsApp</strong> — ready to use.
                 Just bind your own, HR, or accountant phone numbers above (no
                 Meta setup needed).
               </p>
@@ -844,7 +846,7 @@ export function MultichannelReminders({
                   const lbl = `${doc.party_name} ${humanize(doc.kind)} #${doc.number} (${doc.currency} ${doc.outstanding_amount} · Due ${doc.due_date})`;
                   setTargetLabel(lbl);
                   setCustomMessage(
-                    `Balanc reminder: ${lbl} is awaiting review, payment, or supporting documents.`,
+                    `LedgerPilot reminder: ${lbl} is awaiting review, payment, or supporting documents.`,
                   );
                 }
               }}
@@ -1102,6 +1104,7 @@ export function MultichannelReminders({
           <p className="muted">
             Every reminder we sent, and whether it was delivered.
           </p>
+          <ErrorNotice error={webhookStatusMutation.error} />
           <Table
             caption="Reminders sent"
             rows={query.data.reminders}
@@ -1182,6 +1185,8 @@ export function SupplierPortalConnectors() {
   const b = useBusiness();
   const { tx } = useT();
   const path = { business_id: b.id };
+  const caps = useWorkspaceCapabilities(b.id);
+  const canFetchPortal = caps.isAllowed("supplier_portal_sync");
   const [vendorName, setVendorName] = useState("");
   const [portalKind, setPortalKind] = useState<
     "web_totp" | "utility_portal" | "telecom_portal" | "cloud_portal"
@@ -1507,9 +1512,16 @@ export function SupplierPortalConnectors() {
           <h3>Your connected portals</h3>
           <p className="muted">
             Click <strong>Fetch latest invoice</strong> on any active portal
-            below. Balanc signs in for you, reads the newest invoice and creates
-            a draft bill for you to review.
+            below. LedgerPilot signs in for you, reads the newest invoice and
+            creates a draft bill for you to review.
           </p>
+          {!canFetchPortal && (
+            <p className="notice" role="status">
+              Automated supplier portal fetching is disabled in this hosted
+              workspace. Upload bills via <strong>Receipt capture</strong>,{" "}
+              <strong>Documents</strong>, or <strong>Purchases</strong> instead.
+            </p>
+          )}
           <ErrorNotice
             error={syncPortalMutation.error || revokeMutation.error}
           />
@@ -1585,7 +1597,12 @@ export function SupplierPortalConnectors() {
                 render: (c) => (
                   <div style={{ display: "flex", gap: "8px" }}>
                     <Button
-                      disabled={c.status !== "active"}
+                      disabled={c.status !== "active" || !canFetchPortal}
+                      title={
+                        !canFetchPortal
+                          ? "Automated portal fetching is disabled in this hosted workspace."
+                          : undefined
+                      }
                       busy={syncPortalMutation.isPending}
                       onClick={() => syncPortalMutation.mutate(c.id)}
                     >
@@ -1664,6 +1681,7 @@ export function SupplierPortalConnectors() {
             Invoices fetched from your supplier portals. Review each one, then
             send it to supplier payments.{" "}
           </p>
+          <ErrorNotice error={promoteToPaymentMutation.error} />
           <Table
             caption="Imported invoices waiting for your review"
             rows={query.data.ingestions}
@@ -1933,7 +1951,7 @@ export function HumanApprovedSupplierPayments() {
       setSentPayment(null);
       setBankReference("");
       setStatusNotice("Bank confirmation recorded. The bill is now paid.");
-      refresh();
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
     },
   });
 
@@ -1949,6 +1967,7 @@ export function HumanApprovedSupplierPayments() {
           send through your own bank. The bill is marked paid only after you
           record the bank's confirmation.
         </p>
+        <ErrorNotice error={toggleKillSwitch.error} />
         {ctrl && (
           <div
             style={{
@@ -1962,9 +1981,13 @@ export function HumanApprovedSupplierPayments() {
             <Badge>
               Payments: {ctrl.kill_switch_active ? "Paused" : "Active"}
             </Badge>
-            <Badge>Single payment limit: ${ctrl.single_payment_limit}</Badge>
             <Badge>
-              Two approvals needed above: ${ctrl.dual_approval_threshold}
+              Single payment limit:{" "}
+              {money(String(ctrl.single_payment_limit), b.currency)}
+            </Badge>
+            <Badge>
+              Two approvals needed above:{" "}
+              {money(String(ctrl.dual_approval_threshold), b.currency)}
             </Badge>
             {canApprove && (
               <Button
@@ -1993,6 +2016,7 @@ export function HumanApprovedSupplierPayments() {
             onClose={() => setKillSwitchModalOpen(false)}
           >
             <div className="stack" style={{ gap: "12px" }}>
+              <ErrorNotice error={toggleKillSwitch.error} />
               <Field label="Reason for pausing">
                 {" "}
                 <input
@@ -2895,6 +2919,9 @@ export function PayoutReconciliationHub() {
       },
   });
 
+  const caps = useWorkspaceCapabilities(b.id);
+  const canSyncBankFeed = caps.isAllowed("bank_feed_sync");
+
   const syncFeedMutation = useMutation({
     mutationFn: async () =>
       (await result(
@@ -2902,7 +2929,10 @@ export function PayoutReconciliationHub() {
           "/api/v1/businesses/{business_id}/p3/payout-reconciliation/sync-bank-feed",
           {
             params: { path },
-            body: { provider, bank_account_id: feedAccount },
+            body: {
+              provider: "stripe_financial_connections",
+              bank_account_id: feedAccount,
+            },
           },
         ),
       )) as unknown as {
@@ -2925,9 +2955,7 @@ export function PayoutReconciliationHub() {
           .filter(Boolean)
           .join(" "),
       );
-      void queryClient.invalidateQueries({
-        queryKey: [...keys.business(b.id), "p3-payout-reconciliation"],
-      });
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
     },
   });
 
@@ -3000,13 +3028,24 @@ export function PayoutReconciliationHub() {
           <FeedAccountSelect value={feedAccount} onChange={setFeedAccount} />
           <Button
             variant="secondary"
-            disabled={!feedAccount}
+            disabled={!feedAccount || !canSyncBankFeed}
+            title={
+              !canSyncBankFeed
+                ? "Automated bank feed sync is disabled in this hosted workspace."
+                : undefined
+            }
             busy={syncFeedMutation.isPending}
             onClick={() => syncFeedMutation.mutate()}
           >
             Import latest bank transactions
           </Button>
         </div>
+        {!canSyncBankFeed && (
+          <p className="muted" style={{ marginTop: "8px" }}>
+            Automated bank feed sync is disabled in this hosted workspace.
+            Import statements from <strong>Banking</strong> instead.
+          </p>
+        )}
       </div>
 
       <div className="panel">
@@ -4825,21 +4864,8 @@ export function P4OnlineLedgerMigrationsHub() {
     },
   });
 
-  const capabilitiesQuery = useQuery({
-    queryKey: [...keys.business(b.id), "workspace-capabilities"],
-    queryFn: async ({ signal }) =>
-      (await result(
-        api.GET("/api/v1/businesses/{business_id}/capabilities", {
-          signal,
-          params: { path },
-        }),
-      )) as unknown as {
-        online_migration: boolean;
-        disaster_recovery_drill: boolean;
-      },
-  });
-  const canRunOnlineMigration =
-    capabilitiesQuery.data?.online_migration ?? true;
+  const migrationCaps = useWorkspaceCapabilities(b.id);
+  const canRunOnlineMigration = migrationCaps.isAllowed("online_migration");
 
   const inv = query.data?.live_ledger_invariants;
 
@@ -5444,20 +5470,8 @@ export function P4RegionalDisasterRecoveryHub() {
     },
   });
 
-  const drCapabilitiesQuery = useQuery({
-    queryKey: [...keys.business(b.id), "workspace-capabilities"],
-    queryFn: async ({ signal }) =>
-      (await result(
-        api.GET("/api/v1/businesses/{business_id}/capabilities", {
-          signal,
-          params: { path },
-        }),
-      )) as unknown as {
-        disaster_recovery_drill: boolean;
-      },
-  });
-  const canRunDrDrill =
-    drCapabilitiesQuery.data?.disaster_recovery_drill ?? true;
+  const drCaps = useWorkspaceCapabilities(b.id);
+  const canRunDrDrill = drCaps.isAllowed("disaster_recovery_drill");
 
   const topo = query.data?.topology;
 
@@ -6658,6 +6672,24 @@ export function P3AutomationHub({
           items={standaloneItems}
         />
       )}
+      <div
+        id={
+          standaloneItems
+            ? "workspace-governance-sections-panel"
+            : !standalone
+              ? "automation-sections-panel"
+              : undefined
+        }
+        role={standaloneItems || !standalone ? "tabpanel" : undefined}
+        aria-labelledby={
+          standaloneItems
+            ? `workspace-governance-sections-${tab}`
+            : !standalone
+              ? `automation-sections-${tab}`
+              : undefined
+        }
+        className={standaloneItems || !standalone ? "tab-panel" : undefined}
+      >
       {tab === "reminders" && <MultichannelReminders />}
       {tab === "portals" && <SupplierPortalConnectors />}
       {tab === "payments" && <HumanApprovedSupplierPayments />}
@@ -6674,6 +6706,7 @@ export function P3AutomationHub({
       {tab === "p4-disaster-recovery" && <P4RegionalDisasterRecoveryHub />}
       {tab === "p4-inventory" && <P4InventoryCostingHub />}
       {tab === "p4-group-consolidation" && <P4GroupConsolidationHub />}
+      </div>
     </>
   );
 }

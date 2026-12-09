@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, keys, queryClient, result } from "../api/runtime";
 import {
@@ -23,6 +23,9 @@ export function PurchaseOrdersAndCollections({
   const access = useAccess();
   const path = { business_id: b.id };
   const [section, setSection] = useState<string>(initialSection);
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
 
   // PO creation state
   const [poNumber, setPoNumber] = useState("");
@@ -246,6 +249,19 @@ export function PurchaseOrdersAndCollections({
       }
     | undefined;
 
+  const hydratedProfileRef = useRef(false);
+  useEffect(() => {
+    const p = colData?.profile;
+    if (!p || hydratedProfileRef.current) return;
+    hydratedProfileRef.current = true;
+    if (p.tone === "friendly" || p.tone === "neutral" || p.tone === "firm") {
+      setTone(p.tone);
+    }
+    setPhrases(p.sample_phrases || "");
+    if (p.signature_name) setSigName(p.signature_name);
+    if (p.phone_escalation_days) setEscDays(String(p.phone_escalation_days));
+  }, [colData?.profile]);
+
   return (
     <>
       <PageHeading
@@ -271,13 +287,23 @@ export function PurchaseOrdersAndCollections({
 
       <ErrorNotice
         error={
+          poQuery.error ||
+          collectionsQuery.error ||
           createPo.error ||
           matchBill.error ||
           decideVariance.error ||
           saveProfile.error ||
-          runLadder.error
+          runLadder.error ||
+          completeCall.error
         }
       />
+
+      <div
+        id="po-collections-panel"
+        role="tabpanel"
+        aria-labelledby={`po-collections-${section}`}
+        className="tab-panel"
+      >
 
       {section === "po" ? (
         <>
@@ -641,6 +667,7 @@ export function PurchaseOrdersAndCollections({
           </section>
         </div>
       )}
+      </div>
     </>
   );
 }

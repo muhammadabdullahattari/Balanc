@@ -37,12 +37,20 @@ export function DocumentViewer({
   const maxPage = Math.max(1, ...regions.map((r) => r.page || 1));
 
   useEffect(() => {
+    setPage(1);
+    setImgUrl(null);
+    setFailed(false);
+  }, [businessId, evidenceId]);
+
+  useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
+    const controller = new AbortController();
     setFailed(false);
 
     void api
       .GET("/api/v1/businesses/{business_id}/evidence/{evidence_id}/preview", {
+        signal: controller.signal,
         params: {
           path: { business_id: businessId, evidence_id: evidenceId },
           query: { page },
@@ -64,6 +72,7 @@ export function DocumentViewer({
 
     return () => {
       active = false;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [businessId, evidenceId, page]);
@@ -175,17 +184,22 @@ export function DocumentViewer({
               const lowConf =
                 reg.confidence !== undefined && reg.confidence < 0.8;
               const stroke = isSelected
-                ? "#274b7a"
+                ? "var(--accent)"
                 : lowConf
-                  ? "#b86b2b"
-                  : "#1f7a5c";
+                  ? "var(--warning)"
+                  : "var(--positive)";
               const fill = isSelected
-                ? "rgba(39, 75, 122, 0.24)"
+                ? "color-mix(in srgb, var(--accent) 24%, transparent)"
                 : lowConf
-                  ? "rgba(184, 107, 43, 0.18)"
-                  : "rgba(31, 122, 92, 0.16)";
+                  ? "color-mix(in srgb, var(--warning) 18%, transparent)"
+                  : "color-mix(in srgb, var(--positive) 16%, transparent)";
               const w = Math.max(1.5, (reg.right - reg.left) * 100);
               const h = Math.max(1.5, (reg.bottom - reg.top) * 100);
+              const regionDesc = `${reg.label}: ${reg.value}${
+                reg.confidence !== undefined
+                  ? ` (${Math.round(reg.confidence * 100)}% confidence)`
+                  : ""
+              }`;
               return (
                 <rect
                   key={reg.id}
@@ -196,16 +210,20 @@ export function DocumentViewer({
                   fill={fill}
                   stroke={stroke}
                   strokeWidth={isSelected ? "0.8" : "0.45"}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={regionDesc}
+                  aria-pressed={isSelected}
                   style={{ cursor: "pointer" }}
                   onClick={() => onSelectRegion?.(reg)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectRegion?.(reg);
+                    }
+                  }}
                 >
-                  <title>
-                    {`${reg.label}: ${reg.value}${
-                      reg.confidence !== undefined
-                        ? ` (${Math.round(reg.confidence * 100)}% confidence)`
-                        : ""
-                    }`}
-                  </title>
+                  <title>{regionDesc}</title>
                 </rect>
               );
             })}

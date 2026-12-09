@@ -10,9 +10,8 @@ function handleSessionError(error: Error) {
     error.code !== "ERR_MFA_CODE" &&
     error.invalidatesSession
   ) {
-    transport.clearSession();
-    queryClient.clear();
-    queryClient.setQueryData(["session"], null);
+    clearSession();
+    queryClient.setQueryData(keys.session, null);
   }
 }
 export const queryClient = new QueryClient({
@@ -23,9 +22,10 @@ export const queryClient = new QueryClient({
     mutations: { retry: false },
   },
 });
-export const transport = createApiClient(
-  import.meta.env.VITE_API_ORIGIN || window.location.origin,
-);
+export const apiOrigin = (
+  import.meta.env.VITE_API_ORIGIN || window.location.origin
+).replace(/\/$/, "");
+export const transport = createApiClient(apiOrigin);
 export const api = transport.client;
 export class ApiError extends Error {
   constructor(

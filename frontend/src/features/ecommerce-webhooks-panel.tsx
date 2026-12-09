@@ -88,6 +88,9 @@ export function EcommerceWebhooksPanel() {
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "ecom-webhooks"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "source-drafts"],
+      });
     },
   });
 
@@ -117,6 +120,9 @@ export function EcommerceWebhooksPanel() {
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "ecom-webhooks"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "source-drafts"],
+      });
     },
   });
 
@@ -142,7 +148,9 @@ export function EcommerceWebhooksPanel() {
         Shopify, WooCommerce, or Daraz into reviewable drafts without
         auto-posting.
       </p>
-      <ErrorNotice error={createConn.error || simulateOrder.error} />
+      <ErrorNotice
+        error={listQ.error || createConn.error || simulateOrder.error}
+      />
       {notice && (
         <p className="notice" role="status">
           {notice}

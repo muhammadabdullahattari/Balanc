@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { LocaleProvider, useT } from "../src/i18n";
 
@@ -20,7 +20,7 @@ function LocaleProbe() {
 }
 
 describe("Sprints 2–5 Frontend i18n & RTL Support", () => {
-  it("switches between English LTR, Urdu RTL, and Roman Urdu LTR cleanly", () => {
+  it("switches between English LTR, Urdu RTL, and Roman Urdu LTR cleanly", async () => {
     render(
       <LocaleProvider initialLocale="en">
         <LocaleProbe />
@@ -34,13 +34,19 @@ describe("Sprints 2–5 Frontend i18n & RTL Support", () => {
     fireEvent.click(screen.getByText("Urdu"));
     expect(screen.getByTestId("locale").textContent).toBe("ur");
     expect(screen.getByTestId("dir").textContent).toBe("rtl");
-    expect(screen.getByTestId("sales-label").textContent).toBe("فروخت");
+    await waitFor(() => {
+      expect(screen.getByTestId("sales-label").textContent).toBe("فروخت");
+    });
     expect(document.documentElement.dir).toBe("rtl");
 
     fireEvent.click(screen.getByText("Roman"));
     expect(screen.getByTestId("locale").textContent).toBe("ur-Latn");
     expect(screen.getByTestId("dir").textContent).toBe("ltr");
-    expect(screen.getByTestId("sales-label").textContent).toContain("Farokht");
+    await waitFor(() => {
+      expect(screen.getByTestId("sales-label").textContent).toContain(
+        "Farokht",
+      );
+    });
     expect(document.documentElement.dir).toBe("ltr");
   });
 });

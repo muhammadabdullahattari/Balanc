@@ -183,7 +183,7 @@ export function EstimatesPanel({
           <Plus size={16} /> New estimate
         </Button>
       </div>
-      <ErrorNotice error={list.error || create.error || convert.error} />
+      <ErrorNotice error={list.error || convert.error} />
       {notice && (
         <p className="notice" role="status">
           {notice}
@@ -258,6 +258,7 @@ export function EstimatesPanel({
         description="Create a non-posting quote that converts cleanly into an invoice."
         onClose={() => setOpen(false)}
       >
+        <ErrorNotice error={create.error} />
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -448,7 +449,7 @@ export function RecurringInvoicesPanel({
       ),
     onSuccess: () => {
       setNotice("Invoice generated from template.");
-      refresh();
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
     },
   });
 
@@ -538,6 +539,7 @@ export function RecurringInvoicesPanel({
         description="Creates an invoice draft automatically on each scheduled date (or posts if enabled)."
         onClose={() => setOpen(false)}
       >
+        <ErrorNotice error={create.error} />
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -845,9 +847,7 @@ export function PaymentRunsPanel({ openBills }: { openBills: TradeDoc[] }) {
           <Plus size={16} /> New payment run
         </Button>
       </div>
-      <ErrorNotice
-        error={runs.error || create.error || approve.error || exportCsv.error}
-      />
+      <ErrorNotice error={runs.error || approve.error || exportCsv.error} />
       {notice && (
         <p className="notice" role="status">
           {notice}
@@ -945,6 +945,7 @@ export function PaymentRunsPanel({ openBills }: { openBills: TradeDoc[] }) {
         description="Select open supplier bills to screen and submit for approval."
         onClose={() => setOpen(false)}
       >
+        <ErrorNotice error={create.error} />
         <form
           onSubmit={(e) => {
             e.preventDefault();

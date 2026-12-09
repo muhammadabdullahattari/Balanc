@@ -7,8 +7,10 @@ import {
   ErrorNotice,
   Field,
   Modal,
+  money,
   Table,
 } from "../components/ui";
+import { safeHttpsUrl } from "../lib/safe-url";
 import { today, useBusiness } from "./context";
 
 export function QuickBooksImport() {
@@ -141,7 +143,7 @@ export function QuickBooksImport() {
         }),
       ),
     onSuccess: (res) => {
-      const targetUrl = (res as { url?: string })?.url;
+      const targetUrl = safeHttpsUrl((res as { url?: string })?.url);
       if (targetUrl) {
         window.location.assign(targetUrl);
       }
@@ -495,8 +497,14 @@ export function QuickBooksImport() {
               <Badge>UNBALANCED / UNMAPPED GAPS</Badge>
             )}
             <span>
-              Debits: <strong>${dryRunData.total_debit}</strong> | Credits:{" "}
-              <strong>${dryRunData.total_credit}</strong>
+              Debits:{" "}
+              <strong>
+                {money(String(dryRunData.total_debit ?? "0"), b.currency)}
+              </strong>{" "}
+              | Credits:{" "}
+              <strong>
+                {money(String(dryRunData.total_credit ?? "0"), b.currency)}
+              </strong>
             </span>
           </div>
 
@@ -526,9 +534,9 @@ export function QuickBooksImport() {
               </p>
               <Table
                 caption="Unmapped accounts"
-                rows={unmapped}
+                rows={unmapped.map((u, idx) => ({ ...u, _idx: idx }))}
                 rowKey={(u) =>
-                  `${u.code || "unknown"}-${u.journal_id || Math.random()}`
+                  `${u.code || "unknown"}-${u.journal_id || u._idx}`
                 }
                 columns={[
                   { label: "QB Code / Ref", render: (u) => u.code || "—" },

@@ -1,6 +1,6 @@
 {
   "scope": "Static frontend call-site/contract inventory; not runtime acceptance",
-  "call_sites": 446,
+  "call_sites": 455,
   "distinct_operations": 387,
   "operations": [
     {
@@ -62,6 +62,11 @@
       "file": "features/accountant-tools.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/accounting/fx-rates/history"
+    },
+    {
+      "file": "features/accountant-tools.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/accounting/assets"
     },
     {
       "file": "features/accountant-tools.tsx",
@@ -157,6 +162,11 @@
       "file": "features/advances.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/parties"
+    },
+    {
+      "file": "features/advances.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/trade-documents"
     },
     {
       "file": "features/advances.tsx",
@@ -372,6 +382,11 @@
       "file": "features/autonomous-ops.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/autonomous/accruals/scan"
+    },
+    {
+      "file": "features/autonomous-ops.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}"
     },
     {
       "file": "features/autonomous-ops.tsx",
@@ -627,6 +642,11 @@
       "file": "features/close.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/memberships"
+    },
+    {
+      "file": "features/close.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/evidence"
     },
     {
       "file": "features/close.tsx",
@@ -1009,11 +1029,6 @@
       "path": "/api/v1/businesses/{business_id}/inventory/items/{item_id}/draft-reorder-po"
     },
     {
-      "file": "features/landing-shell.tsx",
-      "method": "GET",
-      "path": "/api/v1/auth/me"
-    },
-    {
       "file": "features/landing.tsx",
       "method": "GET",
       "path": "/api/v1/public/plans"
@@ -1097,6 +1112,16 @@
       "file": "features/lookup-more.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}/parties"
+    },
+    {
+      "file": "features/onboarding.tsx",
+      "method": "POST",
+      "path": "/api/v1/auth/logout"
+    },
+    {
+      "file": "features/onboarding.tsx",
+      "method": "PATCH",
+      "path": "/api/v1/auth/me/preferences"
     },
     {
       "file": "features/onboarding.tsx",
@@ -1396,11 +1421,6 @@
     {
       "file": "features/p3-automation.tsx",
       "method": "GET",
-      "path": "/api/v1/businesses/{business_id}/capabilities"
-    },
-    {
-      "file": "features/p3-automation.tsx",
-      "method": "GET",
       "path": "/api/v1/businesses/{business_id}/p4/bulk-ingestion"
     },
     {
@@ -1422,11 +1442,6 @@
       "file": "features/p3-automation.tsx",
       "method": "POST",
       "path": "/api/v1/businesses/{business_id}/p4/disaster-recovery/drill"
-    },
-    {
-      "file": "features/p3-automation.tsx",
-      "method": "GET",
-      "path": "/api/v1/businesses/{business_id}/capabilities"
     },
     {
       "file": "features/p3-automation.tsx",
@@ -1736,6 +1751,21 @@
     {
       "file": "features/refunds.tsx",
       "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/parties"
+    },
+    {
+      "file": "features/refunds.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/trade-documents"
+    },
+    {
+      "file": "features/refunds.tsx",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/trade-documents"
+    },
+    {
+      "file": "features/refunds.tsx",
+      "method": "GET",
       "path": "/api/v1/businesses/{business_id}"
     },
     {
@@ -2031,6 +2061,11 @@
     {
       "file": "features/swipe-review.tsx",
       "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/accounts"
+    },
+    {
+      "file": "features/swipe-review.tsx",
+      "method": "GET",
       "path": "/api/v1/businesses/{business_id}/bank-rules/auto-learn-suggestions"
     },
     {
@@ -2161,6 +2196,11 @@
     {
       "file": "features/trade.tsx",
       "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/trade-documents"
+    },
+    {
+      "file": "features/trade.tsx",
+      "method": "GET",
       "path": "/api/v1/businesses/{business_id}/accounts"
     },
     {
@@ -2202,6 +2242,11 @@
       "file": "features/trade.tsx",
       "method": "GET",
       "path": "/api/v1/businesses/{business_id}"
+    },
+    {
+      "file": "features/use-capabilities.ts",
+      "method": "GET",
+      "path": "/api/v1/businesses/{business_id}/capabilities"
     },
     {
       "file": "features/whatsapp-workspace.tsx",

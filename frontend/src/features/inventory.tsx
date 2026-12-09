@@ -13,6 +13,7 @@ import {
   PageHeading,
   Table,
   money,
+  plural,
 } from "../components/ui";
 import { useBusiness } from "./context";
 
@@ -154,6 +155,9 @@ export function Inventory() {
       setNotice(
         "Draft reorder Purchase Order created. Open Purchase orders to approve.",
       );
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "purchase-orders"],
+      });
       refresh();
     },
   });
@@ -176,14 +180,7 @@ export function Inventory() {
           </Button>
         }
       />
-      <ErrorNotice
-        error={
-          summary.error ||
-          createItem.error ||
-          adjustStock.error ||
-          reorderPo.error
-        }
-      />
+      <ErrorNotice error={summary.error || suppliers.error || reorderPo.error} />
       {notice && (
         <p className="notice" role="status">
           {notice}
@@ -207,7 +204,7 @@ export function Inventory() {
             <small>Low / out-of-stock alerts</small>
             <strong>
               <Badge tone={data.low_stock_count > 0 ? "danger" : "good"}>
-                {data.low_stock_count} item(s)
+                {plural(data.low_stock_count, "item")}
               </Badge>
             </strong>
           </div>
@@ -341,6 +338,7 @@ export function Inventory() {
         description="Track quantities, FIFO unit cost, and low-stock thresholds."
         onClose={() => setAddOpen(false)}
       >
+        <ErrorNotice error={createItem.error} />
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -430,6 +428,7 @@ export function Inventory() {
         description="Record a quick stock receipt (IN) or stock issue/shrinkage (OUT)."
         onClose={() => setAdjustTarget(null)}
       >
+        <ErrorNotice error={adjustStock.error} />
         <form
           onSubmit={(e) => {
             e.preventDefault();

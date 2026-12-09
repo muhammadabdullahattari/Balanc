@@ -17,6 +17,12 @@ vi.mock("../src/api/runtime", () => ({
       error: undefined,
     })),
   },
+  keys: {
+    business: (id: string) => ["business", id],
+  },
+  queryClient: {
+    invalidateQueries: vi.fn(),
+  },
   result: vi.fn(async (p: Promise<{ data: unknown }>) => (await p).data),
 }));
 

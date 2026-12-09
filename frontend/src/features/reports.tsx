@@ -1,6 +1,7 @@
 import { AskBooks } from "./accountant-tools";
 import { LookupMore } from "./lookup-more";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { api, keys, result } from "../api/runtime";
 import {
@@ -25,8 +26,10 @@ import {
   Field,
   Loading,
   Modal,
+  humanize,
   money,
   PageHeading,
+  plural,
   SectionTabs,
   Table,
 } from "../components/ui";
@@ -357,9 +360,20 @@ export function Reports() {
           ["custom", "Custom reports"],
         ]}
       />
-      {tab === "budgets" && <BudgetVsActualPanel />}
-      {tab === "custom" && <CustomReportBuilderPanel />}
-      {!["budgets", "custom"].includes(tab) && (
+      {["budgets", "custom"].includes(tab) ? (
+        <div
+          id="reports-panel"
+          role="tabpanel"
+          aria-labelledby={`reports-${tab}`}
+          className="tab-panel"
+        >
+          {tab === "budgets" ? (
+            <BudgetVsActualPanel />
+          ) : (
+            <CustomReportBuilderPanel />
+          )}
+        </div>
+      ) : (
         <>
           <div className="filterbar">
             {["profit", "balance"].includes(tab) && (
@@ -434,7 +448,7 @@ export function Reports() {
             </Badge>
           </div>
           <ErrorNotice
-            error={report.error}
+            error={report.error || downloadVisualMutation.error}
             retry={() => {
               void report.refetch();
             }}
@@ -669,7 +683,7 @@ export function Reports() {
                                         title="Category spending breakdown"
                                         items={expCats}
                                         currency={b.currency}
-                                        barColor="#b86b2b"
+                                        barColor="var(--chart-expense)"
                                       />
                                     }
                                   />
@@ -678,7 +692,7 @@ export function Reports() {
                                     title="Category spending breakdown"
                                     items={expCats}
                                     currency={b.currency}
-                                    barColor="#b86b2b"
+                                    barColor="var(--chart-expense)"
                                   />
                                 )}
                                 {showLiveGrafana && embedUrls["7"] ? (
@@ -927,7 +941,10 @@ export function Reports() {
                           label: "Account",
                           render: (r) => <strong>{r.name}</strong>,
                         },
-                        { label: "Classification", render: (r) => r.kind },
+                        {
+                          label: "Classification",
+                          render: (r) => humanize(r.kind),
+                        },
                         {
                           label: "Amount",
                           render: (r) => (
@@ -1294,17 +1311,18 @@ export function Reports() {
                   }}
                 >
                   <span className="muted">
-                    {drilldownQuery.data.line_count} posted line(s) · Debits{" "}
-                    {money(drilldownQuery.data.total_debit, b.currency)} ·
-                    Credits{" "}
+                    {plural(drilldownQuery.data.line_count, "posted line")} ·
+                    Debits {money(drilldownQuery.data.total_debit, b.currency)}{" "}
+                    · Credits{" "}
                     {money(drilldownQuery.data.total_credit, b.currency)}
                   </span>
-                  <a
+                  <Link
                     className="button secondary"
-                    href={`/ledger?account=${drilldownTarget?.accountId || ""}&start=${start}&end=${end}`}
+                    to={`/ledger?account=${encodeURIComponent(drilldownTarget?.accountId || "")}&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`}
+                    onClick={() => setDrilldownTarget(null)}
                   >
                     Open in Ledger
-                  </a>
+                  </Link>
                 </div>
                 <Table
                   caption="Source ledger entries behind report figure"

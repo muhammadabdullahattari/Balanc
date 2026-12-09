@@ -190,6 +190,9 @@ export function Evidence() {
         ),
       );
     },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
+    },
   });
   return (
     <>
@@ -227,6 +230,7 @@ export function Evidence() {
                       className="text-button"
                       onClick={() => {
                         setSelected(f.id);
+                        setSelectedRegionId(undefined);
                         setAnnotationCursor(undefined);
                         region.reset();
                         link.reset();

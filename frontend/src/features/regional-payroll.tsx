@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Download, FileSpreadsheet, Play } from "lucide-react";
 import { api, result } from "../api/runtime";
-import { Badge, Button, ErrorNotice, Field } from "../components/ui";
+import { Badge, Button, ErrorNotice, Field, plural } from "../components/ui";
 import { useBusiness } from "./context";
 
 type PayrollRegime = "pakistan" | "uae_wps" | "ksa_gosi" | "generic";
@@ -142,7 +142,7 @@ export function RegionalPayrollCard() {
           <p>
             <FileSpreadsheet size={15} />{" "}
             <strong>
-              {parsed.employee_rows} employee row(s) · Debits{" "}
+              {plural(parsed.employee_rows, "employee row")} · Debits{" "}
               {parsed.totals.total_debits} / Credits{" "}
               {parsed.totals.total_credits}
             </strong>{" "}
@@ -150,24 +150,33 @@ export function RegionalPayrollCard() {
               {parsed.balanced ? "Balanced" : "Out of balance"}
             </Badge>
           </p>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Account</th>
-                <th style={{ textAlign: "right" }}>Debit</th>
-                <th style={{ textAlign: "right" }}>Credit</th>
-              </tr>
-            </thead>
-            <tbody>
-              {parsed.journal_lines.map((ln, idx) => (
-                <tr key={idx}>
-                  <td>{ln.account}</td>
-                  <td style={{ textAlign: "right" }}>{ln.debit}</td>
-                  <td style={{ textAlign: "right" }}>{ln.credit}</td>
+          <div className="table-scroll">
+            <table className="data-table">
+              <caption className="sr-only">
+                Previewed payroll journal lines
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Account</th>
+                  <th scope="col" className="num">
+                    Debit
+                  </th>
+                  <th scope="col" className="num">
+                    Credit
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {parsed.journal_lines.map((ln, idx) => (
+                  <tr key={`${ln.account}-${idx}`}>
+                    <td>{ln.account}</td>
+                    <td className="num">{ln.debit}</td>
+                    <td className="num">{ln.credit}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </section>

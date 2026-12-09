@@ -173,6 +173,9 @@ export function FinancialAudit() {
         queryKey: [...keys.business(b.id), "financial-audits"],
       });
       void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "financial-audit-graph"],
+      });
+      void queryClient.invalidateQueries({
         queryKey: [
           ...keys.business(b.id),
           "financial-audit-detail",
@@ -182,7 +185,12 @@ export function FinancialAudit() {
     },
   });
 
-  const activeReport = runAudit.data ?? detailQuery.data;
+  const activeReport =
+    selectedAuditId && detailQuery.data?.id === selectedAuditId
+      ? detailQuery.data
+      : selectedAuditId && runAudit.data?.id === selectedAuditId
+        ? runAudit.data
+        : (detailQuery.data ?? runAudit.data);
 
   const auditVisualsQuery = useQuery({
     queryKey: [
@@ -255,7 +263,15 @@ export function FinancialAudit() {
       />
 
       <ErrorNotice
-        error={runsQuery.error || detailQuery.error || runAudit.error}
+        error={
+          runsQuery.error ||
+          detailQuery.error ||
+          graphQuery.error ||
+          auditVisualsQuery.error ||
+          runAudit.error ||
+          downloadAuditMutation.error ||
+          emailAuditMutation.error
+        }
       />
 
       <div className="dashboard-grid">
@@ -863,7 +879,10 @@ export function FinancialAudit() {
                       variant={
                         item.id === activeReport?.id ? "primary" : "secondary"
                       }
-                      onClick={() => setSelectedAuditId(item.id)}
+                      onClick={() => {
+                        runAudit.reset();
+                        setSelectedAuditId(item.id);
+                      }}
                     >
                       {item.id === activeReport?.id ? "Viewing" : "Open report"}
                     </Button>

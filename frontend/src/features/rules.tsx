@@ -169,7 +169,15 @@ export function Rules() {
           onClose={() => setPostingOpen(false)}
         />
       )}
-      <ErrorNotice error={rules.error || accounts.error || create.error} />
+      <ErrorNotice
+        error={
+          rules.error ||
+          accounts.error ||
+          create.error ||
+          acceptSuggestion.error ||
+          dismissSuggestion.error
+        }
+      />
       {Array.isArray(suggestions.data?.items) &&
         suggestions.data.items.length > 0 && (
           <section

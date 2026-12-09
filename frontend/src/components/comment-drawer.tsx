@@ -233,6 +233,7 @@ export function CommentThreadDrawer({
           style={{ display: "flex", flexDirection: "column", gap: "8px" }}
         >
           <textarea
+            aria-label="Comment message"
             rows={3}
             value={body}
             onChange={(e) => setBody(e.target.value)}

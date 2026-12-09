@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { Badge, Button, Field, money } from "./ui";
+import { safeHttpsUrl } from "../lib/safe-url";
 
 export class ChartErrorBoundary extends Component<
   { children: ReactNode },
@@ -166,7 +167,8 @@ export function GrafanaIframePanel({
   fallback: React.ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
-  if (!src || failed) {
+  const safeSrc = safeHttpsUrl(src, { allowHttpLocalhost: true });
+  if (!safeSrc || failed) {
     return <>{fallback}</>;
   }
   return (
@@ -177,9 +179,10 @@ export function GrafanaIframePanel({
       </div>
       <iframe
         title={title}
-        src={src}
+        src={safeSrc}
         className="grafana-panel-iframe"
         loading="lazy"
+        sandbox="allow-scripts allow-same-origin"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
       />

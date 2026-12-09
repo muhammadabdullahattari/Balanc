@@ -42,7 +42,8 @@ export function AuditShares() {
             recipient_id: String(data.get("recipient_id")).trim(),
             report_ids: String(data.get("report_ids"))
               .trim()
-              .split(/[\s,]+/),
+              .split(/[\s,]+/)
+              .filter(Boolean),
             hours: Number(data.get("hours")),
             reason: String(data.get("reason")),
           },

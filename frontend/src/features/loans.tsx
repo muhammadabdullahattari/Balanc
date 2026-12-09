@@ -24,6 +24,9 @@ export function Loans() {
   const [schedule, setSchedule] = useState<
     { due_date: string; principal: string; interest: string }[]
   >([]);
+  const [loanDirection, setLoanDirection] = useState<"payable" | "receivable">(
+    "payable",
+  );
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<components["schemas"]["LoanRead"]>();
   const [body, setBody] =
@@ -80,6 +83,8 @@ export function Loans() {
     },
     onSuccess: () => {
       setOpen(false);
+      setSchedule([]);
+      setLoanDirection("payable");
       refresh();
     },
   });
@@ -126,7 +131,14 @@ export function Loans() {
         title="Loans"
         description="Track borrowing and lending, with principal and interest recorded separately."
         actions={
-          <Button onClick={() => setOpen(true)}>
+          <Button
+            onClick={() => {
+              setSchedule([]);
+              setLoanDirection("payable");
+              create.reset();
+              setOpen(true);
+            }}
+          >
             <Plus size={16} />
             Add loan
           </Button>
@@ -208,16 +220,31 @@ export function Loans() {
             </select>
           </Field>
           <Field label="Direction">
-            <select name="direction">
+            <select
+              name="direction"
+              value={loanDirection}
+              onChange={(e) =>
+                setLoanDirection(
+                  e.target.value === "receivable" ? "receivable" : "payable",
+                )
+              }
+            >
               <option value="payable">We borrowed money</option>
               <option value="receivable">We lent money</option>
             </select>
           </Field>
           <Field label="Loan control account">
-            <select name="control" required>
+            <select name="control" required defaultValue="">
               <option value="">Choose account</option>
               {accounts.data?.items
-                .filter((a) => a.control?.startsWith("loan_"))
+                .filter(
+                  (a) =>
+                    a.active &&
+                    a.control ===
+                      (loanDirection === "receivable"
+                        ? "loan_receivable"
+                        : "loan_payable"),
+                )
                 .map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
@@ -381,7 +408,7 @@ export function Loans() {
               <select name="bank" required>
                 <option value="">Choose account</option>
                 {accounts.data?.items
-                  .filter((a) => a.kind === "asset" && !a.control)
+                  .filter((a) => a.active && a.kind === "asset" && !a.control)
                   .map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
@@ -393,7 +420,9 @@ export function Loans() {
               <select name="interest_account">
                 <option value="">No interest</option>
                 {accounts.data?.items
-                  .filter((a) => ["income", "expense"].includes(a.kind))
+                  .filter(
+                    (a) => a.active && ["income", "expense"].includes(a.kind),
+                  )
                   .map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}

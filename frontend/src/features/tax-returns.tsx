@@ -224,6 +224,8 @@ export function TaxReturns() {
         error={
           ret.error ||
           calendar.error ||
+          invoices.error ||
+          zatca.error ||
           seedPreset.error ||
           updateCal.error ||
           exportPack.error
@@ -235,6 +237,12 @@ export function TaxReturns() {
         </p>
       )}
 
+      <div
+        id="tax-tabs-panel"
+        role="tabpanel"
+        aria-labelledby={`tax-tabs-${tab}`}
+        className="tab-panel"
+      >
       {tab === "returns" && (
         <>
           <section className="panel">
@@ -514,6 +522,7 @@ export function TaxReturns() {
           )}
         </section>
       )}
+      </div>
     </>
   );
 }

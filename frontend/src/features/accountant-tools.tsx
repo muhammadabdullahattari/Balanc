@@ -1,7 +1,7 @@
 import { AssetRegister } from "./asset-register";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, keys, queryClient, result } from "../api/runtime";
+import { api, apiOrigin, keys, queryClient, result } from "../api/runtime";
 import { Button, ErrorNotice, Field } from "../components/ui";
 import { today, useAccess, useBusiness } from "./context";
 import { resolveBookQuestion } from "./book-question";
@@ -60,9 +60,9 @@ export function AskBooks() {
           {ask.data.report_ids.map((id, i) => (
             <a
               key={id}
-              href={`/api/v1/businesses/${b.id}/reports/history/${id}`}
+              href={`${apiOrigin}/api/v1/businesses/${encodeURIComponent(b.id)}/reports/history/${encodeURIComponent(id)}`}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
             >
               Source report {i + 1}{" "}
             </a>
@@ -85,14 +85,25 @@ export function EntryTools({ accounts }: { accounts: Accounts }) {
   const formRef = useRef<HTMLFormElement>(null);
   const [before, setBefore] = useState<number>();
   const history = useQuery({
-    queryKey: ["fx-history", b.id, before],
+    queryKey: [...keys.business(b.id), "fx-history", before],
     enabled: kind === "fx" || kind === "revaluation",
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       result(
         api.GET(
           "/api/v1/businesses/{business_id}/accounting/fx-rates/history",
-          { params: { path, query: { before } } },
+          { signal, params: { path, query: { before } } },
         ),
+      ),
+  });
+  const registeredAssets = useQuery({
+    queryKey: [...keys.business(b.id), "asset-register-options"],
+    enabled: ["registered", "acquisition", "disposal"].includes(kind),
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/accounting/assets", {
+          signal,
+          params: { path },
+        }),
       ),
   });
   const quote = useMutation({
@@ -127,7 +138,9 @@ export function EntryTools({ accounts }: { accounts: Accounts }) {
     },
     onSuccess: (data) => {
       setBefore(undefined);
-      void queryClient.invalidateQueries({ queryKey: ["fx-history", b.id] });
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "fx-history"],
+      });
       const form = formRef.current;
       if (!form) return;
       const rate = form.elements.namedItem("rate"),
@@ -296,8 +309,21 @@ export function EntryTools({ accounts }: { accounts: Accounts }) {
             </Field>
             {["registered", "acquisition", "disposal"].includes(kind) ? (
               <>
-                <Field label="Asset reference">
-                  <input name="asset" required />
+                <Field label="Registered asset">
+                  <select name="asset" required defaultValue="">
+                    <option value="">
+                      {registeredAssets.isPending
+                        ? "Loading registered assets…"
+                        : registeredAssets.data?.length
+                          ? "Choose a registered asset"
+                          : "No assets in register yet"}
+                    </option>
+                    {registeredAssets.data?.map((a) => (
+                      <option key={String(a.id)} value={String(a.id)}>
+                        {String(a.name)} · Acquired {String(a.acquired)}
+                      </option>
+                    ))}
+                  </select>
                 </Field>
                 {kind === "registered" && (
                   <Field label="Schedule installment">
@@ -479,12 +505,14 @@ export function EntryTools({ accounts }: { accounts: Accounts }) {
             <Button busy={prepare.isPending}>Preview entry</Button>
           </fieldset>
         </form>
-        <ErrorNotice error={prepare.error || post.error} />
+        <ErrorNotice
+          error={prepare.error || post.error || registeredAssets.error}
+        />
         {prepare.data && (
           <section>
             <p>{prepare.data.memo}</p>
             {prepare.data.lines.map((l, i) => (
-              <p key={l.account_id}>
+              <p key={`${l.account_id}-${i}`}>
                 {i === 0 ? "Debit" : "Credit"}{" "}
                 {accounts.find((a) => a.id === l.account_id)?.name}:{" "}
                 {i === 0 ? l.debit : l.credit} {prepare.data.currency}

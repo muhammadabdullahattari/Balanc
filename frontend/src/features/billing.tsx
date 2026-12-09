@@ -23,6 +23,7 @@ import {
   Modal,
 } from "../components/ui";
 import { useAccess, useBusiness } from "./context";
+import { safeHttpsUrl } from "../lib/safe-url";
 
 type PlanKey = "starter" | "growth" | "enterprise";
 
@@ -142,7 +143,7 @@ export function BillingSettings() {
   });
 
   useEffect(() => {
-    if (reconciledReturn.current) return;
+    if (reconciledReturn.current || !access) return;
     const params = new URLSearchParams(window.location.search);
     const billingResult = params.get("billing");
     const sessionId = params.get("session_id") || undefined;
@@ -182,7 +183,7 @@ export function BillingSettings() {
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOwner, b.id]);
+  }, [access, isOwner, b.id]);
 
   const checkout = useMutation({
     mutationFn: (plan: PlanKey) =>
@@ -192,8 +193,12 @@ export function BillingSettings() {
         }),
       ),
     onSuccess: (data) => {
-      if (data && typeof data === "object" && "url" in data && data.url) {
-        window.location.assign(String(data.url));
+      const target =
+        data && typeof data === "object" && "url" in data
+          ? safeHttpsUrl(String(data.url ?? ""))
+          : undefined;
+      if (target) {
+        window.location.assign(target);
       }
     },
   });
@@ -419,20 +424,20 @@ export function BillingSettings() {
             </dl>
 
             <div className="billing-hero-actions">
-              {sub?.latest_invoice_url && (
+              {safeHttpsUrl(sub?.latest_invoice_url) && (
                 <a
                   className="button secondary"
-                  href={sub.latest_invoice_url}
+                  href={safeHttpsUrl(sub?.latest_invoice_url)}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
                   <ExternalLink size={15} /> View latest invoice
                 </a>
               )}
-              {sub?.latest_invoice_pdf && (
+              {safeHttpsUrl(sub?.latest_invoice_pdf) && (
                 <a
                   className="button secondary"
-                  href={sub.latest_invoice_pdf}
+                  href={safeHttpsUrl(sub?.latest_invoice_pdf)}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -654,20 +659,20 @@ export function BillingSettings() {
                         </td>
                         <td>
                           <div className="invoice-actions">
-                            {inv.hosted_invoice_url && (
+                            {safeHttpsUrl(inv.hosted_invoice_url) && (
                               <a
                                 className="invoice-link"
-                                href={inv.hosted_invoice_url}
+                                href={safeHttpsUrl(inv.hosted_invoice_url)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                               >
                                 <ExternalLink size={14} /> View
                               </a>
                             )}
-                            {inv.invoice_pdf && (
+                            {safeHttpsUrl(inv.invoice_pdf) && (
                               <a
                                 className="invoice-link"
-                                href={inv.invoice_pdf}
+                                href={safeHttpsUrl(inv.invoice_pdf)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                               >

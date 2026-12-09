@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, result } from "../api/runtime";
+import { api, keys, queryClient, result } from "../api/runtime";
 import { Button, Field, ErrorNotice, Loading } from "../components/ui";
 import { useBusiness } from "./context";
 
@@ -12,34 +13,35 @@ export function AssetRegister() {
     ),
     [after, page] = useState<string>();
   const rows = useQuery({
-    queryKey: ["asset-register", b.id, after],
-    queryFn: () =>
+    queryKey: [...keys.business(b.id), "asset-register", after],
+    queryFn: ({ signal }) =>
       result(
         api.GET("/api/v1/businesses/{business_id}/accounting/assets", {
+          signal,
           params: { path, query: { after } },
         }),
       ),
   });
   const record = rows.data?.find((r) => r.id === selected);
   const schedule = useQuery({
-    queryKey: ["asset-schedule", b.id, selected, record?.version],
+    queryKey: [...keys.business(b.id), "asset-schedule", selected, record?.version],
     enabled: !!selected,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       result(
         api.GET(
           "/api/v1/businesses/{business_id}/accounting/assets/{asset_id}/schedule",
-          { params: { path: { ...path, asset_id: selected } } },
+          { signal, params: { path: { ...path, asset_id: selected } } },
         ),
       ),
   });
   const journals = useQuery({
-    queryKey: ["asset-journals", b.id, selected],
+    queryKey: [...keys.business(b.id), "asset-journals", selected],
     enabled: !!selected,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       result(
         api.GET(
           "/api/v1/businesses/{business_id}/accounting/assets/{asset_id}/journals",
-          { params: { path: { ...path, asset_id: selected } } },
+          { signal, params: { path: { ...path, asset_id: selected } } },
         ),
       ),
   });
@@ -73,7 +75,9 @@ export function AssetRegister() {
         }),
       );
     },
-    onSuccess: () => void rows.refetch(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.business(b.id) });
+    },
   });
   return (
     <details className="panel">
@@ -191,9 +195,9 @@ export function AssetRegister() {
           <h4>Linked acquisition, depreciation and disposal journals</h4>
           {journals.data?.length === 0 && <p>No posted installments.</p>}
           {journals.data?.map((j) => (
-            <a key={j.id} href={`/ledger?journal=${j.id}`}>
+            <Link key={j.id} to={`/ledger?journal=${encodeURIComponent(j.id)}`}>
               {j.date} · {j.memo}
-            </a>
+            </Link>
           ))}
         </>
       )}

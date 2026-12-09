@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, queryClient, result } from "../api/runtime";
+import { api, keys, queryClient, result } from "../api/runtime";
 import { BellRing, Mail, ShieldCheck, Wand2 } from "lucide-react";
 import {
   Badge,
@@ -10,13 +10,14 @@ import {
   PageHeading,
   SectionTabs,
   humanize,
+  plural,
 } from "../components/ui";
 import { useBusiness } from "./context";
 
 type TabId = "schedules" | "close" | "chasing" | "connectors" | "controls";
 
 export function AutonomousOffice() {
-  const { id } = useBusiness();
+  const { id, currency } = useBusiness();
   const [tab, setTab] = useState<TabId>("schedules");
   const [merchantInput, setMerchantInput] = useState("AMZN MKTP US*2K4");
   const [merchantOutput, setMerchantOutput] = useState<string | null>(null);
@@ -45,10 +46,11 @@ export function AutonomousOffice() {
   >("prepaid_expense");
 
   const schedulesQuery = useQuery({
-    queryKey: ["autonomous-schedules", id],
-    queryFn: async () =>
+    queryKey: [...keys.business(id), "autonomous-schedules"],
+    queryFn: async ({ signal }) =>
       (await result(
         api.GET("/api/v1/businesses/{business_id}/autonomous/schedules", {
+          signal,
           params: { path: { business_id: id } },
         }),
       )) as {
@@ -62,12 +64,13 @@ export function AutonomousOffice() {
   });
 
   const policiesQuery = useQuery({
-    queryKey: ["autonomous-policies", id],
-    queryFn: async () =>
+    queryKey: [...keys.business(id), "autonomous-policies"],
+    queryFn: async ({ signal }) =>
       (await result(
         api.GET(
           "/api/v1/businesses/{business_id}/autonomous/auto-post-policies",
           {
+            signal,
             params: { path: { business_id: id } },
           },
         ),
@@ -81,10 +84,11 @@ export function AutonomousOffice() {
   });
 
   const accrualsQuery = useQuery({
-    queryKey: ["autonomous-accruals", id],
-    queryFn: async () =>
+    queryKey: [...keys.business(id), "autonomous-accruals"],
+    queryFn: async ({ signal }) =>
       (await result(
         api.GET("/api/v1/businesses/{business_id}/autonomous/accruals", {
+          signal,
           params: { path: { business_id: id } },
         }),
       )) as {
@@ -101,10 +105,11 @@ export function AutonomousOffice() {
   });
 
   const amortizationQuery = useQuery({
-    queryKey: ["autonomous-amortization", id],
-    queryFn: async () =>
+    queryKey: [...keys.business(id), "autonomous-amortization"],
+    queryFn: async ({ signal }) =>
       (await result(
         api.GET("/api/v1/businesses/{business_id}/autonomous/amortization", {
+          signal,
           params: { path: { business_id: id } },
         }),
       )) as {
@@ -131,29 +136,38 @@ export function AutonomousOffice() {
       )) as { staged_count: number },
     onSuccess: (data) => {
       setCloseNotice(
-        `Scanned month-end accruals: ${data.staged_count} new item(s) staged.`,
+        `Scanned month-end accruals: ${plural(data.staged_count, "new item")} staged.`,
       );
       void queryClient.invalidateQueries({
-        queryKey: ["autonomous-accruals", id],
+        queryKey: [...keys.business(id), "autonomous-accruals"],
       });
     },
   });
 
   const approveAccrualMut = useMutation({
-    mutationFn: async (candidateId: string) =>
-      (await result(
+    mutationFn: async (candidateId: string) => {
+      const current = await result(
+        api.GET("/api/v1/businesses/{business_id}", {
+          params: { path: { business_id: id } },
+        }),
+      );
+      return (await result(
         api.POST(
           "/api/v1/businesses/{business_id}/autonomous/accruals/{candidate_id}/approve",
           {
             params: { path: { business_id: id, candidate_id: candidateId } },
-            body: {},
+            body: {
+              expected_version: current.version,
+              idempotency_key: crypto.randomUUID(),
+            },
           },
         ),
-      )) as { id: string; status: string },
+      )) as { id: string; status: string };
+    },
     onSuccess: () => {
       setCloseNotice("Accrual approved and posted to the general ledger.");
       void queryClient.invalidateQueries({
-        queryKey: ["autonomous-accruals", id],
+        queryKey: keys.business(id),
       });
     },
   });
@@ -171,10 +185,10 @@ export function AutonomousOffice() {
       )) as { reversed_count: number },
     onSuccess: (data) => {
       setCloseNotice(
-        `Posted ${data.reversed_count} due accrual reversal journal(s).`,
+        `Posted ${plural(data.reversed_count, "due accrual reversal journal")}.`,
       );
       void queryClient.invalidateQueries({
-        queryKey: ["autonomous-accruals", id],
+        queryKey: keys.business(id),
       });
     },
   });
@@ -189,16 +203,16 @@ export function AutonomousOffice() {
             total_amount: amortAmount,
             start_date: amortStart,
             end_date: amortEnd,
-            currency: "USD",
+            currency,
           },
         }),
       )) as { id: string; installment_count: number },
     onSuccess: (data) => {
       setCloseNotice(
-        `Created amortization schedule (${data.installment_count} monthly periods).`,
+        `Created amortization schedule (${plural(data.installment_count, "monthly period")}).`,
       );
       void queryClient.invalidateQueries({
-        queryKey: ["autonomous-amortization", id],
+        queryKey: [...keys.business(id), "autonomous-amortization"],
       });
     },
   });
@@ -216,10 +230,10 @@ export function AutonomousOffice() {
       )) as { posted_count: number },
     onSuccess: (data) => {
       setCloseNotice(
-        `Posted ${data.posted_count} due amortization recognition journal(s).`,
+        `Posted ${plural(data.posted_count, "due amortization recognition journal")}.`,
       );
       void queryClient.invalidateQueries({
-        queryKey: ["autonomous-amortization", id],
+        queryKey: keys.business(id),
       });
     },
   });
@@ -251,10 +265,11 @@ export function AutonomousOffice() {
   });
 
   const reviewQueueQuery = useQuery({
-    queryKey: ["autonomous-chase-targets", id],
-    queryFn: async () =>
+    queryKey: [...keys.business(id), "autonomous-chase-targets"],
+    queryFn: async ({ signal }) =>
       (await result(
         api.GET("/api/v1/businesses/{business_id}/review-queue", {
+          signal,
           params: { path: { business_id: id } },
         }),
       )) as {
@@ -370,6 +385,7 @@ export function AutonomousOffice() {
             <section className="panel panel-pad">
               <h2>Scheduled jobs</h2>
               <p className="muted">Recurring close and monitoring tasks.</p>
+              <ErrorNotice error={schedulesQuery.error} />
               {schedules.length === 0 ? (
                 <p className="empty-line">No schedules configured yet.</p>
               ) : (
@@ -390,6 +406,7 @@ export function AutonomousOffice() {
               <p className="muted">
                 Off by default; owner approval is required.
               </p>
+              <ErrorNotice error={policiesQuery.error} />
               {policies.length === 0 ? (
                 <p className="empty-line">
                   All automated postings currently require human approval.
@@ -445,6 +462,7 @@ export function AutonomousOffice() {
               </div>
               <ErrorNotice
                 error={
+                  accrualsQuery.error ||
                   scanAccrualsMut.error ||
                   approveAccrualMut.error ||
                   reverseAccrualsMut.error
@@ -558,7 +576,13 @@ export function AutonomousOffice() {
                   Recognize due periods
                 </Button>
               </div>
-              <ErrorNotice error={createAmortMut.error || runAmortMut.error} />
+              <ErrorNotice
+                error={
+                  amortizationQuery.error ||
+                  createAmortMut.error ||
+                  runAmortMut.error
+                }
+              />
               {amortizations.length === 0 ? (
                 <p className="empty-line">
                   No amortization schedules created yet.
@@ -638,7 +662,7 @@ export function AutonomousOffice() {
                 />
               </Field>
             </div>
-            <ErrorNotice error={sendChaseMut.error} />
+            <ErrorNotice error={reviewQueueQuery.error || sendChaseMut.error} />
             {chaseOutput ? (
               <p className="success-text" role="status">
                 {chaseOutput}

@@ -79,7 +79,7 @@ describe("Workspace i18n (EN / Urdu / Roman Urdu)", () => {
     await user.selectOptions(screen.getByLabelText("Language"), "ur");
     expect(document.documentElement.dir).toBe("rtl");
     expect(
-      screen.getByRole("heading", { name: "ورک اسپیس کی ترتیبات" }),
+      await screen.findByRole("heading", { name: "ورک اسپیس کی ترتیبات" }),
     ).toBeInTheDocument();
     expect(screen.getByText("جائزہ")).toBeInTheDocument();
     expect(screen.getByText("فروخت")).toBeInTheDocument();
@@ -95,7 +95,7 @@ describe("Workspace i18n (EN / Urdu / Roman Urdu)", () => {
     await user.selectOptions(screen.getByLabelText("Language"), "ur-Latn");
     expect(document.documentElement.dir).toBe("ltr");
     expect(
-      screen.getByRole("heading", { name: "Workspace ki Tarteebat" }),
+      await screen.findByRole("heading", { name: "Workspace ki Tarteebat" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Jaiza")).toBeInTheDocument();
     expect(screen.getByText("Farokht")).toBeInTheDocument();

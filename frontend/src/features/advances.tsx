@@ -58,6 +58,35 @@ export function Advances() {
         }),
       ),
   });
+  const selectedAdvance = rows.data?.items.find((r) => r.id === selected);
+  const openDocs = useQuery({
+    queryKey: [
+      ...keys.business(b.id),
+      "advance-open-documents",
+      selectedAdvance?.direction,
+    ],
+    enabled: !!selectedAdvance,
+    queryFn: ({ signal }) =>
+      result(
+        api.GET("/api/v1/businesses/{business_id}/trade-documents", {
+          signal,
+          params: {
+            path,
+            query: {
+              as_of: today(b.timezone),
+              kind:
+                selectedAdvance?.direction === "customer" ? "invoice" : "bill",
+              limit: 200,
+            },
+          },
+        }),
+      ),
+  });
+  const eligibleDocs = (openDocs.data?.items ?? []).filter(
+    (d) =>
+      (!selectedAdvance || d.party_id === selectedAdvance.party_id) &&
+      (d.outstanding === null || Number(d.outstanding) > 0),
+  );
   const prepare = useMutation({
     mutationFn: async (form: HTMLFormElement) => {
       const v = new FormData(form),
@@ -121,7 +150,13 @@ export function Advances() {
         description="Record customer deposits and supplier advances, then allocate them to issued documents."
       />
       <ErrorNotice
-        error={rows.error || accounts.error || parties.error || prepare.error}
+        error={
+          rows.error ||
+          accounts.error ||
+          parties.error ||
+          openDocs.error ||
+          prepare.error
+        }
       />
       <section className="panel">
         {rows.data?.items.length ? (
@@ -169,8 +204,25 @@ export function Advances() {
         >
           {selected ? (
             <>
-              <Field label="Issued document reference">
-                <input required name="document" />
+              <Field label="Issued document">
+                <select required name="document" defaultValue="">
+                  <option value="">
+                    {openDocs.isPending
+                      ? "Loading open documents…"
+                      : eligibleDocs.length
+                        ? "Choose an open document"
+                        : "No open documents for this contact"}
+                  </option>
+                  {eligibleDocs.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.number} ·{" "}
+                      {d.outstanding !== null
+                        ? money(d.outstanding, b.currency)
+                        : money(d.total, b.currency)}{" "}
+                      · Due {d.due_date}
+                    </option>
+                  ))}
+                </select>
               </Field>
               <Button
                 type="button"

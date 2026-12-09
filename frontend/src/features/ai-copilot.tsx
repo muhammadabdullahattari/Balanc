@@ -338,9 +338,21 @@ export function AICopilotHub({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recordedChunksRef = useRef<BlobPart[]>([]);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    if (!voiceAudioPreviewUrl) return;
     return () => {
+      if (typeof URL !== "undefined" && URL.revokeObjectURL) {
+        URL.revokeObjectURL(voiceAudioPreviewUrl);
+      }
+    };
+  }, [voiceAudioPreviewUrl]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       if (recordingTimerRef.current) {
         clearInterval(recordingTimerRef.current);
       }
@@ -356,6 +368,13 @@ export function AICopilotHub({
       }
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore cleanup speechSynthesis error
+        }
       }
     };
   }, []);
@@ -832,6 +851,9 @@ export function AICopilotHub({
       setStatusNotice(
         "Details confirmed. A supplier bill draft is ready in Draft review.",
       );
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "source-drafts"],
+      });
       refreshOverview();
     },
   });
@@ -978,6 +1000,10 @@ export function AICopilotHub({
     let stream: MediaStream | null = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
       recordedChunksRef.current = [];
       const preferredMime = pickSupportedAudioMimeType();
@@ -1059,15 +1085,19 @@ export function AICopilotHub({
       return;
     }
     const mime = file.type || "audio/wav";
-    if (typeof URL !== "undefined" && URL.createObjectURL) {
-      setVoiceAudioPreviewUrl(URL.createObjectURL(file));
+    try {
+      const b64 = await blobToBase64(file);
+      if (typeof URL !== "undefined" && URL.createObjectURL) {
+        setVoiceAudioPreviewUrl(URL.createObjectURL(file));
+      }
+      setVoiceAudioFormat(mime);
+      setVoiceAudioBase64(b64);
+      setStatusNotice(
+        `Audio file "${file.name}" attached. Click Understand my instruction to continue.`,
+      );
+    } catch (readErr) {
+      setVoiceMicError(describeMicrophoneError(readErr));
     }
-    const b64 = await blobToBase64(file);
-    setVoiceAudioFormat(mime);
-    setVoiceAudioBase64(b64);
-    setStatusNotice(
-      `Audio file "${file.name}" attached. Click Understand my instruction to continue.`,
-    );
   };
 
   if (overviewQuery.isPending) return <Loading />;
@@ -1184,6 +1214,12 @@ export function AICopilotHub({
         ]}
       />
 
+      <div
+        id="ai-assistant-tabs-panel"
+        role="tabpanel"
+        aria-labelledby={`ai-assistant-tabs-${tab}`}
+        className="tab-panel"
+      >
       {tab === "w0-evidence" && (
         <div className="stack">
           {(data?.runs?.length ?? 0) === 0 && (
@@ -2730,6 +2766,7 @@ export function AICopilotHub({
           </section>
         </div>
       )}
+      </div>
     </div>
   );
 }

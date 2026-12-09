@@ -3,6 +3,7 @@ import {
   Children,
   cloneElement,
   isValidElement,
+  useEffect,
   useId,
   useRef,
   useState,
@@ -45,7 +46,7 @@ export function Button({
   variant?: "primary" | "secondary" | "ghost" | "danger";
 }) {
   const access = useAccess();
-  const { txNode } = useT();
+  const { tx, txNode } = useT();
   const id = useId();
   const wasBusy = useRef(false);
   const spinning = useRef(false);
@@ -71,7 +72,9 @@ export function Button({
         lastPressed = { id, at: Date.now() };
         onClick?.(event);
       }}
-      title={forbidden ? "Your role does not allow this action." : props.title}
+      title={
+        forbidden ? tx("Your role does not allow this action.") : props.title
+      }
       className={`button ${variant} ${props.className || ""}`}
       disabled={busy || props.disabled || forbidden}
       aria-busy={showSpinner || undefined}
@@ -135,6 +138,7 @@ export function Field({
   );
 }
 export function PasswordInput(props: React.ComponentProps<"input">) {
+  const { tx } = useT();
   const [visible, setVisible] = useState(false);
   return (
     <div className="password-control">
@@ -142,7 +146,7 @@ export function PasswordInput(props: React.ComponentProps<"input">) {
       <button
         type="button"
         className="icon-button"
-        aria-label={visible ? "Hide password" : "Show password"}
+        aria-label={tx(visible ? "Hide password" : "Show password")}
         aria-pressed={visible}
         onClick={() => setVisible((v) => !v)}
       >
@@ -159,14 +163,17 @@ export function ErrorNotice({
   error: unknown;
   retry?: () => void;
 }) {
+  const { tx } = useT();
   if (!error) return null;
   return (
     <div role="alert" className="notice error">
       <AlertCircle size={18} />
       <div>
         {error instanceof Error
-          ? error.message
-          : "We couldn’t finish this action. Check your connection and try again."}
+          ? tx(error.message)
+          : tx(
+              "We couldn’t finish this action. Check your connection and try again.",
+            )}
         {error instanceof ApiError && error.fields?.length ? (
           <ul>
             {error.fields.map((field, i) => {
@@ -182,8 +189,8 @@ export function ErrorNotice({
                   : path.replaceAll("_", " ");
               return (
                 <li key={i}>
-                  {label && <strong>{label}: </strong>}
-                  {validationMessage(field.type)}
+                  {label && <strong>{tx(label)}: </strong>}
+                  {tx(validationMessage(field.type))}
                 </li>
               );
             })}
@@ -191,7 +198,7 @@ export function ErrorNotice({
         ) : null}
         {error instanceof ApiError && error.requestId && (
           <details>
-            <summary>Support reference</summary>
+            <summary>{tx("Support reference")}</summary>
             <small>{error.requestId}</small>
           </details>
         )}
@@ -371,12 +378,17 @@ export function SectionTabs({
           onClick={() => onChange(key)}
           onKeyDown={(event) => {
             const last = items.length - 1;
+            const isRtl =
+              typeof document !== "undefined" &&
+              document.documentElement.dir === "rtl";
+            const forwardKey = isRtl ? "ArrowLeft" : "ArrowRight";
+            const backKey = isRtl ? "ArrowRight" : "ArrowLeft";
             const next =
-              event.key === "ArrowRight"
+              event.key === forwardKey
                 ? index === last
                   ? 0
                   : index + 1
-                : event.key === "ArrowLeft"
+                : event.key === backKey
                   ? index === 0
                     ? last
                     : index - 1
@@ -404,9 +416,14 @@ export function SectionTabs({
 }
 /** Money and count columns line up on the right, like a ledger. */
 const NUMERIC_LABEL =
-  /^(amount|balance|total|debit|credit|outstanding|open balance|net|tax|due amount|value|price|quantity|count)/i;
+  /^(amount|balance|total|debit|credit|outstanding|open balance|net|tax|due amount|value|price|quantity|count)\b/i;
 function numericColumn(label: string) {
   return NUMERIC_LABEL.test(label.trim());
+}
+function isRightAligned(col: { label: string; align?: "left" | "right" }) {
+  return (
+    col.align === "right" || (col.align !== "left" && numericColumn(col.label))
+  );
 }
 export function Table<T>({
   rows,
@@ -442,7 +459,7 @@ export function Table<T>({
               <th
                 scope="col"
                 key={c.label}
-                className={numericColumn(c.label) ? "num" : undefined}
+                className={isRightAligned(c) ? "num" : undefined}
               >
                 {tx(c.label)}
               </th>
@@ -462,7 +479,7 @@ export function Table<T>({
                 {columns.map((c) => (
                   <td
                     key={c.label}
-                    className={numericColumn(c.label) ? "num" : undefined}
+                    className={isRightAligned(c) ? "num" : undefined}
                   >
                     {c.render(row)}
                   </td>
@@ -486,25 +503,44 @@ export function NextPage({
 }) {
   return (
     <div className="pagination">
-      <Button variant="ghost" onClick={onReset}>
+      <Button type="button" variant="ghost" onClick={onReset}>
         First page
       </Button>
-      <Button variant="secondary" disabled={!cursor} onClick={onNext}>
+      <Button
+        type="button"
+        variant="secondary"
+        disabled={!cursor}
+        onClick={onNext}
+      >
         Next page <ArrowRight size={14} />
       </Button>
     </div>
   );
 }
-export function money(value: string, currency: string) {
+export function money(value: string, currency?: string) {
   // Format the exact decimal text; never convert ledger values to floating point.
-  const [whole, decimal = ""] = value.split(".");
-  const digits =
-    new Intl.NumberFormat("en", {
-      style: "currency",
-      currency,
-    }).resolvedOptions().maximumFractionDigits ?? 2;
+  const code = (currency || "USD").trim() || "USD";
+  const raw = String(value ?? "0").trim() || "0";
+  const [whole, decimal = ""] = raw.split(".");
+  let digits = 2;
+  try {
+    digits =
+      new Intl.NumberFormat("en", {
+        style: "currency",
+        currency: code,
+      }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    digits = 2;
+  }
   const sign = whole.startsWith("-") ? "-" : "";
-  return `${currency} ${sign}${BigInt(whole.replace(/^-/, "")).toLocaleString("en")}${digits ? "." + decimal.padEnd(digits, "0").slice(0, digits) : ""}`;
+  const absWhole = whole.replace(/^-/, "") || "0";
+  let formattedWhole = absWhole;
+  try {
+    formattedWhole = BigInt(absWhole).toLocaleString("en");
+  } catch {
+    formattedWhole = absWhole;
+  }
+  return `${code} ${sign}${formattedWhole}${digits ? "." + decimal.padEnd(digits, "0").slice(0, digits) : ""}`;
 }
 
 function validationMessage(type: string) {
@@ -559,20 +595,42 @@ export function ConfirmDialog({
 
 /** A reference people need to paste elsewhere, with a one-click copy. */
 export function CopyReference({ value }: { value: string }) {
+  const { tx } = useT();
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
   return (
     <button
       type="button"
       className="copy-reference"
       onClick={() => {
-        void navigator.clipboard?.writeText(value).then(() => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1800);
-        });
+        navigator.clipboard
+          ?.writeText(value)
+          .then(() => {
+            setCopied(true);
+            if (timerRef.current !== null) {
+              window.clearTimeout(timerRef.current);
+            }
+            timerRef.current = window.setTimeout(() => {
+              setCopied(false);
+              timerRef.current = null;
+            }, 1800);
+          })
+          .catch(() => {
+            // Clipboard permission denied or unavailable; keep button interactive.
+          });
       }}
     >
       <code>{value}</code>
-      <span aria-live="polite">{copied ? "Copied" : "Copy reference"}</span>
+      <span aria-live="polite">
+        {tx(copied ? "Copied" : "Copy reference")}
+      </span>
     </button>
   );
 }

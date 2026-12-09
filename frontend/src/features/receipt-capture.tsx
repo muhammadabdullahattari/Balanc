@@ -44,10 +44,13 @@ export function ReceiptCapture() {
   const [syncingOffline, setSyncingOffline] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const mountedRef = useRef(true);
 
   const reloadOfflineQueue = useCallback(async () => {
     const items = await listOfflineReceipts(b.id);
-    setOfflineQueue(items);
+    if (mountedRef.current) {
+      setOfflineQueue(items);
+    }
   }, [b.id]);
 
   const syncOfflineQueue = useCallback(async () => {
@@ -69,33 +72,72 @@ export function ReceiptCapture() {
         );
       });
       await reloadOfflineQueue();
-      if (outcome.synced > 0) {
+      if (outcome.synced > 0 && mountedRef.current) {
         setOfflineMessage(
           `Synced ${outcome.synced} offline receipt${outcome.synced === 1 ? "" : "s"} to your workspace.`,
         );
         void queryClient.invalidateQueries({
           queryKey: [...keys.business(b.id), "document-fingerprints"],
         });
+        void queryClient.invalidateQueries({
+          queryKey: [...keys.business(b.id), "source-drafts"],
+        });
       }
     } finally {
-      setSyncingOffline(false);
+      if (mountedRef.current) {
+        setSyncingOffline(false);
+      }
     }
   }, [b.id, reloadOfflineQueue]);
 
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    if (mountedRef.current) {
+      setStreamActive(false);
+    }
+  }, []);
+
   useEffect(() => {
-    void reloadOfflineQueue();
+    mountedRef.current = true;
+    reloadOfflineQueue().catch(() => {
+      if (mountedRef.current) {
+        setOfflineMessage(
+          "Could not read the offline receipt queue on this browser.",
+        );
+      }
+    });
     const onOnline = () => {
       setIsOnline(true);
-      void syncOfflineQueue();
+      syncOfflineQueue().catch(() => {
+        if (mountedRef.current) {
+          setOfflineMessage(
+            "Offline receipts could not sync automatically. Use Sync now to retry.",
+          );
+        }
+      });
     };
     const onOffline = () => setIsOnline(false);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     return () => {
+      mountedRef.current = false;
+      stopCamera();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [reloadOfflineQueue, syncOfflineQueue]);
+  }, [reloadOfflineQueue, syncOfflineQueue, stopCamera]);
+
+  useEffect(() => {
+    if (streamActive && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
+  }, [streamActive]);
 
   const projects = useQuery({
     queryKey: [...keys.business(b.id), "projects-capture"],
@@ -122,14 +164,6 @@ export function ReceiptCapture() {
       ),
   });
 
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    setStreamActive(false);
-  };
-
   const startCamera = async () => {
     setCameraError("");
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -142,15 +176,24 @@ export function ReceiptCapture() {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment" },
       });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
       streamRef.current = stream;
       setStreamActive(true);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
     } catch {
-      setCameraError(
-        "Camera permission was declined or unavailable. You can still snap or choose a photo below.",
-      );
+      if (mountedRef.current) {
+        setCameraError(
+          "Camera permission was declined or unavailable. You can still snap or choose a photo below.",
+        );
+      }
     }
   };
 
@@ -246,6 +289,9 @@ export function ReceiptCapture() {
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "document-fingerprints"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "source-drafts"],
+      });
     },
   });
 
@@ -291,7 +337,15 @@ export function ReceiptCapture() {
               type="button"
               variant="secondary"
               busy={syncingOffline}
-              onClick={() => void syncOfflineQueue()}
+              onClick={() => {
+                syncOfflineQueue().catch(() => {
+                  if (mountedRef.current) {
+                    setOfflineMessage(
+                      "Could not sync offline receipts right now. Please try again.",
+                    );
+                  }
+                });
+              }}
             >
               Sync now
             </Button>

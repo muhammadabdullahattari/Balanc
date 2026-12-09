@@ -10,12 +10,7 @@ import {
   RegionalDemoSeedCard,
 } from "./settings-extensions";
 import { WhatsAppTwoWayPanel } from "./whatsapp-workspace";
-import {
-  HumanApprovedSupplierPayments,
-  MultichannelReminders,
-  SupplierPortalConnectors,
-} from "./p3-automation";
-import { useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, keys, queryClient, result, clearSession } from "../api/runtime";
 import { formatTimezoneWithOffset } from "../components/timezone-select";
@@ -25,6 +20,7 @@ import {
   ConfirmDialog,
   ErrorNotice,
   Field,
+  Loading,
   PageHeading,
   SectionTabs,
   Table,
@@ -33,6 +29,22 @@ import {
 import { useBusiness, useAccess } from "./context";
 import { useT } from "../i18n";
 import type { components } from "../api/generated/schema";
+
+const HumanApprovedSupplierPayments = lazy(() =>
+  import("./p3-automation").then((m) => ({
+    default: m.HumanApprovedSupplierPayments,
+  })),
+);
+const MultichannelReminders = lazy(() =>
+  import("./p3-automation").then((m) => ({
+    default: m.MultichannelReminders,
+  })),
+);
+const SupplierPortalConnectors = lazy(() =>
+  import("./p3-automation").then((m) => ({
+    default: m.SupplierPortalConnectors,
+  })),
+);
 export function Settings({ initialSection }: { initialSection?: string } = {}) {
   const b = useBusiness();
   const access = useAccess();
@@ -58,11 +70,19 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
         return "billing";
       }
       if (params.has("quickbooks")) {
-        return "quickbooks";
+        return "integrations";
       }
     }
     return "business";
   });
+  useEffect(() => {
+    if (initialSection === "portals" || initialSection === "payments") {
+      setSection("suppliers");
+      setSupplierView(initialSection);
+    } else if (initialSection) {
+      setSection(initialSection);
+    }
+  }, [initialSection]);
   const members = useQuery({
     queryKey: [...keys.business(b.id), "members"],
     enabled: section === "team",
@@ -113,6 +133,11 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
           },
         }),
       );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "members"],
+      });
     },
   });
   const privacy = useMutation({
@@ -356,26 +381,32 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
         {section === "whatsapp" && (
           <>
             <WhatsAppTwoWayPanel />
-            <MultichannelReminders
-              channelFilter="whatsapp"
-              showConnections
-              showReminderDispatch={false}
-            />
+            <Suspense fallback={<Loading />}>
+              <MultichannelReminders
+                channelFilter="whatsapp"
+                showConnections
+                showReminderDispatch={false}
+              />
+            </Suspense>
           </>
         )}
         {section === "slack" && (
-          <MultichannelReminders
-            channelFilter="slack"
-            showConnections
-            showReminderDispatch={false}
-          />
+          <Suspense fallback={<Loading />}>
+            <MultichannelReminders
+              channelFilter="slack"
+              showConnections
+              showReminderDispatch={false}
+            />
+          </Suspense>
         )}
         {section === "reminders" && (
-          <MultichannelReminders
-            channelFilter="all"
-            showConnections={false}
-            showReminderDispatch
-          />
+          <Suspense fallback={<Loading />}>
+            <MultichannelReminders
+              channelFilter="all"
+              showConnections={false}
+              showReminderDispatch
+            />
+          </Suspense>
         )}
         {section === "suppliers" && (
           <div className="stack">
@@ -391,11 +422,20 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
                 ["payments", "Supplier Payments"],
               ]}
             />
-            {supplierView === "portals" ? (
-              <SupplierPortalConnectors />
-            ) : (
-              <HumanApprovedSupplierPayments />
-            )}
+            <div
+              id="settings-suppliers-panel"
+              role="tabpanel"
+              aria-labelledby={`settings-suppliers-${supplierView}`}
+              className="tab-panel"
+            >
+              <Suspense fallback={<Loading />}>
+                {supplierView === "portals" ? (
+                  <SupplierPortalConnectors />
+                ) : (
+                  <HumanApprovedSupplierPayments />
+                )}
+              </Suspense>
+            </div>
           </div>
         )}
         {section === "security" && (
@@ -491,7 +531,7 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
                 rows={requests.data.items}
                 rowKey={(r) => r.id}
                 columns={[
-                  { label: "Request", render: (r) => r.kind },
+                  { label: "Request", render: (r) => humanize(r.kind) },
                   { label: "Status", render: (r) => <Badge>{r.status}</Badge> },
                   { label: "Reason", render: (r) => r.reason },
                   {

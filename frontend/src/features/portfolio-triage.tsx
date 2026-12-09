@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Mail, Clock, Users } from "lucide-react";
-import { api, queryClient, result } from "../api/runtime";
+import { api, keys, queryClient, result } from "../api/runtime";
 import {
   Badge,
   Button,
@@ -12,6 +12,7 @@ import {
   Table,
   formatWhen,
   humanize,
+  plural,
 } from "../components/ui";
 
 const SORT_LABELS: Record<
@@ -283,10 +284,11 @@ export function PortfolioTriage() {
         )}
         <Modal
           open={chaseOpen}
-          title={`Bulk chase ${chaseIds.length} client(s)`}
+          title={`Bulk chase ${plural(chaseIds.length, "client")}`}
           description="Sends reminders via the background email outbox while honoring bounce suppressions."
           onClose={() => setChaseOpen(false)}
         >
+          <ErrorNotice error={bulkChase.error} />
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -450,32 +452,35 @@ function Assignments({ id, changed }: { id: string; changed: () => void }) {
   const [before, setBefore] = useState<number>();
   const path = { business_id: id };
   const items = useQuery({
-    queryKey: ["exceptions", id, offset],
-    queryFn: () =>
+    queryKey: [...keys.business(id), "exceptions", offset],
+    queryFn: ({ signal }) =>
       result(
         api.GET("/api/v1/businesses/{business_id}/portfolio-exceptions", {
+          signal,
           params: { path, query: { offset } },
         }),
       ),
   });
   const members = useQuery({
-    queryKey: ["exception-members", id],
-    queryFn: () =>
+    queryKey: [...keys.business(id), "exception-members"],
+    queryFn: ({ signal }) =>
       result(
         api.GET("/api/v1/businesses/{business_id}/memberships", {
+          signal,
           params: { path },
         }),
       ),
   });
   const item = items.data?.find((x) => x.source_id === source);
   const history = useQuery({
-    queryKey: ["assign-history", id, source, before],
+    queryKey: [...keys.business(id), "assign-history", source, before],
     enabled: !!item,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       result(
         api.GET(
           "/api/v1/businesses/{business_id}/portfolio-exceptions/{kind}/{source_id}/assignment-history",
           {
+            signal,
             params: {
               path: { ...path, kind: item!.kind, source_id: source },
               query: { before },

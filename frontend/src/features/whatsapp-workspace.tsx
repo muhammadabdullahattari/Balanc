@@ -149,6 +149,9 @@ export function WhatsAppTwoWayPanel() {
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "wa-2way-messages"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "source-drafts"],
+      });
     },
   });
 
@@ -174,6 +177,9 @@ export function WhatsAppTwoWayPanel() {
       );
       void queryClient.invalidateQueries({
         queryKey: [...keys.business(b.id), "wa-2way-messages"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: [...keys.business(b.id), "source-drafts"],
       });
     },
   });
@@ -219,9 +225,7 @@ export function WhatsAppTwoWayPanel() {
           </p>
         </div>
         <Badge tone={statusQ.data?.mode === "live" ? "good" : "warning"}>
-          {statusQ.data?.mode === "live"
-            ? "Meta Cloud Live"
-            : "Sandbox Ready ($0)"}
+          {statusQ.data?.mode === "live" ? "Meta Cloud Live" : "Test Mode"}
         </Badge>
       </div>
 
@@ -230,17 +234,24 @@ export function WhatsAppTwoWayPanel() {
           Meta Webhook Callback URL: <code>{statusQ.data.webhook_url}</code> ·
           Verify token:{" "}
           <strong>
-            {statusQ.data.verify_token_configured ? "Configured" : "Sandbox"}
+            {statusQ.data.verify_token_configured ? "Configured" : "Test mode"}
           </strong>{" "}
           · HMAC Secret:{" "}
           <strong>
-            {statusQ.data.app_secret_configured ? "Configured" : "Sandbox"}
+            {statusQ.data.app_secret_configured ? "Configured" : "Test mode"}
           </strong>
         </p>
       )}
 
       <ErrorNotice
-        error={addBinding.error || sendDigestNow.error || simulateInbound.error}
+        error={
+          statusQ.error ||
+          bindingsQ.error ||
+          messagesQ.error ||
+          addBinding.error ||
+          sendDigestNow.error ||
+          simulateInbound.error
+        }
       />
 
       <div
@@ -272,7 +283,7 @@ export function WhatsAppTwoWayPanel() {
           >
             <Smartphone size={16} /> Bind Phone & Weekly Digest
           </h3>
-          <Field label="WhatsApp Number (E.164)">
+          <Field label="WhatsApp Number (international format)">
             <input
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
@@ -348,7 +359,7 @@ export function WhatsAppTwoWayPanel() {
               gap: "6px",
             }}
           >
-            <Sparkles size={16} /> 2-Way Sandbox Simulator
+            <Sparkles size={16} /> 2-Way Message Simulator
           </h3>
           <Field
             label="Sender Phone"
@@ -428,7 +439,7 @@ export function WhatsAppTwoWayPanel() {
               onClick={() => {
                 setSimType("text");
                 setSimBody(
-                  "Create draft invoice for Balanc Test Customer LLC for 25000 consulting",
+                  "Create draft invoice for LedgerPilot Test Customer LLC for 25000 consulting",
                 );
               }}
             >

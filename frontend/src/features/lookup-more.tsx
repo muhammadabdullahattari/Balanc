@@ -44,6 +44,7 @@ export function LookupMore({ resource }: { resource: Resource }) {
         the selection fields.
       </span>
       <Button
+        type="button"
         variant="secondary"
         busy={more.isPending}
         onClick={() => more.mutate()}

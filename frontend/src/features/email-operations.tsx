@@ -7,6 +7,7 @@ import {
   Field,
   Loading,
   Table,
+  humanize,
 } from "../components/ui";
 import { useAccess, useBusiness } from "./context";
 
@@ -171,7 +172,7 @@ export function EmailOperations() {
                       render: (j) => j.source.toUpperCase(),
                     },
                     { label: "Job ID", render: (j) => j.id },
-                    { label: "State", render: (j) => j.state },
+                    { label: "State", render: (j) => humanize(j.state) },
                     {
                       label: "Error Detail",
                       render: (j) => j.error_detail || "—",
@@ -198,7 +199,7 @@ export function EmailOperations() {
                   render: (job) =>
                     job.state === "sent"
                       ? "Accepted by mail server"
-                      : job.state,
+                      : humanize(job.state),
                 },
                 { label: "Attempts", render: (job) => job.attempts },
                 {
@@ -223,20 +224,20 @@ export function EmailOperations() {
                   feedback.mutate(new FormData(event.currentTarget));
                 }}
               >
-                <Field label="Email job ID">
-                  <input
-                    name="job"
-                    list="recent-email-jobs"
-                    required
-                    pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-                  />
-                  <datalist id="recent-email-jobs">
+                <Field label="Email job">
+                  <select name="job" required defaultValue="">
+                    <option value="">
+                      {eligible.length
+                        ? "Choose an email job"
+                        : "No eligible email jobs"}
+                    </option>
                     {eligible.map((job) => (
                       <option key={job.id} value={job.id}>
-                        {job.kind.replaceAll("_", " ")}
+                        {humanize(job.kind)} · {time(job.created_at)} (
+                        {job.id.slice(0, 8)})
                       </option>
                     ))}
-                  </datalist>
+                  </select>
                 </Field>
                 <Field label="Confirmed feedback">
                   <select name="kind">
@@ -248,7 +249,9 @@ export function EmailOperations() {
                   <input type="checkbox" required /> Suppress future workspace
                   email for this recipient
                 </label>
-                <Button busy={feedback.isPending}>Record feedback</Button>
+                <Button busy={feedback.isPending} disabled={!eligible.length}>
+                  Record feedback
+                </Button>
                 {feedback.isSuccess && (
                   <p role="status">
                     Feedback recorded. Future sends are suppressed.
@@ -267,7 +270,8 @@ export function EmailOperations() {
                     <option value="">Choose an active reviewer</option>
                     {reviewers.map((member) => (
                       <option key={member.user_id} value={member.user_id}>
-                        {member.user_id}
+                        {humanize(member.role)} ·{" "}
+                        {member.email || member.user_id}
                       </option>
                     ))}
                   </select>

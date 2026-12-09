@@ -192,7 +192,7 @@ export function LiveCloseReadinessCard({ periodId }: { periodId: string }) {
         </Button>
       </div>
 
-      <ErrorNotice error={live.error || execute.error} />
+      <ErrorNotice error={live.error} />
       {execResult && (
         <div className="info-callout" style={{ marginTop: "12px" }}>
           <p style={{ margin: 0 }}>
@@ -258,6 +258,7 @@ export function LiveCloseReadinessCard({ periodId }: { periodId: string }) {
         description="Run final schedule postings, lock the period against edits, and generate an Ed25519-signed close package."
         onClose={() => setDrawerOpen(false)}
       >
+        <ErrorNotice error={execute.error} />
         <form
           onSubmit={(e) => {
             e.preventDefault();
