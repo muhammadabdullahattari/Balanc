@@ -20,6 +20,7 @@ import {
   EyeOff,
 } from "lucide-react";
 import { ApiError, queryClient } from "../api/runtime";
+import { useT } from "../i18n";
 
 /**
  * The button pressed most recently. Several buttons often share one request
@@ -44,6 +45,7 @@ export function Button({
   variant?: "primary" | "secondary" | "ghost" | "danger";
 }) {
   const access = useAccess();
+  const { txNode } = useT();
   const id = useId();
   const wasBusy = useRef(false);
   const spinning = useRef(false);
@@ -74,7 +76,7 @@ export function Button({
       disabled={busy || props.disabled || forbidden}
       aria-busy={showSpinner || undefined}
     >
-      {showSpinner && <LoaderCircle className="spin" size={16} />} {children}
+      {showSpinner && <LoaderCircle className="spin" size={16} />} {txNode(children)}
     </button>
   );
 }
@@ -87,6 +89,7 @@ export function Field({
   children: ReactNode;
   hint?: string;
 }) {
+  const { tx } = useT();
   const labelId = useId();
   const hintId = useId();
   const controlId = useId();
@@ -101,7 +104,7 @@ export function Field({
   return (
     <div className="field">
       <label id={labelId} htmlFor={inputId}>
-        {label}
+        {tx(label)}
       </label>
       {Children.map(children, (child) => {
         // Formatter-inserted spaces would otherwise render as an extra grid row
@@ -127,7 +130,7 @@ export function Field({
               .join(" ") || undefined,
         });
       })}
-      {hint && <small id={hintId}>{hint}</small>}
+      {hint && <small id={hintId}>{tx(hint)}</small>}
     </div>
   );
 }
@@ -221,18 +224,20 @@ export function Empty({
   children?: ReactNode;
   action?: ReactNode;
 }) {
+  const { tx, txNode } = useT();
   return (
     <div className="empty">
       <span className="empty-icon">
         <Inbox size={25} />
       </span>
-      <h3>{title}</h3>
-      {children && <p>{children}</p>}
+      <h3>{tx(title)}</h3>
+      {children && <p>{txNode(children)}</p>}
       {action}
     </div>
   );
 }
 export function Loading() {
+  const { tx } = useT();
   return (
     <div role="status" className="loading">
       <div className="loading-lines" aria-hidden="true">
@@ -240,7 +245,7 @@ export function Loading() {
         <i />
         <i />
       </div>
-      <span className="sr-only">Loading your workspace…</span>
+      <span className="sr-only">{tx("Loading your workspace…")}</span>
     </div>
   );
 }
@@ -255,12 +260,13 @@ export function PageHeading({
   description: string;
   actions?: ReactNode;
 }) {
+  const { tx } = useT();
   return (
     <header className="page-heading">
       <div>
-        {eyebrow && <p className="eyebrow">{eyebrow}</p>}
-        <h1>{title}</h1>
-        <p className="muted">{description}</p>
+        {eyebrow && <p className="eyebrow">{tx(eyebrow)}</p>}
+        <h1>{tx(title)}</h1>
+        <p className="muted">{tx(description)}</p>
       </div>
       {actions && <div className="actions">{actions}</div>}
     </header>
@@ -279,6 +285,7 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const { tx } = useT();
   const id = useId();
   return (
     <Dialog.Root
@@ -290,11 +297,11 @@ export function Modal({
       <Dialog.Portal>
         <Dialog.Overlay className="modal-overlay" />
         <Dialog.Content className="modal" aria-describedby={id}>
-          <Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Description id={id}>{description}</Dialog.Description>
+          <Dialog.Title>{tx(title)}</Dialog.Title>
+          <Dialog.Description id={id}>{tx(description)}</Dialog.Description>
           <Dialog.Close
             className="icon-button modal-close"
-            aria-label="Close dialog"
+            aria-label={tx("Close dialog")}
           >
             <X size={20} />
           </Dialog.Close>
@@ -327,12 +334,13 @@ export function Badge({
   children: ReactNode;
   tone?: "neutral" | "good" | "warning" | "danger";
 }) {
+  const { tx, txNode } = useT();
   const shown =
     typeof children === "string" &&
     (/^[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+$/.test(children) ||
       /^[a-z]{3,}$/.test(children))
-      ? humanize(children)
-      : children;
+      ? tx(humanize(children))
+      : txNode(children);
   return <span className={`badge ${tone}`}>{shown}</span>;
 }
 export function SectionTabs({
@@ -348,8 +356,9 @@ export function SectionTabs({
   value: string;
   onChange: (value: string) => void;
 }) {
+  const { tx } = useT();
   return (
-    <div className="tabs" role="tablist" aria-label={label}>
+    <div className="tabs" role="tablist" aria-label={tx(label)}>
       {items.map(([key, text], index) => (
         <button
           type="button"
@@ -387,7 +396,7 @@ export function SectionTabs({
             onChange(items[next][0]);
           }}
         >
-          {text}
+          {tx(text)}
         </button>
       ))}
     </div>
@@ -416,15 +425,17 @@ export function Table<T>({
   caption: string;
   emptyText?: string;
 }) {
+  const { tx } = useT();
+  const tCaption = tx(caption);
   return (
     <div
       className="table-scroll"
       tabIndex={0}
       role="region"
-      aria-label={caption}
+      aria-label={tCaption}
     >
       <table>
-        <caption className="sr-only">{caption}</caption>
+        <caption className="sr-only">{tCaption}</caption>
         <thead>
           <tr>
             {columns.map((c) => (
@@ -433,7 +444,7 @@ export function Table<T>({
                 key={c.label}
                 className={numericColumn(c.label) ? "num" : undefined}
               >
-                {c.label}
+                {tx(c.label)}
               </th>
             ))}
           </tr>
@@ -442,7 +453,7 @@ export function Table<T>({
           {rows.length === 0 ? (
             <tr className="table-empty-row">
               <td colSpan={columns.length} className="table-empty-cell">
-                {emptyText}
+                {tx(emptyText)}
               </td>
             </tr>
           ) : (

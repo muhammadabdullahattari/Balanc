@@ -27,6 +27,7 @@ import {
   PageHeading,
 } from "../components/ui";
 import { today, useBusiness } from "./context";
+import { useT } from "../i18n";
 
 type InsightLocale = "en" | "ur" | "ur-Latn";
 
@@ -91,11 +92,11 @@ interface ExplainMonthPayload {
 
 export function Dashboard() {
   const b = useBusiness();
+  const { locale: insightLocale, setLocale: setInsightLocale } = useT();
   const day = today(b.timezone);
   const [start, setStart] = useState(day.slice(0, 7) + "-01");
   const [end, setEnd] = useState(day);
   const [bank, setBank] = useState("");
-  const [insightLocale, setInsightLocale] = useState<InsightLocale>("en");
   const [editingThreshold, setEditingThreshold] = useState(false);
   const [bufferInput, setBufferInput] = useState("");
   const [payrollInput, setPayrollInput] = useState("");

@@ -31,10 +31,12 @@ import {
   humanize,
 } from "../components/ui";
 import { useBusiness, useAccess } from "./context";
+import { useT } from "../i18n";
 import type { components } from "../api/generated/schema";
 export function Settings({ initialSection }: { initialSection?: string } = {}) {
   const b = useBusiness();
   const access = useAccess();
+  const { tx } = useT();
   const role = access?.role ?? "";
   const isOwner = role === "owner";
   const canManageTeam = role === "owner" || role === "accountant";
@@ -213,19 +215,20 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
           <>
             <h2>{b.name}</h2>
             <p className="muted">
-              Changes to accounting policy require an effective date and
-              authorized review.
+              {tx(
+                "Changes to accounting policy require an effective date and authorized review.",
+              )}
             </p>
             <dl className="review-summary">
-              <dt>Base currency</dt>
+              <dt>{tx("Base currency")}</dt>
               <dd>{b.currency}</dd>
-              <dt>Accounting basis</dt>
-              <dd>{humanize(b.basis)}</dd>
-              <dt>Timezone</dt>
+              <dt>{tx("Accounting basis")}</dt>
+              <dd>{tx(humanize(b.basis))}</dd>
+              <dt>{tx("Timezone")}</dt>
               <dd>{formatTimezoneWithOffset(b.timezone)}</dd>
-              <dt>Jurisdiction</dt>
+              <dt>{tx("Jurisdiction")}</dt>
               <dd>{b.jurisdiction}</dd>
-              <dt>Fiscal year starts</dt>
+              <dt>{tx("Fiscal year starts")}</dt>
               <dd>
                 {new Date(
                   Date.UTC(2026, Math.max(0, (b.fiscal_month || 1) - 1), 1),
@@ -239,7 +242,7 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
         )}
         {section === "team" && (
           <>
-            <h2>The right people. The right access.</h2>
+            <h2>{tx("The right people. The right access.")}</h2>
             {/* All active members can view the team directory */}
             <ErrorNotice error={invite.error || togglePosting.error} />
             {members.isError && !members.data && (
@@ -307,7 +310,7 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
                   invite.mutate(e.currentTarget);
                 }}
               >
-                <h3>Invite a teammate</h3>
+                <h3>{tx("Invite a teammate")}</h3>
                 <div className="form-grid">
                   <Field label="Email">
                     <input name="email" type="email" required />
@@ -397,8 +400,8 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
         )}
         {section === "security" && (
           <>
-            <h2>Keep your workspace protected.</h2>
-            <h3>Google account sign-in</h3>
+            <h2>{tx("Keep your workspace protected.")}</h2>
+            <h3>{tx("Google account sign-in")}</h3>
             {isGoogleLinked ? (
               <div className="info-callout" role="status">
                 <p>
@@ -420,7 +423,7 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
             )}
 
             <p className="muted">
-              Signing out everywhere revokes all your active sessions.
+              {tx("Signing out everywhere revokes all your active sessions.")}
             </p>
             <ErrorNotice error={logoutAll.error} />
             <Button
@@ -446,7 +449,7 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
           <>
             <RetentionControls />
             <AuditShares />
-            <h2>Your data, with a clear process.</h2>
+            <h2>{tx("Your data, with a clear process.")}</h2>
             <p className="muted">
               Requests are reviewed independently. Accounting retention and
               legal holds may apply; submitting a request does not erase

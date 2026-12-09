@@ -9,6 +9,7 @@ import {
 import { en, type TranslationKey } from "./en";
 import { ur } from "./ur";
 import { urLatn } from "./ur-Latn";
+import { translatePhrase } from "./phrases";
 
 export type AppLocale = "en" | "ur" | "ur-Latn";
 
@@ -23,6 +24,8 @@ type LocaleContextValue = {
   dir: "ltr" | "rtl";
   setLocale: (next: AppLocale) => void;
   t: (key: TranslationKey) => string;
+  tx: (text: string) => string;
+  txNode: (node: ReactNode) => ReactNode;
 };
 
 const LocaleContext = createContext<LocaleContextValue>({
@@ -30,6 +33,8 @@ const LocaleContext = createContext<LocaleContextValue>({
   dir: "ltr",
   setLocale: () => {},
   t: (key) => en[key],
+  tx: (text) => text,
+  txNode: (node) => node,
 });
 
 export function LocaleProvider({
@@ -89,8 +94,31 @@ export function LocaleProvider({
     [locale],
   );
 
+  const tx = useCallback(
+    (text: string) => translatePhrase(locale, text),
+    [locale],
+  );
+
+  const txNode = useCallback(
+    (node: ReactNode): ReactNode => {
+      if (locale === "en" || node == null || typeof node === "boolean") {
+        return node;
+      }
+      if (typeof node === "string") {
+        return translatePhrase(locale, node);
+      }
+      if (Array.isArray(node)) {
+        return node.map((item) =>
+          typeof item === "string" ? translatePhrase(locale, item) : item,
+        );
+      }
+      return node;
+    },
+    [locale],
+  );
+
   return (
-    <LocaleContext.Provider value={{ locale, dir, setLocale, t }}>
+    <LocaleContext.Provider value={{ locale, dir, setLocale, t, tx, txNode }}>
       {children}
     </LocaleContext.Provider>
   );

@@ -595,7 +595,7 @@ function Workspace() {
       void queryClient.invalidateQueries({ queryKey: keys.businesses });
     }
   }, [businessId, membership.error]);
-  const { locale, setLocale } = useT();
+  const { locale, setLocale, tx } = useT();
   const saveLocale = useMutation({
     mutationFn: (next: AppLocale) =>
       result(
@@ -603,6 +603,13 @@ function Workspace() {
           body: { preferred_locale: next },
         }),
       ),
+    onSuccess: (_data, next) => {
+      queryClient.setQueryData(
+        keys.session,
+        (prev: Record<string, unknown> | null | undefined) =>
+          prev ? { ...prev, preferred_locale: next } : prev,
+      );
+    },
   });
   const handleLocaleChange = (next: AppLocale) => {
     setLocale(next);
@@ -665,8 +672,8 @@ function Workspace() {
           ? "Choose a workspace"
           : pageLabel(location.pathname);
   useEffect(() => {
-    document.title = pageTitle + " · LedgerPilot";
-  }, [pageTitle]);
+    document.title = tx(pageTitle) + " · LedgerPilot";
+  }, [pageTitle, tx]);
   if (isPublicUpload) {
     const token = decodeURIComponent(
       location.pathname.slice("/upload/".length),
@@ -752,7 +759,7 @@ function Workspace() {
       <BusinessContext.Provider key={business.data.id} value={business.data}>
         <div className="app-layout">
           <a href="#main-content" className="skip-link">
-            Skip to content
+            {tx("Skip to content")}
           </a>
           {mobile && (
             <button
@@ -799,11 +806,11 @@ function Workspace() {
               </span>
               <span>
                 <strong>{business.data.name}</strong>
-                <small>Business workspace</small>
+                <small>{tx("Business workspace")}</small>
               </span>
               <ChevronDown size={16} />
             </button>
-            <span className="nav-label">WORKSPACE</span>
+            <span className="nav-label">{tx("WORKSPACE")}</span>
             <nav>
               {[
                 {
@@ -880,7 +887,7 @@ function Workspace() {
                           {...prefetchProps(path)}
                         >
                           <n.icon size={18} />
-                          {n.label}
+                          {tx(n.label)}
                         </NavLink>
                       );
                     })
@@ -895,7 +902,7 @@ function Workspace() {
                       }
                     >
                       <summary>
-                        {group.title}
+                        {tx(group.title)}
                         <ChevronDown size={14} />
                       </summary>
                       {group.paths.map((path) => {
@@ -908,7 +915,7 @@ function Workspace() {
                             {...prefetchProps(path)}
                           >
                             <n.icon size={18} />
-                            {n.label}
+                            {tx(n.label)}
                           </NavLink>
                         );
                       })}
@@ -924,7 +931,7 @@ function Workspace() {
                 {...prefetchProps("/settings")}
               >
                 <SettingsIcon size={18} />
-                Settings
+                {tx("Settings")}
               </NavLink>
             </div>
           </aside>
@@ -934,22 +941,22 @@ function Workspace() {
                 <button
                   className="icon-button mobile-only"
                   ref={menuRef}
-                  aria-label="Open navigation"
+                  aria-label={tx("Open navigation")}
                   aria-expanded={mobile}
                   aria-controls="workspace-navigation"
                   onClick={() => setMobile(true)}
                 >
                   <Menu size={21} />
                 </button>
-                <span>Workspace</span>
+                <span>{tx("Workspace")}</span>
                 <span className="divider">/</span>
-                <strong>{pageLabel(location.pathname)}</strong>
+                <strong>{tx(pageLabel(location.pathname))}</strong>
               </div>
               <div className="header-actions">
                 <button
                   type="button"
                   className="command-palette-trigger"
-                  aria-label="Jump to… Ctrl+K"
+                  aria-label={`${tx("Jump to…")} Ctrl+K`}
                   onClick={() => {
                     setPaletteOpen(true);
                     setPaletteQuery("");
@@ -957,14 +964,14 @@ function Workspace() {
                   }}
                 >
                   <SearchIcon size={15} />
-                  <span>Jump to…</span>
+                  <span>{tx("Jump to…")}</span>
                   <kbd>Ctrl+K</kbd>
                 </button>
                 <NavLink
                   to="/search"
                   className="icon-button"
-                  aria-label="Search records"
-                  title="Search records"
+                  aria-label={tx("Search records")}
+                  title={tx("Search records")}
                 >
                   <FileSearch size={18} />
                 </NavLink>
@@ -975,7 +982,7 @@ function Workspace() {
                     onClick={() => void pwa.promptInstall()}
                   >
                     <Download size={15} />
-                    Install app
+                    {tx("Install app")}
                   </button>
                 )}
                 <select
@@ -1006,7 +1013,7 @@ function Workspace() {
                 </span>
                 <button
                   className="icon-button"
-                  aria-label="Sign out"
+                  aria-label={tx("Sign out")}
                   disabled={logout.isPending}
                   onClick={() => logout.mutate()}
                 >
@@ -1280,8 +1287,8 @@ function Workspace() {
                       path="*"
                       element={
                         <section className="empty">
-                          <h1>This page isn’t here.</h1>
-                          <NavLink to="/">Back to overview</NavLink>
+                          <h1>{tx("This page isn’t here.")}</h1>
+                          <NavLink to="/">{tx("Back to overview")}</NavLink>
                         </section>
                       }
                     />
@@ -1289,7 +1296,7 @@ function Workspace() {
                 </ViewErrorBoundary>
               </Suspense>
               <footer className="workspace-footer">
-                <span>LedgerPilot · Your finance office</span>
+                <span>LedgerPilot · {tx("Your finance office")}</span>
                 <span>
                   {business.data.currency} · {business.data.timezone}
                 </span>
@@ -1499,7 +1506,9 @@ function Workspace() {
                         <input
                           type="search"
                           aria-label="Filter workspace commands"
-                          placeholder="Jump to any view or action (e.g. Supplier payments, WhatsApp, Reconciliation)…"
+                          placeholder={tx(
+                            "Jump to any view or action (e.g. Supplier payments, WhatsApp, Reconciliation)…",
+                          )}
                           value={paletteQuery}
                           autoFocus
                           onChange={(e) => {
@@ -1540,7 +1549,7 @@ function Workspace() {
                         >
                           {paletteItems.length === 0 ? (
                             <p className="muted" style={{ padding: "12px" }}>
-                              No matching workspace views or commands.
+                              {tx("No matching workspace views or commands.")}
                             </p>
                           ) : (
                             paletteItems.map((item, idx) => (
@@ -1556,8 +1565,8 @@ function Workspace() {
                                   item.run();
                                 }}
                               >
-                                <span>{item.label}</span>
-                                <small>{item.hint}</small>
+                                <span>{tx(item.label)}</span>
+                                <small>{tx(item.hint)}</small>
                               </button>
                             ))
                           )}

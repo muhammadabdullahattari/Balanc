@@ -25,6 +25,7 @@ import {
   plural,
 } from "../components/ui";
 import { useAccess, useBusiness } from "./context";
+import { useT } from "../i18n";
 import { FeedAccountSelect } from "./feed-account-select";
 
 function humanize(value: string | null | undefined): string {
@@ -240,6 +241,7 @@ export function MultichannelReminders({
   showReminderDispatch?: boolean;
 } = {}) {
   const b = useBusiness();
+  const { tx } = useT();
   const path = { business_id: b.id };
   const [targetKind, setTargetKind] = useState<
     "bill" | "invoice" | "evidence" | "approval"
@@ -466,20 +468,24 @@ export function MultichannelReminders({
     <div className="stack">
       <div className="panel">
         <h2>
-          {channelFilter === "whatsapp"
-            ? "WhatsApp connection"
-            : channelFilter === "slack"
-              ? "Slack connection"
-              : "Reminders"}
+          {tx(
+            channelFilter === "whatsapp"
+              ? "WhatsApp connection"
+              : channelFilter === "slack"
+                ? "Slack connection"
+                : "Reminders",
+          )}
         </h2>
         <p className="muted">
-          {channelFilter === "whatsapp"
-            ? "Connect your WhatsApp Business account independently. Send and track reminders anytime from the Reminders tab."
-            : channelFilter === "slack"
-              ? "Connect your Slack workspace independently. Send and track finance alerts anytime from the Reminders tab."
-              : showConnections
-                ? "Connect WhatsApp and Slack separately below, then send reminders for missing receipts, overdue bills, or pending approvals. Email backup is always enabled."
-                : "Send reminders for missing receipts, overdue bills, or pending approvals across WhatsApp, Slack, and Email. Manage channel connections in the WhatsApp and Slack tabs."}
+          {tx(
+            channelFilter === "whatsapp"
+              ? "Connect your WhatsApp Business account independently. Send and track reminders anytime from the Reminders tab."
+              : channelFilter === "slack"
+                ? "Connect your Slack workspace independently. Send and track finance alerts anytime from the Reminders tab."
+                : showConnections
+                  ? "Connect WhatsApp and Slack separately below, then send reminders for missing receipts, overdue bills, or pending approvals. Email backup is always enabled."
+                  : "Send reminders for missing receipts, overdue bills, or pending approvals across WhatsApp, Slack, and Email. Manage channel connections in the WhatsApp and Slack tabs.",
+          )}
         </p>
         <div className="p3-badge-row">
           {showWhatsappBadge && (
@@ -498,7 +504,7 @@ export function MultichannelReminders({
 
       {showWhatsapp && (
         <div className="panel">
-          <h3>Connect WhatsApp</h3>
+          <h3>{tx("Connect WhatsApp")}</h3>
           {cs?.whatsapp_mode === "platform_default" ? (
             <>
               <p className="notice" role="status" style={{ marginBottom: "12px" }}>
@@ -815,10 +821,11 @@ export function MultichannelReminders({
       {showReminderDispatch && (
         <>
           <div className="panel">
-            <h3>Send a reminder</h3>
+            <h3>{tx("Send a reminder")}</h3>
         <p className="muted">
-          Pick an open bill or invoice (or describe what you are chasing), then
-          choose where to send the reminder.
+          {tx(
+            "Pick an open bill or invoice (or describe what you are chasing), then choose where to send the reminder.",
+          )}
         </p>
         <ErrorNotice error={dispatchMutation.error} />
         <div className="form-grid">
@@ -1173,6 +1180,7 @@ export function MultichannelReminders({
 
 export function SupplierPortalConnectors() {
   const b = useBusiness();
+  const { tx } = useT();
   const path = { business_id: b.id };
   const [vendorName, setVendorName] = useState("");
   const [portalKind, setPortalKind] = useState<
@@ -1352,19 +1360,18 @@ export function SupplierPortalConnectors() {
     <div className="stack">
       <div className="panel">
         <p className="muted">
-          Connect your suppliers' billing portals (utilities, telecom, software
-          and cloud providers) so their invoices are fetched automatically and
-          turned into draft bills for you to review. Your logins are stored
-          securely.
+          {tx(
+            "Connect your suppliers' billing portals (utilities, telecom, software and cloud providers) so their invoices are fetched automatically and turned into draft bills for you to review. Your logins are stored securely.",
+          )}
         </p>
       </div>
 
       <div className="panel">
-        <h3>Connect a supplier portal</h3>
+        <h3>{tx("Connect a supplier portal")}</h3>
         <p className="muted">
-          Enter the login of a view-only billing user at your supplier. If the
-          portal asks for a two-step verification code, add its setup key too.
-          Tip: use a quick fill below to start.
+          {tx(
+            "Enter the login of a view-only billing user at your supplier. If the portal asks for a two-step verification code, add its setup key too. Tip: use a quick fill below to start.",
+          )}
         </p>
         <div
           className="p3-actions-row"

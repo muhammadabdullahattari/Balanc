@@ -5094,9 +5094,28 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   font-family:
     "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Segoe UI", system-ui, sans-serif;
 }
+[dir="rtl"] body {
+  line-height: 1.7;
+}
+[dir="rtl"] h1,
+[dir="rtl"] h2,
+[dir="rtl"] h3 {
+  letter-spacing: 0;
+  line-height: 1.45;
+}
 [dir="rtl"] .sidebar {
   border-inline-end: 1px solid var(--line);
   border-inline-start: none;
+}
+[dir="rtl"] .workspace {
+  background: linear-gradient(
+    270deg,
+    transparent 0 20px,
+    var(--margin-rule) 20px 21px,
+    transparent 21px 25px,
+    var(--margin-rule) 25px 26px,
+    transparent 26px
+  );
 }
 [dir="rtl"] table th,
 [dir="rtl"] table td {
