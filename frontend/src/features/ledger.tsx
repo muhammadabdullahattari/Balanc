@@ -202,7 +202,7 @@ export function Ledger() {
         title="General ledger"
         description="Follow posted entries back to their journal, approval and source."
         actions={
-          <>
+          <div className="actions" data-help-id="ledger-actions">
             <select
               aria-label="Quarter auditor pack period"
               value={selectedQuarter}
@@ -234,7 +234,7 @@ export function Ledger() {
             >
               Export evidence pack
             </Button>
-          </>
+          </div>
         }
       />
       <div className="filterbar">

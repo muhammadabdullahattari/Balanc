@@ -56,6 +56,7 @@ describe("Pilo animated helper widget", () => {
       data: {
         route: "/sales",
         suggestions: ["How do I create a sales invoice?"],
+        quick_tour_title: "Sales & Invoices",
         quick_tour: [
           {
             target: "trade-new-document",
@@ -91,6 +92,7 @@ describe("Pilo animated helper widget", () => {
             body: "Use Ctrl+K to jump between pages.",
           },
         ],
+        tour_title: "Sales & Invoices",
         sources: ["sales-invoices"],
         mood: "happy",
         grounded: true,
@@ -120,23 +122,23 @@ describe("Pilo animated helper widget", () => {
       expect(
         screen.getByText("Use Sales to create and post customer invoices."),
       ).toBeInTheDocument();
-      expect(screen.getByText("Show me step by step")).toBeInTheDocument();
+      expect(screen.getByText("Guide me: Sales & Invoices (2)")).toBeInTheDocument();
     });
     expect(postSpy).toHaveBeenCalled();
 
     // Launch spotlight walkthrough
-    fireEvent.click(screen.getByText("Show me step by step"));
+    fireEvent.click(screen.getByText("Guide me: Sales & Invoices (2)"));
 
     await waitFor(() => {
       expect(screen.getByText("Create a sales invoice")).toBeInTheDocument();
-      expect(screen.getByText("Step 1 / 2")).toBeInTheDocument();
+      expect(screen.getByText("Sales & Invoices · Step 1 / 2")).toBeInTheDocument();
     });
 
     // Advance to step 2 and finish
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     await waitFor(() => {
       expect(screen.getByText("Quick jump anywhere")).toBeInTheDocument();
-      expect(screen.getByText("Step 2 / 2")).toBeInTheDocument();
+      expect(screen.getByText("Sales & Invoices · Step 2 / 2")).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Done/i }));

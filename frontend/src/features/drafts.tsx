@@ -95,7 +95,7 @@ export function Drafts() {
         description="Review prepared source documents before issuing or voiding them."
       />
       <ErrorNotice error={rows.error} />
-      <section className="panel">
+      <section className="panel" data-help-id="drafts-panel">
         {rows.data?.items.length ? (
           <Table
             caption="Prepared document drafts"

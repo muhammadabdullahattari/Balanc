@@ -275,7 +275,7 @@ export function FinancialAudit() {
       />
 
       <div className="dashboard-grid">
-        <section className="panel settings-section">
+        <section className="panel settings-section" data-help-id="audit-run">
           <h2>Run a financial check</h2>
           <p className="muted">
             Every calculation is checked directly against your posted ledger,

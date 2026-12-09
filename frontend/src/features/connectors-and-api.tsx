@@ -379,7 +379,10 @@ export function ConnectorsAndApi({
         connectors.isPending ? (
           <Loading />
         ) : (
-          <div style={{ display: "grid", gap: "18px" }}>
+          <div
+            style={{ display: "grid", gap: "18px" }}
+            data-help-id="connectors-panel"
+          >
             <section className="panel">
               <h2>Forward supplier bills by email</h2>
               <p className="muted">

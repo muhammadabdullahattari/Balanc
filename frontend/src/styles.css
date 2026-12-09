@@ -7169,3 +7169,31 @@ body::before {
     transition: none !important;
   }
 }
+
+.pilo-tour-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+
+.pilo-tour-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--line);
+  transition: width 160ms var(--ease), background 160ms var(--ease);
+}
+
+.pilo-tour-dot.is-done {
+  background: rgba(240, 180, 60, 0.72);
+}
+
+.pilo-tour-dot.is-active {
+  width: 20px;
+  background: #6b1d28;
+}
+
+:root[data-theme="dark"] .pilo-tour-dot.is-active {
+  background: #f0b43c;
+}

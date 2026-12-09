@@ -1219,6 +1219,7 @@ export function AICopilotHub({
         role="tabpanel"
         aria-labelledby={`ai-assistant-tabs-${tab}`}
         className="tab-panel"
+        data-help-id="ai-hub-workspace"
       >
       {tab === "w0-evidence" && (
         <div className="stack">

@@ -210,25 +210,27 @@ export function Settings({ initialSection }: { initialSection?: string } = {}) {
         title="Workspace settings"
         description="Manage your accounting context, team access and privacy requests."
       />
-      <SectionTabs
-        id="settings"
-        label="Settings sections"
-        value={section}
-        onChange={setSection}
-        items={[
-          ["business", "Business"],
-          ["team", "Team"],
-          ["permissions", "Permissions"],
-          ["billing", "Billing"],
-          ["integrations", "Integrations"],
-          ["whatsapp", "WhatsApp"],
-          ["slack", "Slack"],
-          ["reminders", "Reminders"],
-          ["suppliers", "Suppliers"],
-          ["security", "Security"],
-          ["privacy", "Privacy"],
-        ]}
-      />
+      <div data-help-id="settings-tabs">
+        <SectionTabs
+          id="settings"
+          label="Settings sections"
+          value={section}
+          onChange={setSection}
+          items={[
+            ["business", "Business"],
+            ["team", "Team"],
+            ["permissions", "Permissions"],
+            ["billing", "Billing"],
+            ["integrations", "Integrations"],
+            ["whatsapp", "WhatsApp"],
+            ["slack", "Slack"],
+            ["reminders", "Reminders"],
+            ["suppliers", "Suppliers"],
+            ["security", "Security"],
+            ["privacy", "Privacy"],
+          ]}
+        />
+      </div>
       <section
         className="panel settings-section"
         id="settings-panel"

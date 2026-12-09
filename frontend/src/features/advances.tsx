@@ -193,7 +193,7 @@ export function Advances() {
           <Empty title="No advances recorded." />
         )}
       </section>
-      <section className="panel settings-section">
+      <section className="panel settings-section" data-help-id="advances-form">
         <h2>{selected ? "Apply an advance" : "Record an advance"}</h2>
         <form
           onSubmit={(e) => {

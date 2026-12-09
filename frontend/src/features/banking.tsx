@@ -289,7 +289,7 @@ export function Banking() {
           </Button>
         }
       />
-      <div className="filterbar">
+      <div className="filterbar" data-help-id="banking-account-select">
         <Field label="Bank or card account">
           <select
             value={bank}

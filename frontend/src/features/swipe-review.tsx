@@ -213,26 +213,28 @@ export function SwipeReview() {
   const confidence = current ? Math.round(Number(current.confidence) * 100) : 0;
   return (
     <>
-      <PageHeading
-        eyebrow="BANKING & REVIEW"
-        title="Quick transaction review"
-        description="Approve suggested categories one transaction at a time, with the double-entry preview beside each one."
-        actions={
-          <>
-            <Badge tone={remaining ? "warning" : "good"}>
-              {remaining} remaining
-            </Badge>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => navigate("/capture")}
-            >
-              <Camera size={16} />
-              Snap receipt
-            </Button>
-          </>
-        }
-      />
+      <div data-help-id="review-workspace">
+        <PageHeading
+          eyebrow="BANKING & REVIEW"
+          title="Quick transaction review"
+          description="Approve suggested categories one transaction at a time, with the double-entry preview beside each one."
+          actions={
+            <>
+              <Badge tone={remaining ? "warning" : "good"}>
+                {remaining} remaining
+              </Badge>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => navigate("/capture")}
+              >
+                <Camera size={16} />
+                Snap receipt
+              </Button>
+            </>
+          }
+        />
+      </div>
 
       <ErrorNotice
         error={

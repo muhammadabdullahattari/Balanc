@@ -209,17 +209,19 @@ export function TaxReturns() {
         title="Regional tax & VAT returns"
         description="Pakistan (FBR / SRB / PRA / KPRA / BRA / WHT Sec 153), UAE FTA VAT 201, and KSA ZATCA returns with Phase-1/2 QR & UBL XML."
       />
-      <SectionTabs
-        id="tax-tabs"
-        label="Tax views"
-        value={tab}
-        onChange={setTab}
-        items={[
-          ["returns", "Statutory returns"],
-          ["calendar", "Filing calendar"],
-          ["zatca", "KSA ZATCA e-Invoice QR"],
-        ]}
-      />
+      <div data-help-id="tax-panel">
+        <SectionTabs
+          id="tax-tabs"
+          label="Tax views"
+          value={tab}
+          onChange={setTab}
+          items={[
+            ["returns", "Statutory returns"],
+            ["calendar", "Filing calendar"],
+            ["zatca", "KSA ZATCA e-Invoice QR"],
+          ]}
+        />
+      </div>
       <ErrorNotice
         error={
           ret.error ||

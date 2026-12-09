@@ -821,6 +821,7 @@ function Workspace() {
             </div>
             <button
               className="business-switch"
+              data-help-id="nav-workspace-switcher"
               onClick={async () => {
                 await queryClient.cancelQueries({
                   queryKey: keys.business(businessId),

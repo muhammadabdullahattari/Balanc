@@ -112,7 +112,7 @@ export function Openings() {
           fileError
         }
       />
-      <section className="panel settings-section">
+      <section className="panel settings-section" data-help-id="openings-import">
         <h2>Accountant-reviewed opening import</h2>
         <p className="muted">
           Opening imports require books with no posted journals. CSV columns:

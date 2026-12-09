@@ -175,7 +175,11 @@ export function Inventory() {
         title="Inventory & low-stock alerts"
         description="Track on-hand units, FIFO valuation, reorder points, and draft supplier purchase orders in one click."
         actions={
-          <Button type="button" onClick={() => setAddOpen(true)}>
+          <Button
+            type="button"
+            data-help-id="inventory-add-btn"
+            onClick={() => setAddOpen(true)}
+          >
             <Plus size={16} /> Add SKU
           </Button>
         }
@@ -231,7 +235,7 @@ export function Inventory() {
         </section>
       )}
 
-      <section className="panel">
+      <section className="panel" data-help-id="inventory-panel">
         {summary.isPending ? (
           <Loading />
         ) : items.length === 0 ? (

@@ -335,6 +335,7 @@ export function Accounts() {
           <>
             <Button
               variant="secondary"
+              data-help-id="accounts-ai-btn"
               onClick={() => {
                 createMany.reset();
                 setAiOpen(true);
@@ -344,6 +345,7 @@ export function Accounts() {
               Create with AI
             </Button>
             <Button
+              data-help-id="accounts-new-btn"
               onClick={() => {
                 create.reset();
                 setKind("asset");
@@ -363,7 +365,7 @@ export function Accounts() {
           void accounts.refetch();
         }}
       />
-      <section className="panel">
+      <section className="panel" data-help-id="accounts-table">
         {accounts.isPending ? (
           <Loading />
         ) : accounts.data?.items.length ? (
@@ -694,6 +696,7 @@ export function People() {
         description="Keep your customers, suppliers, lenders and borrowers in one place."
         actions={
           <Button
+            data-help-id="contacts-add-btn"
             onClick={() => {
               create.reset();
               setContact(emptyContact);
@@ -706,7 +709,7 @@ export function People() {
         }
       />
       <ErrorNotice error={people.error} />
-      <section className="panel">
+      <section className="panel" data-help-id="contacts-table">
         {people.isPending ? (
           <Loading />
         ) : people.data?.items.length ? (

@@ -10064,6 +10064,14 @@
             "title": "Current Route",
             "type": "string"
           },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/HelperHistoryTurnIn"
+            },
+            "maxItems": 6,
+            "title": "History",
+            "type": "array"
+          },
           "locale": {
             "default": "en",
             "enum": [
@@ -10136,6 +10144,11 @@
             "title": "Tour",
             "type": "array"
           },
+          "tour_title": {
+            "default": "",
+            "title": "Tour Title",
+            "type": "string"
+          },
           "used_llm": {
             "default": false,
             "title": "Used Llm",
@@ -10146,6 +10159,30 @@
           "answer"
         ],
         "title": "HelperAskOut",
+        "type": "object"
+      },
+      "HelperHistoryTurnIn": {
+        "properties": {
+          "role": {
+            "enum": [
+              "user",
+              "pilo"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "text"
+        ],
+        "title": "HelperHistoryTurnIn",
         "type": "object"
       },
       "HelperLinkOut": {
@@ -10174,6 +10211,11 @@
             },
             "title": "Quick Tour",
             "type": "array"
+          },
+          "quick_tour_title": {
+            "default": "",
+            "title": "Quick Tour Title",
+            "type": "string"
           },
           "route": {
             "title": "Route",
@@ -64696,7 +64738,7 @@
     },
     "/api/v1/businesses/{business_id}/helper/ask": {
       "post": {
-        "description": "Answer an app-usage question grounded strictly in LedgerPilot's Help Knowledge Base.",
+        "description": "Answer an app-usage question grounded strictly in LedgerPilot's whole-app Help Knowledge Base.",
         "operationId": "ask_helper_api_v1_businesses__business_id__helper_ask_post",
         "parameters": [
           {

@@ -354,7 +354,10 @@ export function ReceiptCapture() {
       )}
       <ErrorNotice error={captureMutation.error} />
 
-      <section className="panel panel-pad capture-panel">
+      <section
+        className="panel panel-pad capture-panel"
+        data-help-id="capture-upload"
+      >
         <div className="capture-head">
           <div>
             <h2>Capture a receipt</h2>

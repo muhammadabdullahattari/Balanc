@@ -3564,7 +3564,7 @@ export interface paths {
         put?: never;
         /**
          * Ask Helper
-         * @description Answer an app-usage question grounded strictly in LedgerPilot's Help Knowledge Base.
+         * @description Answer an app-usage question grounded strictly in LedgerPilot's whole-app Help Knowledge Base.
          */
         post: operations["ask_helper_api_v1_businesses__business_id__helper_ask_post"];
         delete?: never;
@@ -12034,6 +12034,8 @@ export interface components {
              * @default /
              */
             current_route: string;
+            /** History */
+            history?: components["schemas"]["HelperHistoryTurnIn"][];
             /**
              * Locale
              * @default en
@@ -12067,10 +12069,25 @@ export interface components {
             /** Tour */
             tour?: components["schemas"]["HelperTourStepOut"][];
             /**
+             * Tour Title
+             * @default
+             */
+            tour_title: string;
+            /**
              * Used Llm
              * @default false
              */
             used_llm: boolean;
+        };
+        /** HelperHistoryTurnIn */
+        HelperHistoryTurnIn: {
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "pilo";
+            /** Text */
+            text: string;
         };
         /** HelperLinkOut */
         HelperLinkOut: {
@@ -12083,6 +12100,11 @@ export interface components {
         HelperSuggestionsOut: {
             /** Quick Tour */
             quick_tour?: components["schemas"]["HelperTourStepOut"][];
+            /**
+             * Quick Tour Title
+             * @default
+             */
+            quick_tour_title: string;
             /** Route */
             route: string;
             /** Suggestions */

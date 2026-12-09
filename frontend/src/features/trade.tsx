@@ -354,25 +354,27 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
           </Button>
         }
       />
-      <SectionTabs
-        id={`trade-${kind}`}
-        label={kind === "invoice" ? "Sales sections" : "Purchases sections"}
-        value={tradeTab}
-        onChange={setTradeTab}
-        items={
-          kind === "invoice"
-            ? [
-                ["documents", "Invoices & credits"],
-                ["payment-links", "Payment links"],
-                ["estimates", "Estimates & quotes"],
-                ["recurring", "Recurring schedules"],
-              ]
-            : [
-                ["documents", "Supplier bills"],
-                ["payment-runs", "Payment runs"],
-              ]
-        }
-      />
+      <div data-help-id="trade-tabs">
+        <SectionTabs
+          id={`trade-${kind}`}
+          label={kind === "invoice" ? "Sales sections" : "Purchases sections"}
+          value={tradeTab}
+          onChange={setTradeTab}
+          items={
+            kind === "invoice"
+              ? [
+                  ["documents", "Invoices & credits"],
+                  ["payment-links", "Payment links"],
+                  ["estimates", "Estimates & quotes"],
+                  ["recurring", "Recurring schedules"],
+                ]
+              : [
+                  ["documents", "Supplier bills"],
+                  ["payment-runs", "Payment runs"],
+                ]
+          }
+        />
+      </div>
       {kind === "bill" && <FraudShieldBanner />}
       <div
         id={`trade-${kind}-panel`}

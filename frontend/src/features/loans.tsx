@@ -132,6 +132,7 @@ export function Loans() {
         description="Track borrowing and lending, with principal and interest recorded separately."
         actions={
           <Button
+            data-help-id="loans-add-btn"
             onClick={() => {
               setSchedule([]);
               setLoanDirection("payable");
@@ -145,7 +146,7 @@ export function Loans() {
         }
       />
       <ErrorNotice error={loans.error || accounts.error || parties.error} />
-      <section className="panel">
+      <section className="panel" data-help-id="loans-panel">
         {loans.isPending ? (
           <Loading />
         ) : loans.data?.items.length ? (

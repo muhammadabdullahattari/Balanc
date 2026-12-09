@@ -178,7 +178,10 @@ export function Projects() {
         description="Attribute posted ledger lines to a customer project and review costs before invoicing."
         actions={
           writer && (
-            <Button onClick={() => open({ kind: "create" })}>
+            <Button
+              data-help-id="projects-add-btn"
+              onClick={() => open({ kind: "create" })}
+            >
               New project
             </Button>
           )

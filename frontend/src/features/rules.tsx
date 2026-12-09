@@ -272,7 +272,7 @@ export function Rules() {
           <Empty title="Build your first review rule." />
         )}
       </section>
-      <section className="panel settings-section">
+      <section className="panel settings-section" data-help-id="rules-create">
         <h2>Create a rule</h2>
         <form
           onSubmit={(e) => {

@@ -379,6 +379,7 @@ export function AutonomousOffice() {
         role="tabpanel"
         aria-labelledby={`autonomous-${tab}`}
         className="tab-panel"
+        data-help-id="autonomous-office-panel"
       >
         {tab === "schedules" ? (
           <div className="card-grid">

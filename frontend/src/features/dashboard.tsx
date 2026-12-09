@@ -217,16 +217,18 @@ export function Dashboard() {
     <>
       <LookupMore resource="accounts" />
       <LookupMore resource="parties" />
-      <PageHeading
-        eyebrow="THE BIG PICTURE"
-        title="Financial overview"
-        description={`Review cash, open balances and financial activity for ${b.name}.`}
-        actions={
-          <Link className="button primary" to="/sales">
-            Create an invoice <ArrowUpRight size={16} />
-          </Link>
-        }
-      />
+      <div data-help-id="dashboard-overview">
+        <PageHeading
+          eyebrow="THE BIG PICTURE"
+          title="Financial overview"
+          description={`Review cash, open balances and financial activity for ${b.name}.`}
+          actions={
+            <Link className="button primary" to="/sales">
+              Create an invoice <ArrowUpRight size={16} />
+            </Link>
+          }
+        />
+      </div>
       <div className="filterbar">
         <Field label="Cash account">
           <select value={bank} onChange={(e) => setBank(e.target.value)}>

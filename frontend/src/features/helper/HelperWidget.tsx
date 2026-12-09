@@ -11,6 +11,7 @@ import {
   ArrowUpRight,
   Compass,
   EyeOff,
+  RotateCcw,
   Send,
   Sparkles,
   X,
@@ -36,8 +37,14 @@ interface ChatMessage {
   steps?: string[];
   links?: HelperLink[];
   tour?: HelperTourStep[];
+  tourTitle?: string;
   sources?: string[];
   mood?: PiloMood;
+}
+
+interface ActiveTourState {
+  steps: HelperTourStep[];
+  title: string;
 }
 
 export function HelperWidget() {
@@ -57,7 +64,7 @@ export function HelperWidget() {
   const [input, setInput] = useState("");
   const [mood, setMood] = useState<PiloMood>("idle");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [activeTour, setActiveTour] = useState<HelperTourStep[] | null>(null);
+  const [activeTour, setActiveTour] = useState<ActiveTourState | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
@@ -78,7 +85,13 @@ export function HelperWidget() {
   });
 
   const askMutation = useMutation({
-    mutationFn: (question: string) =>
+    mutationFn: ({
+      question,
+      history,
+    }: {
+      question: string;
+      history: Array<{ role: "user" | "pilo"; text: string }>;
+    }) =>
       result(
         api.POST("/api/v1/businesses/{business_id}/helper/ask", {
           params: { path: { business_id: business.id } },
@@ -86,6 +99,7 @@ export function HelperWidget() {
             question,
             current_route: location.pathname,
             locale: locale as "en" | "ur" | "ur-Latn",
+            history,
           },
         }),
       ),
@@ -109,6 +123,7 @@ export function HelperWidget() {
           steps: data.steps ?? [],
           links: data.links ?? [],
           tour: data.tour ?? [],
+          tourTitle: data.tour_title ?? "",
           sources: data.sources ?? [],
           mood: nextMood,
         },
@@ -136,14 +151,18 @@ export function HelperWidget() {
     (raw: string) => {
       const text = raw.trim();
       if (text.length < 2 || askMutation.isPending) return;
+      const history = messages.slice(-4).map((m) => ({
+        role: m.role,
+        text: m.text.slice(0, 380),
+      }));
       setInput("");
       setMessages((prev) => [
         ...prev,
         { id: `user-${Date.now()}`, role: "user", text },
       ]);
-      askMutation.mutate(text);
+      askMutation.mutate({ question: text, history });
     },
-    [askMutation],
+    [askMutation, messages],
   );
 
   const handleSubmit = (e: FormEvent) => {
@@ -172,10 +191,10 @@ export function HelperWidget() {
     }
   };
 
-  const startTour = (steps: HelperTourStep[]) => {
+  const startTour = (steps: HelperTourStep[], title = "") => {
     if (!steps.length) return;
     setOpen(false);
-    setActiveTour(steps);
+    setActiveTour({ steps, title });
   };
 
   // Keyboard shortcut: Ctrl+/ toggles Pilo; Escape closes panel.
@@ -217,12 +236,14 @@ export function HelperWidget() {
 
   const suggestions = suggestionsQuery.data?.suggestions ?? [];
   const quickTour = suggestionsQuery.data?.quick_tour ?? [];
+  const quickTourTitle = suggestionsQuery.data?.quick_tour_title ?? "";
 
   return (
     <>
       {activeTour && (
         <HelperTourOverlay
-          steps={activeTour}
+          steps={activeTour.steps}
+          tourTitle={activeTour.title}
           onClose={() => setActiveTour(null)}
         />
       )}
@@ -254,16 +275,32 @@ export function HelperWidget() {
               <div>
                 <div className="pilo-panel-title">{tx("Pilo · App Guide")}</div>
                 <div className="pilo-panel-subtitle">
-                  {tx("Read-only guide · Never edits your books")}
+                  {tx("Read-only guide · Knows every LedgerPilot feature")}
                 </div>
               </div>
             </div>
             <div className="pilo-panel-header-actions">
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  className="pilo-icon-btn"
+                  onClick={() => {
+                    setMessages([]);
+                    setMood("happy");
+                  }}
+                  title={tx("Back to page suggestions")}
+                  aria-label={tx("Back to page suggestions")}
+                >
+                  <RotateCcw size={15} />
+                </button>
+              )}
               <button
                 type="button"
                 className="pilo-icon-btn"
                 onClick={hideLauncher}
-                title={tx("Hide Pilo button (press Ctrl+/ anytime to bring back)")}
+                title={tx(
+                  "Hide Pilo button (press Ctrl+/ anytime to bring back)",
+                )}
                 aria-label={tx("Hide Pilo button")}
               >
                 <EyeOff size={15} />
@@ -284,7 +321,7 @@ export function HelperWidget() {
               <div className="pilo-welcome">
                 <p className="pilo-welcome-copy">
                   {tx(
-                    "Hi! I'm Pilo. Ask me how any LedgerPilot feature works, where to find a setting, or click a question below.",
+                    "Hi! I'm Pilo. Ask me how any LedgerPilot feature works — from adding bank accounts and invoices to supplier payments, tax returns, or WhatsApp — and I'll walk you through it step by step.",
                   )}
                 </p>
 
@@ -292,10 +329,14 @@ export function HelperWidget() {
                   <button
                     type="button"
                     className="pilo-tour-launch-btn"
-                    onClick={() => startTour(quickTour)}
+                    onClick={() => startTour(quickTour, quickTourTitle)}
                   >
                     <Compass size={15} />
-                    <span>{tx("Quick tour of this page")}</span>
+                    <span>
+                      {quickTourTitle
+                        ? `${tx("Quick tour")}: ${quickTourTitle} (${quickTour.length})`
+                        : tx("Quick tour of this page")}
+                    </span>
                   </button>
                 )}
 
@@ -342,10 +383,14 @@ export function HelperWidget() {
                           <button
                             type="button"
                             className="pilo-action-btn primary"
-                            onClick={() => startTour(msg.tour!)}
+                            onClick={() =>
+                              startTour(msg.tour!, msg.tourTitle ?? "")
+                            }
                           >
                             <Compass size={14} />
-                            {tx("Show me step by step")}
+                            {msg.tourTitle
+                              ? `${tx("Guide me")}: ${msg.tourTitle} (${msg.tour.length})`
+                              : tx("Show me step by step")}
                           </button>
                         )}
                         {msg.links?.map((link) => (

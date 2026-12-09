@@ -98,7 +98,7 @@ export function Reconciliation() {
         description="Tie your closing statement to the ledger, with evidence for every outstanding item."
       />
       <ErrorNotice error={accounts.error || evidence.error || prepare.error} />
-      <div className="dashboard-grid">
+      <div className="dashboard-grid" data-help-id="reconciliation-panel">
         <section className="panel settings-section">
           <form
             onSubmit={(e) => {

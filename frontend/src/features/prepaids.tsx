@@ -123,6 +123,7 @@ export function Prepaids() {
         actions={
           writer && (
             <Button
+              data-help-id="prepaids-add-btn"
               onClick={() => {
                 create.reset();
                 setCreating(true);

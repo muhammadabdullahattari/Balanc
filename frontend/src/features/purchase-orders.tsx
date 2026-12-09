@@ -308,7 +308,7 @@ export function PurchaseOrdersAndCollections({
       {section === "po" ? (
         <>
           <div className="dashboard-grid">
-            <section className="panel settings-section">
+            <section className="panel settings-section" data-help-id="po-create">
               <h2>Create purchase order</h2>
               <form
                 onSubmit={(e) => {
@@ -382,7 +382,7 @@ export function PurchaseOrdersAndCollections({
               </form>
             </section>
 
-            <section className="panel settings-section">
+            <section className="panel settings-section" data-help-id="po-match">
               <h2>Check supplier bill against PO</h2>
               <p className="muted">
                 Invoices exceeding the agreed purchase order price tolerance
@@ -536,7 +536,10 @@ export function PurchaseOrdersAndCollections({
         </>
       ) : (
         <div className="dashboard-grid">
-          <section className="panel settings-section">
+          <section
+            className="panel settings-section"
+            data-help-id="collections-ladder"
+          >
             <h2>Reminder tone & escalation ladder</h2>
             <p className="muted">
               Customize how overdue reminders sound, and automatically escalate
