@@ -276,6 +276,7 @@ export function Banking() {
         description="Import your statement, review the details, and keep your bank activity connected to your books."
         actions={
           <Button
+            data-help-id="banking-import-statement"
             disabled={!bank}
             onClick={() => {
               setUpload(true);

@@ -496,6 +496,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from ledgerpilot.autonomous.router import router as autonomous_router
     from ledgerpilot.connectors.ecommerce_webhooks import router as ecommerce_webhooks_router
     from ledgerpilot.connectors.router import router as connectors_router
+    from ledgerpilot.helper.router import router as helper_router
     from ledgerpilot.inventory.router import router as trader_inventory_router
     from ledgerpilot.public_api.router import mgmt_router as public_api_mgmt_router
     from ledgerpilot.public_api.router import public_router
@@ -529,6 +530,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(custom_reports_router, prefix=configured.api_v1_prefix)
     application.include_router(fx_router, prefix=configured.api_v1_prefix)
     application.include_router(whatsapp_two_way_router, prefix=configured.api_v1_prefix)
+    application.include_router(helper_router, prefix=configured.api_v1_prefix)
     application.include_router(observability_router)
     return application
 

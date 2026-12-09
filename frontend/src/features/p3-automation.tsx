@@ -822,7 +822,7 @@ export function MultichannelReminders({
 
       {showReminderDispatch && (
         <>
-          <div className="panel">
+          <div className="panel" data-help-id="reminders-dispatch">
             <h3>{tx("Send a reminder")}</h3>
         <p className="muted">
           {tx(
@@ -1371,7 +1371,7 @@ export function SupplierPortalConnectors() {
         </p>
       </div>
 
-      <div className="panel">
+      <div className="panel" data-help-id="supplier-connect-portal">
         <h3>{tx("Connect a supplier portal")}</h3>
         <p className="muted">
           {tx(
@@ -2049,7 +2049,7 @@ export function HumanApprovedSupplierPayments() {
         )}
       </div>
 
-      <div className="panel">
+      <div className="panel" data-help-id="supplier-add-bank">
         <h3>Add a supplier's bank details</h3>{" "}
         <p className="muted">
           {" "}
@@ -2193,7 +2193,7 @@ export function HumanApprovedSupplierPayments() {
         )}
       </div>
 
-      <div className="panel">
+      <div className="panel" data-help-id="supplier-prepare-payment">
         <h3>Prepare a payment</h3>
         <p className="muted">
           Choose an open supplier bill (or type a reference), pick the
@@ -2298,7 +2298,7 @@ export function HumanApprovedSupplierPayments() {
       </div>
 
       {query.data && (
-        <div className="panel">
+        <div className="panel" data-help-id="supplier-approve-payments">
           <h3>Approve payments</h3>
           <p className="muted">
             {" "}

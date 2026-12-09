@@ -180,7 +180,7 @@ export function Close() {
       <ErrorNotice
         error={periods.error || tasks.error || readiness.error || lock.error}
       />
-      <div className="filterbar">
+      <div className="filterbar" data-help-id="close-period-select">
         <Field label="Accounting period">
           <select value={period} onChange={(e) => setPeriod(e.target.value)}>
             <option value="">Choose a period</option>

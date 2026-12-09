@@ -234,7 +234,7 @@ export function Refunds() {
         description="Refunds link back to an original settlement, issued credit note and document."
       />
       <ErrorNotice error={payments.error || parties.error} />
-      <section className="panel">
+      <section className="panel" data-help-id="refunds-table">
         {payments.data?.items.length ? (
           <>
             <Table

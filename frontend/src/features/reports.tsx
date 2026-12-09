@@ -343,23 +343,25 @@ export function Reports() {
         description="Review balances, cash forecasts and the entries behind each figure."
       />
       <AskBooks key={b.id} />
-      <SectionTabs
-        id="reports"
-        label="Financial reports"
-        value={tab}
-        onChange={setTab}
-        items={[
-          ["profit", "Profit & loss"],
-          ["balance", "Balance sheet"],
-          ["trial", "Trial balance"],
-          ["receivables", "Receivables"],
-          ["payables", "Payables"],
-          ["forecast", "Cash forecast"],
-          ["tax", "Tax support"],
-          ["budgets", "Budget vs. Actual"],
-          ["custom", "Custom reports"],
-        ]}
-      />
+      <div data-help-id="reports-tabs">
+        <SectionTabs
+          id="reports"
+          label="Financial reports"
+          value={tab}
+          onChange={setTab}
+          items={[
+            ["profit", "Profit & loss"],
+            ["balance", "Balance sheet"],
+            ["trial", "Trial balance"],
+            ["receivables", "Receivables"],
+            ["payables", "Payables"],
+            ["forecast", "Cash forecast"],
+            ["tax", "Tax support"],
+            ["budgets", "Budget vs. Actual"],
+            ["custom", "Custom reports"],
+          ]}
+        />
+      </div>
       {["budgets", "custom"].includes(tab) ? (
         <div
           id="reports-panel"

@@ -341,6 +341,7 @@ export function Trade({ kind }: { kind: "invoice" | "bill" }) {
         }
         actions={
           <Button
+            data-help-id="trade-new-document"
             onClick={() => {
               setOpen(true);
               setPayload(undefined);

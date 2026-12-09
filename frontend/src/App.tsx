@@ -223,6 +223,11 @@ const TraderInventory = lazy(() =>
     default: m.Inventory,
   })),
 );
+const HelperWidget = lazy(() =>
+  import("./features/helper/HelperWidget").then((m) => ({
+    default: m.HelperWidget,
+  })),
+);
 /** Download a page's code ahead of the click (hover, focus or idle time). */
 const P3_AUTOMATION = () => import("./features/p3-automation");
 const ROUTE_CODE: Record<string, () => Promise<unknown>> = {
@@ -981,6 +986,7 @@ function Workspace() {
                 <button
                   type="button"
                   className="command-palette-trigger"
+                  data-help-id="nav-command-palette"
                   aria-label={`${tx("Jump to…")} Ctrl+K`}
                   onClick={() => {
                     setPaletteOpen(true);
@@ -1013,6 +1019,7 @@ function Workspace() {
                 <select
                   aria-label="Language"
                   className="locale-select"
+                  data-help-id="nav-language-select"
                   value={locale}
                   onChange={(e) =>
                     handleLocaleChange(e.target.value as AppLocale)
@@ -1024,6 +1031,7 @@ function Workspace() {
                 </select>
                 <button
                   className="icon-button"
+                  data-help-id="nav-theme-toggle"
                   aria-label={tx(
                     theme === "light"
                       ? "Switch to dark mode"
@@ -1042,6 +1050,7 @@ function Workspace() {
                 </span>
                 <button
                   className="icon-button"
+                  data-help-id="nav-sign-out"
                   aria-label={tx("Sign out")}
                   disabled={logout.isPending}
                   onClick={() => logout.mutate()}
@@ -1462,6 +1471,16 @@ function Workspace() {
                       run: () => navigate("/settings/billing"),
                     },
                     {
+                      id: "action-ask-pilo",
+                      label: "Ask Pilo — App Guide",
+                      hint: "Ctrl+/",
+                      run: () => {
+                        window.dispatchEvent(
+                          new CustomEvent("ledgerpilot:open-pilo"),
+                        );
+                      },
+                    },
+                    {
                       id: "action-theme",
                       label:
                         theme === "light"
@@ -1593,6 +1612,9 @@ function Workspace() {
             </main>
           </div>
         </div>
+        <Suspense fallback={null}>
+          <HelperWidget />
+        </Suspense>
       </BusinessContext.Provider>
     </AccessContext.Provider>
   );
