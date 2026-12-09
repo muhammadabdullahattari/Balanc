@@ -1,6 +1,6 @@
 import { PortfolioTriage } from "./portfolio-triage";
 import { QRCodeSVG } from "qrcode.react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -10,13 +10,15 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  LogOut,
   Mail,
   Plus,
   Search,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { api, result, keys, queryClient } from "../api/runtime";
+import { api, result, keys, queryClient, clearSession } from "../api/runtime";
+import { useT, type AppLocale } from "../i18n";
 import { TimezoneSelect } from "../components/timezone-select";
 import {
   Button,
@@ -30,7 +32,110 @@ import type { components } from "../api/generated/schema";
 
 type PlanKey = "starter" | "growth" | "enterprise";
 
-export function MFASetup({ onComplete }: { onComplete: () => void }) {
+function ChooserTopBar({
+  email,
+  left,
+  onSignOut,
+  signingOut,
+}: {
+  email?: string;
+  left?: ReactNode;
+  onSignOut?: () => void;
+  signingOut?: boolean;
+}) {
+  const { locale, setLocale, tx } = useT();
+  const fallbackLogout = useMutation({
+    mutationFn: () => result(api.POST("/api/v1/auth/logout")),
+    onSuccess: () => {
+      clearSession();
+      queryClient.setQueryData(keys.session, null);
+    },
+  });
+  const saveLocale = useMutation({
+    mutationFn: (next: AppLocale) =>
+      result(
+        api.PATCH("/api/v1/auth/me/preferences", {
+          body: { preferred_locale: next },
+        }),
+      ),
+    onSuccess: (_data, next) => {
+      queryClient.setQueryData(
+        keys.session,
+        (prev: Record<string, unknown> | null | undefined) =>
+          prev ? { ...prev, preferred_locale: next } : prev,
+      );
+    },
+  });
+  const handleSignOut = () => {
+    if (onSignOut) {
+      onSignOut();
+    } else {
+      fallbackLogout.mutate();
+    }
+  };
+  const isBusy = Boolean(signingOut || fallbackLogout.isPending);
+  return (
+    <>
+      <div className="chooser-topbar">
+        {left || (
+          <span className="brand">
+            <span className="brand-mark">L</span>LedgerPilot
+          </span>
+        )}
+        <div className="chooser-account">
+          {email && (
+            <span
+              className="chooser-user-pill"
+              title={`${tx("Signed in as")}: ${email}`}
+            >
+              <span className="user-avatar" aria-hidden="true">
+                {email.slice(0, 1).toUpperCase()}
+              </span>
+              <span>{email}</span>
+            </span>
+          )}
+          <select
+            aria-label="Language"
+            className="locale-select"
+            value={locale}
+            onChange={(e) => {
+              const next = e.target.value as AppLocale;
+              setLocale(next);
+              if (email) saveLocale.mutate(next);
+            }}
+          >
+            <option value="en">EN</option>
+            <option value="ur">اردو</option>
+            <option value="ur-Latn">Roman Urdu</option>
+          </select>
+          <Button
+            type="button"
+            variant="secondary"
+            className="chooser-signout"
+            busy={isBusy}
+            onClick={handleSignOut}
+          >
+            <LogOut size={15} aria-hidden="true" /> {tx("Sign out")}
+          </Button>
+        </div>
+      </div>
+      <ErrorNotice error={fallbackLogout.error} />
+    </>
+  );
+}
+
+export function MFASetup({
+  onComplete,
+  email,
+  onSignOut,
+  signingOut,
+}: {
+  onComplete: () => void;
+  email?: string;
+  onSignOut?: () => void;
+  signingOut?: boolean;
+}) {
+  const { tx } = useT();
   const [code, setCode] = useState("");
   const enroll = useMutation({
     mutationFn: () => result(api.POST("/api/v1/auth/mfa/enroll")),
@@ -40,12 +145,18 @@ export function MFASetup({ onComplete }: { onComplete: () => void }) {
       result(api.POST("/api/v1/auth/mfa/confirm", { body: { code } })),
   });
   return (
-    <section className="setup-card">
-      <ShieldCheck size={30} />
-      <h2>Protect your financial workspace.</h2>
-      <p className="muted">
-        Add an authenticator before creating or managing a business.
-      </p>
+    <main className="setup-shell">
+      <ChooserTopBar
+        email={email}
+        onSignOut={onSignOut}
+        signingOut={signingOut}
+      />
+      <section className="setup-card">
+        <ShieldCheck size={30} />
+        <h2>{tx("Protect your financial workspace.")}</h2>
+        <p className="muted">
+          {tx("Add an authenticator before creating or managing a business.")}
+        </p>
       <ErrorNotice error={enroll.error || confirm.error} />
       {confirm.data ? (
         <>
@@ -100,7 +211,8 @@ export function MFASetup({ onComplete }: { onComplete: () => void }) {
           Set up authenticator
         </Button>
       )}
-    </section>
+      </section>
+    </main>
   );
 }
 function PortfolioBankReview({ businessId }: { businessId: string }) {
@@ -145,16 +257,23 @@ function PortfolioBankReview({ businessId }: { businessId: string }) {
 export function BusinessChooser({
   identity,
   onChoose,
+  onSignOut,
+  signingOut,
+  signOutError,
   initialOnboardingSessionId,
   initialOnboardingCanceled,
   onClearOnboardingReturn,
 }: {
   identity: components["schemas"]["IdentityRead"];
   onChoose: (id: string) => void;
+  onSignOut?: () => void;
+  signingOut?: boolean;
+  signOutError?: unknown;
   initialOnboardingSessionId?: string;
   initialOnboardingCanceled?: boolean;
   onClearOnboardingReturn?: () => void;
 }) {
+  const { tx } = useT();
   const [search, setSearch] = useState("");
   const [portfolio, setPortfolio] = useState(false);
   const [open, setOpen] = useState(false);
@@ -284,6 +403,9 @@ export function BusinessChooser({
   if (!identity.mfa)
     return (
       <MFASetup
+        email={identity.email}
+        onSignOut={onSignOut}
+        signingOut={signingOut}
         onComplete={() => {
           void queryClient.invalidateQueries({ queryKey: keys.session });
         }}
@@ -293,9 +415,11 @@ export function BusinessChooser({
   if (initialOnboardingSessionId && onboardingStatus.isPending) {
     return (
       <main className="chooser">
-        <span className="brand">
-          <span className="brand-mark">L</span>LedgerPilot
-        </span>
+        <ChooserTopBar
+          email={identity.email}
+          onSignOut={onSignOut}
+          signingOut={signingOut}
+        />
         <h2>Confirming your yearly subscription…</h2>
         <p className="muted">
           Verifying your Stripe payment and preparing your invoice receipt.
@@ -309,21 +433,23 @@ export function BusinessChooser({
     const plans = plansQuery.data?.plans || [];
     return (
       <main className="chooser chooser-plans">
-        <div className="onboarding-plans-top">
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setShowPlanStep(false);
-              setCanceledNotice(false);
-              onClearOnboardingReturn?.();
-            }}
-          >
-            <ArrowLeft size={15} /> Back to workspaces
-          </Button>
-          <span className="brand">
-            <span className="brand-mark">L</span>LedgerPilot
-          </span>
-        </div>
+        <ChooserTopBar
+          email={identity.email}
+          onSignOut={onSignOut}
+          signingOut={signingOut}
+          left={
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setShowPlanStep(false);
+                setCanceledNotice(false);
+                onClearOnboardingReturn?.();
+              }}
+            >
+              <ArrowLeft size={15} /> {tx("Back to workspaces")}
+            </Button>
+          }
+        />
 
         <ol className="onboarding-steps" aria-label="Setup steps">
           <li className="onboarding-step onboarding-step-active">
@@ -438,13 +564,16 @@ export function BusinessChooser({
   const showSearch = listed.length > 3 || Boolean(search) || Boolean(cursor);
   return (
     <main className="chooser">
-      <span className="brand">
-        <span className="brand-mark">L</span>LedgerPilot
-      </span>
+      <ChooserTopBar
+        email={identity.email}
+        onSignOut={onSignOut}
+        signingOut={signingOut}
+      />
+      <ErrorNotice error={signOutError} />
       <header className="chooser-head">
-        <p className="eyebrow">ONE WORKSPACE. A CLEARER PICTURE.</p>
-        <h1>Where would you like to work?</h1>
-        <p className="muted">Choose a business to open its books.</p>
+        <p className="eyebrow">{tx("ONE WORKSPACE. A CLEARER PICTURE.")}</p>
+        <h1>{tx("Where would you like to work?")}</h1>
+        <p className="muted">{tx("Choose a business to open its books.")}</p>
       </header>
       {paidOnboarding && (
         <div role="status" className="billing-banner billing-banner-success">
@@ -470,11 +599,11 @@ export function BusinessChooser({
         {showSearch ? (
           <label className="chooser-search">
             <Search size={16} aria-hidden="true" />
-            <span className="sr-only">Find a business by name</span>
+            <span className="sr-only">{tx("Find a business by name")}</span>
             <input
               type="search"
               maxLength={100}
-              placeholder="Find a business by name"
+              placeholder={tx("Find a business by name")}
               value={search}
               onChange={(e) => {
                 setCursor(undefined);
@@ -498,7 +627,7 @@ export function BusinessChooser({
             }}
           />
           <span className="chooser-toggle-track" aria-hidden="true" />
-          Show portfolio review status
+          {tx("Show portfolio review status")}
         </label>
       </div>
       {portfolio && (
@@ -524,7 +653,7 @@ export function BusinessChooser({
                   </Badge>
                 </span>
                 <span className="business-card-open">
-                  Open books <ArrowRight size={15} aria-hidden="true" />
+                  {tx("Open books")} <ArrowRight size={15} aria-hidden="true" />
                 </span>
               </button>
               {portfolio && <PortfolioBankReview businessId={b.id} />}
@@ -535,14 +664,20 @@ export function BusinessChooser({
               <Plus size={20} />
             </span>
             <h3>
-              {paidOnboarding ? "Complete business setup" : "Create a business"}
+              {tx(
+                paidOnboarding
+                  ? "Complete business setup"
+                  : "Create a business",
+              )}
             </h3>
             <p>
               {paidOnboarding
                 ? `Finish setup to activate your ${paidOnboarding.plan} yearly plan.`
-                : requirePlanBeforeBusiness
-                  ? "Choose a yearly plan to unlock your new workspace."
-                  : "Start with a clean set of books."}
+                : tx(
+                    requirePlanBeforeBusiness
+                      ? "Choose a yearly plan to unlock your new workspace."
+                      : "Start with a clean set of books.",
+                  )}
             </p>
           </button>
         </div>
@@ -568,10 +703,11 @@ export function BusinessChooser({
           <Mail size={18} />
         </span>
         <div className="chooser-invite-body">
-          <h2 id="chooser-invite-title">Have an invitation?</h2>
+          <h2 id="chooser-invite-title">{tx("Have an invitation?")}</h2>
           <p className="muted">
-            Paste the token from your invitation email to join someone else’s
-            books.
+            {tx(
+              "Paste the token from your invitation email to join someone else’s books.",
+            )}
           </p>
           <form
             onSubmit={(e) => {
@@ -582,14 +718,14 @@ export function BusinessChooser({
             }}
           >
             <label className="sr-only" htmlFor="chooser-invite-token">
-              Invitation token
+              {tx("Invitation token")}
             </label>
             <input
               id="chooser-invite-token"
               name="token"
               required
               minLength={16}
-              placeholder="Invitation token"
+              placeholder={tx("Invitation token")}
               autoComplete="off"
             />
             <Button busy={invitation.isPending} variant="secondary">
@@ -692,7 +828,17 @@ export function BusinessChooser({
           >
             <input name="jurisdiction" required maxLength={100} />
           </Field>
-          <Button busy={create.isPending}>Create business</Button>
+          <div className="p3-modal-actions">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={create.isPending}
+              onClick={() => setOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button busy={create.isPending}>Create business</Button>
+          </div>
         </form>
       </Modal>
     </main>

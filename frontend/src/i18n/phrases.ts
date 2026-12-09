@@ -501,6 +501,73 @@ export const PHRASES: Record<string, PhraseEntry> = {
   "You’re all caught up.": ["سب کام مکمل ہیں۔", "Sab kaam mukammal hain."],
   "This page isn’t here.": ["یہ صفحہ موجود نہیں ہے۔", "Yeh safha mojood nahi hai."],
   "Back to overview": ["جائزے پر واپس جائیں", "Jaizay par wapas jayein"],
+
+  // ── Workspace Chooser & Onboarding ─────────────────────────────────────
+  "ONE WORKSPACE. A CLEARER PICTURE.": [
+    "ایک ورک اسپیس، واضح تصویر۔",
+    "AIK WORKSPACE, WAZEH TASVEER.",
+  ],
+  "Where would you like to work?": [
+    "آپ کس کاروبار میں کام کرنا چاہتے ہیں؟",
+    "Aap kis karobar mein kaam karna chahte hain?",
+  ],
+  "Choose a business to open its books.": [
+    "کھاتے کھولنے کے لیے کوئی کاروبار منتخب کریں۔",
+    "Khatay kholnay ke liye koi karobar muntakhib karein.",
+  ],
+  "Find a business by name": [
+    "نام سے کاروبار تلاش کریں",
+    "Naam se karobar talash karein",
+  ],
+  "Show portfolio review status": [
+    "پورٹ فولیو جائزہ حیثیت دکھائیں",
+    "Portfolio jaiza haisiyat dikhayein",
+  ],
+  "Open books": ["کھاتے کھولیں", "Khatay kholein"],
+  "Create a business": ["نیا کاروبار بنائیں", "Naya karobar banayein"],
+  "Create your business": ["اپنا کاروبار بنائیں", "Apna karobar banayein"],
+  "Create business": ["کاروبار بنائیں", "Karobar banayein"],
+  "Complete business setup": ["کاروباری سیٹ اپ مکمل کریں", "Karobari setup mukammal karein"],
+  "Start with a clean set of books.": [
+    "صاف اور نئے کھاتوں کے ساتھ آغاز کریں۔",
+    "Saaf aur naye khaton ke sath aghaz karein.",
+  ],
+  "Choose a yearly plan to unlock your new workspace.": [
+    "نیا ورک اسپیس کھولنے کے لیے سالانہ پلان منتخب کریں۔",
+    "Naya workspace kholnay ke liye salana plan chunein.",
+  ],
+  "Have an invitation?": ["کیا آپ کے پاس دعوت نامہ ہے؟", "Kya aap ke pas dawatnama hai?"],
+  "Paste the token from your invitation email to join someone else’s books.": [
+    "کسی اور کے کھاتوں میں شامل ہونے کے لیے دعوتی ای میل کا ٹوکن یہاں چسپاں کریں۔",
+    "Kisi aur ke khaton mein shamil honay ke liye invitation email ka token yahan paste karein.",
+  ],
+  "Invitation token": ["دعوتی ٹوکن", "Invitation token"],
+  "Join business": ["کاروبار میں شامل ہوں", "Karobar mein shamil hon"],
+  "Back to workspaces": ["ورک اسپیسز پر واپس جائیں", "Workspaces par wapas jayein"],
+  "Business name": ["کاروبار کا نام", "Karobar ka naam"],
+  "Jurisdiction / accounting policy": [
+    "ٹیکس دائرہ اختیار / اکاؤنٹنگ پالیسی",
+    "Tax ilaqa / accounting policy",
+  ],
+  "Use the policy reviewed by your accountant.": [
+    "اپنے اکاؤنٹنٹ کی منظور کردہ پالیسی درج کریں۔",
+    "Apne accountant ki manzoor shuda policy darj karein.",
+  ],
+  "These settings determine how your financial reports are prepared.": [
+    "یہ ترتیبات طے کرتی ہیں کہ آپ کی مالیاتی رپورٹس کیسے تیار ہوں گی۔",
+    "Yeh tarteebat tay karti hain ke aap ki maali reports kaise tayyar hongi.",
+  ],
+  "Protect your financial workspace.": [
+    "اپنے مالیاتی ورک اسپیس کو محفوظ بنائیں۔",
+    "Apne maali workspace ko mehfooz banayein.",
+  ],
+  "Add an authenticator before creating or managing a business.": [
+    "کاروبار بنانے یا چلانے سے پہلے اوتھینٹیکیٹر ایپ شامل کریں۔",
+    "Karobar bananay ya chalanay se pehle authenticator app shamil karein.",
+  ],
+  "Set up authenticator": ["اوتھینٹیکیٹر سیٹ اپ کریں", "Authenticator set up karein"],
+  "Verify authenticator": ["اوتھینٹیکیٹر کی تصدیق کریں", "Authenticator tasdeeq karein"],
+  "Signed in as": ["سائن ان اکاؤنٹ", "Sign in account"],
 };
 
 const LOWER_MAP = new Map<string, PhraseEntry>();

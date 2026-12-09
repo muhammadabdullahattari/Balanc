@@ -735,6 +735,9 @@ function Workspace() {
     return (
       <BusinessChooser
         identity={session.data}
+        onSignOut={() => logout.mutate()}
+        signingOut={logout.isPending}
+        signOutError={logout.error}
         initialOnboardingSessionId={onboardingReturn.sessionId}
         initialOnboardingCanceled={onboardingReturn.canceled}
         onClearOnboardingReturn={clearOnboardingReturn}
@@ -748,10 +751,19 @@ function Workspace() {
   if (business.error || !business.data)
     return (
       <main className="fatal">
-        <ErrorNotice error={business.error} />
-        <Button onClick={() => setBusinessId(undefined)}>
-          Choose another business
-        </Button>
+        <ErrorNotice error={business.error || logout.error} />
+        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+          <Button onClick={() => setBusinessId(undefined)}>
+            Choose another business
+          </Button>
+          <Button
+            variant="secondary"
+            busy={logout.isPending}
+            onClick={() => logout.mutate()}
+          >
+            <LogOut size={15} /> Sign out
+          </Button>
+        </div>
       </main>
     );
   return (

@@ -1108,7 +1108,71 @@ summary {
 .chooser {
   max-width: 1080px;
   margin: 0 auto;
-  padding: 40px 32px 64px;
+  padding: 32px 32px 64px;
+}
+.chooser-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 44px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.chooser-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.chooser-user-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.84rem;
+  max-width: 260px;
+}
+.chooser-user-pill span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chooser-user-pill .user-avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+.chooser-signout {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+}
+.setup-shell {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 32px 20px 64px;
+}
+.setup-shell .chooser-topbar {
+  margin-bottom: 28px;
+}
+.setup-shell .setup-card {
+  margin: 0 auto;
+}
+@media (max-width: 640px) {
+  .chooser-topbar {
+    margin-bottom: 28px;
+  }
+  .chooser-user-pill {
+    max-width: 190px;
+  }
 }
 .chooser > .brand {
   margin-bottom: 56px;
