@@ -18,6 +18,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ledgerpilot.identity.dependencies import CSRF_COOKIE
 from ledgerpilot.identity.security import digest
+from ledgerpilot.platform_admin.security import ADMIN_CSRF_COOKIE, ADMIN_CSRF_HEADER
 from ledgerpilot.shared.admission import RedisAdmission
 from ledgerpilot.shared.telemetry import emit
 
@@ -120,7 +121,35 @@ class FoundationMiddleware:
             or request.url.path.startswith(f"{settings.api_v1_prefix}/public-uploads/")
             or request.url.path.startswith("/public/v1/")
         )
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and not signed_webhook:
+        admin_prefix = settings.admin_api_prefix.rstrip("/")
+        is_admin_path = bool(admin_prefix) and (
+            request.url.path == admin_prefix or request.url.path.startswith(admin_prefix + "/")
+        )
+        if is_admin_path:
+            origin = request.headers.get("origin")
+            if settings.app_env not in {"local", "test"} and not settings.admin_allowed_origins:
+                await reject("ERR_NOT_FOUND", "Record not found.", 404)
+                return
+            if origin and origin not in settings.admin_allowed_origins:
+                await reject("ERR_NOT_FOUND", "Record not found.", 404)
+                return
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                admin_cookie = request.cookies.get(ADMIN_CSRF_COOKIE, "")
+                admin_csrf = request.headers.get(ADMIN_CSRF_HEADER, "")
+                if (
+                    not admin_cookie
+                    or not admin_cookie.isascii()
+                    or not admin_csrf.isascii()
+                    or not secrets.compare_digest(admin_cookie, admin_csrf)
+                ):
+                    await reject("ERR_CSRF", "Origin or CSRF check failed.", 403)
+                    return
+
+        if (
+            request.method not in {"GET", "HEAD", "OPTIONS"}
+            and not signed_webhook
+            and not is_admin_path
+        ):
             cookie = request.cookies.get(CSRF_COOKIE, "")
             csrf = request.headers.get("x-csrf-token", "")
             origin = request.headers.get("origin")
@@ -235,6 +264,7 @@ class FoundationMiddleware:
             return
         rate_guarded_public = request.method == "POST" and (
             scope["path"].startswith(settings.api_v1_prefix + "/auth/")
+            or (bool(admin_prefix) and scope["path"].startswith(admin_prefix + "/auth/"))
             or public_upload
             or scope["path"] == f"{settings.api_v1_prefix}/webhooks/inbound-email"
             or scope["path"] == f"{settings.api_v1_prefix}/webhooks/email-events"

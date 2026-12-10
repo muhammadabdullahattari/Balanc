@@ -24,7 +24,16 @@ from ledgerpilot.tenancy.schemas import CURRENCIES, BusinessCreate, InviteCreate
 
 
 def has_paid_subscription(db: Session, business_id: UUID) -> bool:
-    """Return True when this business holds an active plan."""
+    """Return True when this business holds an active plan or admin plan override."""
+    with contextlib.suppress(Exception):
+        override = db.execute(
+            text("SELECT app.active_plan_override(:b)"),
+            {"b": business_id},
+        ).scalar_one_or_none()
+        if isinstance(override, str):
+            override = json.loads(override)
+        if isinstance(override, dict) and override.get("status") == "active":
+            return True
     stripe_conn = db.execute(
         text("SELECT app.stripe_entitlement(:b)"),
         {"b": business_id},

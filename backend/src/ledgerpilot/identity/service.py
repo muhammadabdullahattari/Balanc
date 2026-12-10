@@ -387,7 +387,14 @@ def issue_session(db: Session, settings: Settings, user: User, mfa: bool) -> tup
     return encode_access(settings, user.id, family.id), refresh, csrf
 
 
-def login(db: Session, settings: Settings, data: Credentials) -> tuple[str, str, str]:
+def login(
+    db: Session,
+    settings: Settings,
+    data: Credentials,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> tuple[str, str, str]:
     user = repository.by_email(db, canonical_email(data.email))
     valid = verify_password(user.password_hash if user else None, data.password.get_secret_value())
     if not valid or not user:
@@ -411,6 +418,15 @@ def login(db: Session, settings: Settings, data: Credentials) -> tuple[str, str,
         user.id,
         data.mfa_code.get_secret_value() if data.mfa_code else None,
         data.recovery_code.get_secret_value() if data.recovery_code else None,
+    )
+    from ledgerpilot.platform_admin.service import record_customer_login_event
+
+    record_customer_login_event(
+        db,
+        user_id=user.id,
+        auth_method="password_mfa" if mfa else "password",
+        ip_address=ip_address,
+        user_agent=user_agent,
     )
     return issue_session(db, settings, user, mfa)
 

@@ -190,6 +190,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.warning("Startup disposal reconciliation skipped.")
 
+        try:
+            from ledgerpilot.platform_admin.bootstrap import bootstrap_initial_admin_if_configured
+
+            bootstrap_initial_admin_if_configured(application.state.sessions, configured)
+        except Exception:
+            logger.warning("Startup platform admin bootstrap skipped.")
+
         if startup_migrations_enabled(os.environ, configured):
             import threading
 
@@ -220,6 +227,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 command.upgrade(cfg, "head")
                                 lock_conn.commit()
                                 logger.info("Automatic database migrations completed successfully.")
+                                try:
+                                    from ledgerpilot.platform_admin.bootstrap import (
+                                        bootstrap_initial_admin_if_configured,
+                                    )
+
+                                    bootstrap_initial_admin_if_configured(
+                                        application.state.sessions, configured
+                                    )
+                                except Exception:
+                                    logger.warning("Post-migration admin bootstrap skipped.")
                                 break
                             finally:
                                 lock_conn.execute(text("SELECT pg_advisory_unlock(78291044)"))
@@ -296,9 +313,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         or os.environ.get("RAILWAY_SERVICE_ID")
     )
     application.add_middleware(FoundationMiddleware)
+    cors_origins = list(
+        dict.fromkeys([*configured.allowed_origins, *configured.admin_allowed_origins])
+    )
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=configured.allowed_origins,
+        allow_origins=cors_origins,
         allow_origin_regex=(
             r"^https://balanc(-[a-z0-9-]+)?\.vercel\.app$"
             if is_railway and not configured.require_restricted_db_role
@@ -310,6 +330,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Content-Type",
             "Authorization",
             "X-CSRF-Token",
+            "X-Admin-CSRF-Token",
             "X-Request-ID",
             "Range",
             "If-Match",
@@ -530,7 +551,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(custom_reports_router, prefix=configured.api_v1_prefix)
     application.include_router(fx_router, prefix=configured.api_v1_prefix)
     application.include_router(whatsapp_two_way_router, prefix=configured.api_v1_prefix)
+    from ledgerpilot.platform_admin.router import router as platform_admin_router
+
     application.include_router(helper_router, prefix=configured.api_v1_prefix)
+    application.include_router(
+        platform_admin_router,
+        prefix=configured.admin_api_prefix.rstrip("/"),
+        include_in_schema=False,
+    )
     application.include_router(observability_router)
     return application
 

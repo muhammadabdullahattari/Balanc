@@ -2334,12 +2334,41 @@ def get_subscription(
     settings: Settings = request.app.state.settings
     current = load(db, business_id, "stripe")
     snapshot = current.get("snapshot") or {}
+    override: dict[str, Any] | None = None
+    if type(db).__name__ != "MagicMock":
+        with contextlib.suppress(Exception):
+            raw_ov = db.execute(
+                text("SELECT app.active_plan_override(:b)"), {"b": business_id}
+            ).scalar_one_or_none()
+            if isinstance(raw_ov, str):
+                raw_ov = json.loads(raw_ov)
+            if isinstance(raw_ov, dict) and raw_ov.get("status") == "active":
+                override = raw_ov
     if not snapshot and type(db).__name__ != "MagicMock":
         ent = db.execute(
             text("SELECT app.stripe_entitlement(:b)"), {"b": business_id}
         ).scalar_one_or_none()
         if isinstance(ent, dict):
             snapshot = ent
+    if override is not None:
+        ov_plan = str(override.get("plan") or "starter")
+        ov_meta = _plan_meta(ov_plan)
+        return BillingSubscriptionRead(
+            status="active",
+            plan=ov_plan,
+            paid_access=True,
+            grace_until=None,
+            cancel_at_period_end=False,
+            subscription_id=snapshot.get("subscription_id") or current.get("subscription_id"),
+            customer=current.get("customer"),
+            current_period_end=None,
+            billing_interval="year",
+            amount=ov_meta["amount_cents"],
+            currency="usd",
+            latest_invoice_url=snapshot.get("latest_invoice_url"),
+            latest_invoice_pdf=snapshot.get("latest_invoice_pdf"),
+            stripe_enabled=settings.stripe_billing_configured,
+        )
     plan = str(snapshot.get("plan") or current.get("plan") or "starter")
     meta = _plan_meta(plan)
     return BillingSubscriptionRead(

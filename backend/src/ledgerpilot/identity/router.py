@@ -180,13 +180,27 @@ def reset(data: ResetRequest, db: DB) -> dict[str, str]:
     return {"status": "reset"}
 
 
+def _login_client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()[:64]
+    return (request.client.host if request.client else "unknown")[:64]
+
+
 @router.post(
     "/login",
     response_model=contracts.responses["identity.login"],
     response_model_exclude_unset=True,
 )
 def login(data: Credentials, request: Request, response: Response, db: DB) -> dict[str, str]:
-    cookies(request, response, service.login(db, request.app.state.settings, data))
+    issued = service.login(
+        db,
+        request.app.state.settings,
+        data,
+        ip_address=_login_client_ip(request),
+        user_agent=request.headers.get("user-agent", ""),
+    )
+    cookies(request, response, issued)
     return {"status": "authenticated"}
 
 
@@ -336,6 +350,15 @@ def google_login(
     )
     if data.signup_password is not None:
         return {"status": "registered"}
+    from ledgerpilot.platform_admin.service import record_customer_login_event
+
+    record_customer_login_event(
+        db,
+        user_id=user.id,
+        auth_method="google",
+        ip_address=_login_client_ip(request),
+        user_agent=request.headers.get("user-agent", ""),
+    )
     cookies(request, response, service.issue_session(db, request.app.state.settings, user, mfa))
     return {"status": "authenticated"}
 

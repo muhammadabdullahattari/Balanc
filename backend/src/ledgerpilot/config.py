@@ -55,6 +55,12 @@ class Settings(BaseSettings):
         default=SecretStr("0123456789abcdef0123456789abcdef0123456789abcdef")
     )
     frontend_origins: str = "http://localhost:5173"
+    admin_origins: str = ""
+    admin_api_prefix: str = "/_platform/v1"
+    admin_session_ttl_seconds: int = Field(default=28800, ge=900, le=86400)
+    admin_idle_timeout_seconds: int = Field(default=3600, ge=300, le=28800)
+    admin_bootstrap_email: str = ""
+    admin_bootstrap_password: SecretStr | None = None
     stripe_secret_key: SecretStr | None = None
     stripe_webhook_secret: SecretStr | None = None
     # Bearer token a metrics scraper must send. Hosted /metrics is off without it.
@@ -600,7 +606,16 @@ class Settings(BaseSettings):
 
     @property
     def allowed_origins(self) -> list[str]:
-        return self.frontend_origins.split(",")
+        return [o.strip() for o in self.frontend_origins.split(",") if o.strip()]
+
+    @property
+    def admin_allowed_origins(self) -> list[str]:
+        configured = [o.strip() for o in self.admin_origins.split(",") if o.strip()]
+        if configured:
+            return configured
+        if self.app_env in {"local", "test"}:
+            return ["http://localhost:5174", "http://127.0.0.1:5174"]
+        return []
 
     @property
     def stripe_billing_configured(self) -> bool:
