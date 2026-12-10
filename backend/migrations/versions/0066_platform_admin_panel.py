@@ -313,7 +313,11 @@ def upgrade() -> None:
                         d::date::text AS day,
                         COALESCE(u.cnt, 0)::int AS signups,
                         COALESCE(s.rev, 0)::bigint AS revenue_cents
-                    FROM generate_series(now()::date - 29, now()::date, interval '1 day') AS d
+                    FROM generate_series(
+                        date_trunc('day', now()) - interval '29 days',
+                        date_trunc('day', now()),
+                        interval '1 day'
+                    ) AS d
                     LEFT JOIN (
                         SELECT created_at::date AS dt, count(*) AS cnt
                         FROM app.users
@@ -358,13 +362,13 @@ def upgrade() -> None:
                     LIMIT 10
                 )
                 SELECT jsonb_build_object(
-                    'users', to_jsonb(user_stats.*),
-                    'logins', to_jsonb(login_stats.*),
-                    'workspaces', to_jsonb(ws_stats.*),
-                    'revenue', to_jsonb(rev_stats.*),
-                    'daily_trend', COALESCE((SELECT jsonb_agg(daily_signups.*) FROM daily_signups), '[]'::jsonb),
-                    'recent_logins', COALESCE((SELECT jsonb_agg(recent_logins.*) FROM recent_logins), '[]'::jsonb),
-                    'recent_subscriptions', COALESCE((SELECT jsonb_agg(recent_subs.*) FROM recent_subs), '[]'::jsonb)
+                    'users', to_jsonb(user_stats),
+                    'logins', to_jsonb(login_stats),
+                    'workspaces', to_jsonb(ws_stats),
+                    'revenue', to_jsonb(rev_stats),
+                    'daily_trend', COALESCE((SELECT jsonb_agg(to_jsonb(daily_signups)) FROM daily_signups), '[]'::jsonb),
+                    'recent_logins', COALESCE((SELECT jsonb_agg(to_jsonb(recent_logins)) FROM recent_logins), '[]'::jsonb),
+                    'recent_subscriptions', COALESCE((SELECT jsonb_agg(to_jsonb(recent_subs)) FROM recent_subs), '[]'::jsonb)
                 )
                 FROM user_stats, login_stats, ws_stats, rev_stats;
             $$;
@@ -432,7 +436,7 @@ def upgrade() -> None:
                 )
                 SELECT jsonb_build_object(
                     'total', (SELECT count(*)::int FROM base),
-                    'items', COALESCE((SELECT jsonb_agg(to_jsonb(paged.*)) FROM paged), '[]'::jsonb)
+                    'items', COALESCE((SELECT jsonb_agg(to_jsonb(paged)) FROM paged), '[]'::jsonb)
                 );
             $$;
 
@@ -643,7 +647,7 @@ def upgrade() -> None:
                 )
                 SELECT jsonb_build_object(
                     'total', (SELECT count(*)::int FROM filtered),
-                    'items', COALESCE((SELECT jsonb_agg(to_jsonb(paged.*)) FROM paged), '[]'::jsonb)
+                    'items', COALESCE((SELECT jsonb_agg(to_jsonb(paged)) FROM paged), '[]'::jsonb)
                 );
             $$;
 
@@ -907,8 +911,8 @@ def upgrade() -> None:
                 )
                 SELECT jsonb_build_object(
                     'total', (SELECT count(*)::int FROM filtered),
-                    'summary', (SELECT to_jsonb(summary.*) FROM summary),
-                    'items', COALESCE((SELECT jsonb_agg(to_jsonb(paged.*)) FROM paged), '[]'::jsonb)
+                    'summary', (SELECT to_jsonb(summary) FROM summary),
+                    'items', COALESCE((SELECT jsonb_agg(to_jsonb(paged)) FROM paged), '[]'::jsonb)
                 );
             $$;
 
@@ -970,17 +974,17 @@ def upgrade() -> None:
                     LIMIT 15
                 )
                 SELECT jsonb_build_object(
-                    'background_jobs', to_jsonb(jobs.*),
-                    'recent_failed_jobs', COALESCE((SELECT jsonb_agg(recent_failed_jobs.*) FROM recent_failed_jobs), '[]'::jsonb),
-                    'email_outbox', to_jsonb(emails.*),
-                    'channels', to_jsonb(channels.*),
-                    'ai_usage_leaders', COALESCE((SELECT jsonb_agg(ai_leaders.*) FROM ai_leaders), '[]'::jsonb),
+                    'background_jobs', to_jsonb(jobs),
+                    'recent_failed_jobs', COALESCE((SELECT jsonb_agg(to_jsonb(recent_failed_jobs)) FROM recent_failed_jobs), '[]'::jsonb),
+                    'email_outbox', to_jsonb(emails),
+                    'channels', to_jsonb(channels),
+                    'ai_usage_leaders', COALESCE((SELECT jsonb_agg(to_jsonb(ai_leaders)) FROM ai_leaders), '[]'::jsonb),
                     'total_ai_runs_30d', (SELECT count(*)::int FROM app.ai_runs WHERE created_at >= now() - interval '30 days')
                 )
                 FROM jobs, emails, channels;
             $$;
 
-            GRANT EXECUTE ON FUNCTION app.record_user_login_event(uuid, text, text, text, text) TO {runtime};
+            GRANT EXECUTE ON FUNCTION app.record_user_login_event(uuid, uuid, text, text, text) TO {runtime};
             GRANT EXECUTE ON FUNCTION app.active_plan_override(uuid) TO {runtime};
             GRANT EXECUTE ON FUNCTION app.admin_dashboard_snapshot() TO {runtime};
             GRANT EXECUTE ON FUNCTION app.admin_list_users(text, text, int, int) TO {runtime};
@@ -1016,7 +1020,7 @@ def downgrade() -> None:
             DROP FUNCTION IF EXISTS app.admin_list_users(text, text, int, int);
             DROP FUNCTION IF EXISTS app.admin_dashboard_snapshot();
             DROP FUNCTION IF EXISTS app.active_plan_override(uuid);
-            DROP FUNCTION IF EXISTS app.record_user_login_event(uuid, text, text, text, text);
+            DROP FUNCTION IF EXISTS app.record_user_login_event(uuid, uuid, text, text, text);
 
             DROP POLICY IF EXISTS admin_definer_trade_docs_cnt ON app.trade_documents;
             DROP POLICY IF EXISTS admin_definer_journals_cnt ON app.journals;

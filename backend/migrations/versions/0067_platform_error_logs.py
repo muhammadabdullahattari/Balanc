@@ -210,9 +210,9 @@ def upgrade() -> None:
                 )
                 SELECT jsonb_build_object(
                     'total', (SELECT count(*)::int FROM filtered),
-                    'summary', (SELECT to_jsonb(summary.*) FROM summary),
+                    'summary', (SELECT to_jsonb(summary) FROM summary),
                     'features', COALESCE((SELECT jsonb_agg(feature) FROM features), '[]'::jsonb),
-                    'items', COALESCE((SELECT jsonb_agg(to_jsonb(paged.*)) FROM paged), '[]'::jsonb)
+                    'items', COALESCE((SELECT jsonb_agg(to_jsonb(paged)) FROM paged), '[]'::jsonb)
                 );
             $$;
 
