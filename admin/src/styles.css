@@ -796,3 +796,67 @@ tr.is-selected {
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+/* Live Error Logs Stream & Stack Trace Inspector */
+.nowrap {
+  white-space: nowrap;
+}
+
+.truncate-cell {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.error-msg-box {
+  font-size: 0.9rem;
+  line-height: 1.5;
+  word-break: break-word;
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+}
+
+.detail-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.code-snippet {
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #1c1115;
+  color: #f0b43c;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  overflow-x: auto;
+  border-left: 3px solid #f0b43c;
+}
+
+.trace-box {
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: #141923;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 360px;
+  border: 1px solid var(--line);
+}

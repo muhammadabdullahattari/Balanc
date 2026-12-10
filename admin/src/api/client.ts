@@ -285,6 +285,48 @@ export interface AuditLogRow {
   created_at: string;
 }
 
+export interface ErrorLogSummaryRow {
+  id: string;
+  request_id: string | null;
+  severity: "error" | "warning";
+  status_code: number;
+  error_code: string;
+  error_type: string;
+  message: string;
+  feature: string;
+  method: string;
+  path: string;
+  user_id: string | null;
+  user_email: string | null;
+  business_id: string | null;
+  workspace_name: string | null;
+  source_file: string | null;
+  source_line: number | null;
+  source_function: string | null;
+  code_line: string | null;
+  resolved: boolean;
+  resolved_at: string | null;
+  created_at: string;
+}
+
+export interface ErrorLogListResponse {
+  total: number;
+  summary: {
+    open_count: number;
+    errors_24h: number;
+    critical_5xx_24h: number;
+    affected_users_24h: number;
+  };
+  features: string[];
+  items: ErrorLogSummaryRow[];
+}
+
+export interface ErrorLogDetail extends ErrorLogSummaryRow {
+  traceback_text: string | null;
+  details: Record<string, unknown>;
+  resolved_by_email: string | null;
+}
+
 export class AdminApiError extends Error {
   status: number;
   code: string;
@@ -438,6 +480,23 @@ export const adminApi = {
     }),
 
   systemHealth: () => request<SystemHealthResponse>("GET", "/system-health"),
+
+  listErrorLogs: (
+    search: string,
+    severity: string,
+    feature: string,
+    resolved: string,
+    limit = 80,
+    offset = 0,
+  ) =>
+    request<ErrorLogListResponse>("GET", "/error-logs", {
+      query: { search, severity, feature, resolved, limit, offset },
+    }),
+  errorLogDetail: (id: string) => request<ErrorLogDetail>("GET", `/error-logs/${id}`),
+  resolveErrorLog: (id: string, reason: string) =>
+    request("POST", `/error-logs/${id}/resolve`, { body: { reason } }),
+  reopenErrorLog: (id: string, reason: string) =>
+    request("POST", `/error-logs/${id}/reopen`, { body: { reason } }),
 
   auditLogs: (q: string, limit = 80, offset = 0) =>
     request<{ total: number; items: AuditLogRow[] }>("GET", "/audit-logs", {

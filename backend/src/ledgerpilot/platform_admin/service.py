@@ -573,6 +573,68 @@ def get_system_health(db: Session) -> dict[str, Any]:
     return dict(_parse_jsonb(raw) or {})
 
 
+def list_error_logs(
+    db: Session,
+    *,
+    search: str = "",
+    severity: str = "all",
+    feature: str = "all",
+    resolved: str = "open",
+    limit: int = 60,
+    offset: int = 0,
+) -> dict[str, Any]:
+    raw: Any = db.execute(
+        text("SELECT app.admin_list_error_logs(:s, :sev, :feat, :res, :lim, :off)"),
+        {
+            "s": search.strip(),
+            "sev": severity,
+            "feat": feature,
+            "res": resolved,
+            "lim": limit,
+            "off": offset,
+        },
+    ).scalar_one()
+    return dict(_parse_jsonb(raw) or {"total": 0, "summary": {}, "features": [], "items": []})
+
+
+def get_error_log_detail(db: Session, error_id: UUID) -> dict[str, Any]:
+    raw: Any = db.execute(
+        text("SELECT app.admin_error_log_detail(:eid)"), {"eid": error_id}
+    ).scalar_one_or_none()
+    if raw is None:
+        raise DomainError("ERR_NOT_FOUND", "Error log entry not found.", 404)
+    return dict(_parse_jsonb(raw))
+
+
+def set_error_log_resolved(
+    db: Session,
+    admin: PlatformAdmin,
+    *,
+    error_id: UUID,
+    resolved: bool,
+    reason: str,
+    ip_address: str | None = None,
+) -> dict[str, object]:
+    ok = bool(
+        db.execute(
+            text("SELECT app.admin_resolve_error_log(:eid, :res, :aid)"),
+            {"eid": error_id, "res": resolved, "aid": admin.id},
+        ).scalar_one()
+    )
+    if not ok:
+        raise DomainError("ERR_NOT_FOUND", "Error log entry not found.", 404)
+    record_audit(
+        db,
+        admin=admin,
+        action="error_log.resolve" if resolved else "error_log.reopen",
+        target_type="error_log",
+        target_id=str(error_id),
+        reason=reason,
+        ip_address=ip_address,
+    )
+    return {"error_id": str(error_id), "resolved": resolved}
+
+
 # ---------------------------------------------------------------------------
 # Audit Logs & Admin Team Management
 # ---------------------------------------------------------------------------

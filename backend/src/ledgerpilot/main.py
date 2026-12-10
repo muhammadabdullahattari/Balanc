@@ -357,6 +357,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user_id=getattr(request.state, "user_id", None),
             business_id=getattr(request.state, "business_id", None),
         )
+        from ledgerpilot.platform_admin.error_capture import capture_request_error
+
+        capture_request_error(
+            request,
+            error=error,
+            status_code=error.status,
+            error_code=error.code,
+            message=error.message,
+        )
         return JSONResponse(
             {
                 "error": {"code": error.code, "message": error.message},
@@ -368,6 +377,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.exception_handler(HTTPException)
     async def http_error(request: Request, error: HTTPException) -> JSONResponse:
+        from ledgerpilot.platform_admin.error_capture import capture_request_error
+
+        capture_request_error(
+            request,
+            error=error,
+            status_code=error.status_code,
+            error_code="ERR_HTTP",
+            message=str(error.detail or "Request cannot be handled."),
+        )
         return JSONResponse(
             {
                 "error": {"code": "ERR_HTTP", "message": "Request cannot be handled."},
@@ -379,14 +397,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        fields = [{"location": list(e["loc"]), "type": e["type"]} for e in error.errors()]
+        from ledgerpilot.platform_admin.error_capture import capture_request_error
+
+        summary = "; ".join(
+            f"{'.'.join(str(p) for p in f['location'])}: {f['type']}" for f in fields[:5]
+        )
+        capture_request_error(
+            request,
+            error=error,
+            status_code=422,
+            error_code="ERR_VALIDATION",
+            message=f"Validation failed ({summary})" if summary else "Invalid request.",
+            extra_details={"validation_fields": fields[:12]},
+        )
         return JSONResponse(
             {
                 "error": {
                     "code": "ERR_VALIDATION",
                     "message": "Invalid request.",
-                    "fields": [
-                        {"location": list(e["loc"]), "type": e["type"]} for e in error.errors()
-                    ],
+                    "fields": fields,
                 },
                 "request_id": getattr(request.state, "request_id", None),
             },
@@ -420,6 +450,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 }
             )
         )
+        from ledgerpilot.platform_admin.error_capture import capture_request_error
+
+        db_err_type = type(orig).__name__ if orig else type(error).__name__
+        capture_request_error(
+            request,
+            error=error,
+            status_code=status,
+            error_code=code,
+            message=f"{db_err_type}: {str(orig or error)[:400]}",
+            extra_details={
+                "sqlstate": state,
+                "table": getattr(diag, "table_name", "") or "",
+                "constraint": getattr(diag, "constraint_name", "") or "",
+            },
+        )
         return JSONResponse(
             {
                 "error": {"code": code, "message": message},
@@ -438,6 +483,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "request_id": getattr(request.state, "request_id", None),
                 }
             )
+        )
+        from ledgerpilot.platform_admin.error_capture import capture_request_error
+
+        capture_request_error(
+            request,
+            error=error,
+            status_code=500,
+            error_code="ERR_INTERNAL",
+            message=f"{type(error).__name__}: {str(error) or 'Unhandled server exception'}",
         )
         return JSONResponse(
             {

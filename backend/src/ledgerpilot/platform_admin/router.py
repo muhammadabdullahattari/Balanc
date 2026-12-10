@@ -527,6 +527,143 @@ def admin_system_health(_identity: OpsAdmin, db: DB) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Module 5b: Live Error Logs & Stack Traces
+# ---------------------------------------------------------------------------
+
+
+@router.get("/error-logs")
+def admin_list_error_logs(
+    _identity: OpsAdmin,
+    db: DB,
+    search: str = Query(default="", max_length=160),
+    severity: str = Query(default="all", max_length=16),
+    feature: str = Query(default="all", max_length=80),
+    resolved: str = Query(default="open", max_length=16),
+    limit: int = Query(default=60, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    return service.list_error_logs(
+        db,
+        search=search,
+        severity=severity,
+        feature=feature,
+        resolved=resolved,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/error-logs/export.csv")
+def admin_export_error_logs_csv(
+    identity: OpsAdmin,
+    request: Request,
+    db: DB,
+    search: str = Query(default="", max_length=160),
+    severity: str = Query(default="all", max_length=16),
+    feature: str = Query(default="all", max_length=80),
+    resolved: str = Query(default="all", max_length=16),
+) -> PlainTextResponse:
+    data = service.list_error_logs(
+        db,
+        search=search,
+        severity=severity,
+        feature=feature,
+        resolved=resolved,
+        limit=200,
+        offset=0,
+    )
+    rows = [
+        [
+            e.get("created_at"),
+            e.get("severity"),
+            e.get("status_code"),
+            e.get("feature"),
+            e.get("user_email"),
+            e.get("workspace_name"),
+            e.get("error_code"),
+            e.get("error_type"),
+            f"{e.get('source_file') or ''}:{e.get('source_line') or ''}",
+            e.get("source_function"),
+            e.get("method"),
+            e.get("path"),
+            e.get("message"),
+            e.get("request_id"),
+            e.get("resolved"),
+        ]
+        for e in data.get("items", [])
+    ]
+    service.record_audit(
+        db,
+        admin=identity.admin,
+        action="error_logs.export_csv",
+        target_type="export",
+        details={"row_count": len(rows), "severity": severity, "feature": feature},
+        ip_address=_client_ip(request),
+    )
+    csv_body = service.render_csv(
+        [
+            "timestamp",
+            "severity",
+            "status_code",
+            "feature",
+            "user_email",
+            "workspace_name",
+            "error_code",
+            "error_type",
+            "location",
+            "function",
+            "method",
+            "path",
+            "message",
+            "support_reference",
+            "resolved",
+        ],
+        rows,
+    )
+    return PlainTextResponse(
+        content=csv_body,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="platform-error-logs.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/error-logs/{error_id}")
+def admin_error_log_detail(error_id: UUID, _identity: OpsAdmin, db: DB) -> dict[str, Any]:
+    return service.get_error_log_detail(db, error_id)
+
+
+@router.post("/error-logs/{error_id}/resolve")
+def admin_resolve_error_log(
+    error_id: UUID, body: AdminReasonIn, identity: OpsAdmin, request: Request, db: DB
+) -> dict[str, object]:
+    return service.set_error_log_resolved(
+        db,
+        identity.admin,
+        error_id=error_id,
+        resolved=True,
+        reason=body.reason,
+        ip_address=_client_ip(request),
+    )
+
+
+@router.post("/error-logs/{error_id}/reopen")
+def admin_reopen_error_log(
+    error_id: UUID, body: AdminReasonIn, identity: OpsAdmin, request: Request, db: DB
+) -> dict[str, object]:
+    return service.set_error_log_resolved(
+        db,
+        identity.admin,
+        error_id=error_id,
+        resolved=False,
+        reason=body.reason,
+        ip_address=_client_ip(request),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Module 6: Admin Audit Log & Admin Team
 # ---------------------------------------------------------------------------
 

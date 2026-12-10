@@ -32,6 +32,14 @@ def bind_identity(user_id: UUID, business_id: UUID | None = None) -> None:
             state["business_id"] = str(business_id)
 
 
+def current_identity_context() -> tuple[str | None, str | None]:
+    """Return (user_id, business_id) bound to the active request context, if any."""
+    state = _context.get() or {}
+    uid = state.get("user_id")
+    bid = state.get("business_id")
+    return (str(uid) if uid else None, str(bid) if bid else None)
+
+
 def emit(
     event: str, *, level: int = logging.INFO, error: Exception | None = None, **fields: Any
 ) -> None:

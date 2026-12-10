@@ -359,3 +359,119 @@ def test_rbac_audit_reasons_and_csv_formula_sanitization() -> None:
             ).status_code
             == 403
         )
+
+
+def test_error_capture_location_feature_and_secret_scrubbing() -> None:
+    from ledgerpilot.platform_admin.error_capture import (
+        extract_error_location,
+        infer_feature,
+        scrub_text,
+    )
+
+    assert infer_feature("/api/v1/businesses/abc/supplier-portals/123/sync") == "Supplier Portals"
+    assert infer_feature("/api/v1/businesses/abc/refunds") == "Payments & Refunds"
+    assert infer_feature("/api/v1/businesses/abc/helper/ask") == "Pilo Helper"
+    assert infer_feature("/api/v1/auth/login") == "Authentication"
+
+    scrubbed = scrub_text(
+        "Failed calling Stripe with sk_test_supersecretkey12345 and "
+        "Authorization: Bearer eyJhbGciOi.secret.sig password=mysecret"
+    )
+    assert "sk_test_supersecretkey12345" not in scrubbed
+    assert "eyJhbGciOi" not in scrubbed
+    assert "mysecret" not in scrubbed
+
+    try:
+        raise ValueError("Sample broken refund calculation")
+    except ValueError as exc:
+        sfile, sline, sfn, cline, tb = extract_error_location(exc)
+        assert sfile is not None and "test_platform_admin.py" in sfile
+        assert sline is not None and sline > 0
+        assert sfn == "test_error_capture_location_feature_and_secret_scrubbing"
+        assert cline is not None and "Sample broken refund calculation" in cline
+        assert tb is not None and "ValueError: Sample broken refund calculation" in tb
+
+
+def test_error_logs_endpoints_rbac_and_detail() -> None:
+    db = _InMemoryAdminDB()
+    super_pwd = "FounderStrong#Password2026"
+    bootstrap_initial_admin(
+        db,  # type: ignore[arg-type]
+        email="founder@balanc.example",
+        password=super_pwd,
+        name="Founder",
+    )
+    app = _make_admin_app(db)
+    origin = "https://admin-balanc.example"
+    err_id = uuid4()
+
+    with TestClient(app, base_url="https://testserver") as client:
+        csrf_super, _ = _sign_in_admin(
+            client, email="founder@balanc.example", password=super_pwd, origin=origin
+        )
+        h_super = {"Origin": origin, ADMIN_CSRF_HEADER: csrf_super}
+
+        sample_list = {
+            "total": 1,
+            "summary": {
+                "open_count": 1,
+                "errors_24h": 1,
+                "critical_5xx_24h": 1,
+                "affected_users_24h": 1,
+            },
+            "features": ["Payments & Refunds"],
+            "items": [
+                {
+                    "id": str(err_id),
+                    "request_id": "req-12345",
+                    "severity": "error",
+                    "status_code": 500,
+                    "error_code": "ERR_INTERNAL",
+                    "error_type": "KeyError",
+                    "message": "KeyError: 'credit_note_id'",
+                    "feature": "Payments & Refunds",
+                    "method": "POST",
+                    "path": "/api/v1/businesses/b1/refunds",
+                    "user_email": "owner@carshop.pk",
+                    "workspace_name": "The car shop",
+                    "source_file": "ledgerpilot/trade/router.py",
+                    "source_line": 412,
+                    "source_function": "record_refund",
+                    "code_line": "cid = payload['credit_note_id']",
+                    "resolved": False,
+                    "created_at": now().isoformat(),
+                }
+            ],
+        }
+        sample_detail = {
+            **sample_list["items"][0],
+            "traceback_text": "Traceback (most recent call last):\n  KeyError: 'credit_note_id'",
+            "details": {"ip_address": "10.0.0.5"},
+            "resolved_by_email": None,
+        }
+
+        with (
+            patch.object(admin_service, "list_error_logs", return_value=sample_list),
+            patch.object(admin_service, "get_error_log_detail", return_value=sample_detail),
+            patch.object(
+                admin_service,
+                "set_error_log_resolved",
+                return_value={"error_id": str(err_id), "resolved": True},
+            ),
+        ):
+            r_list = client.get("/_platform/v1/error-logs", headers={"Origin": origin})
+            assert r_list.status_code == 200
+            assert r_list.json()["items"][0]["user_email"] == "owner@carshop.pk"
+            assert r_list.json()["items"][0]["source_line"] == 412
+
+            r_det = client.get(f"/_platform/v1/error-logs/{err_id}", headers={"Origin": origin})
+            assert r_det.status_code == 200
+            assert "traceback_text" in r_det.json()
+
+            r_res = client.post(
+                f"/_platform/v1/error-logs/{err_id}/resolve",
+                json={"reason": "Fixed in commit abc1234"},
+                headers=h_super,
+            )
+            assert r_res.status_code == 200
+            assert r_res.json()["resolved"] is True

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  AlertTriangle,
   Building2,
   CreditCard,
   FileClock,
@@ -19,6 +20,7 @@ import { UsersPage } from "./pages/UsersPage";
 import { WorkspacesPage } from "./pages/WorkspacesPage";
 import { SubscriptionsPage } from "./pages/SubscriptionsPage";
 import { SystemHealthPage } from "./pages/SystemHealthPage";
+import { ErrorLogsPage } from "./pages/ErrorLogsPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { AdminTeamPage } from "./pages/AdminTeamPage";
 
@@ -27,6 +29,7 @@ type ConsoleTab =
   | "users"
   | "workspaces"
   | "subscriptions"
+  | "errors"
   | "health"
   | "audit"
   | "team";
@@ -95,6 +98,7 @@ export function ConsoleShell() {
     { id: "users", label: "Users & Logins", icon: Users, show: canSeeOps },
     { id: "workspaces", label: "Workspaces", icon: Building2, show: true },
     { id: "subscriptions", label: "Plans & Revenue", icon: CreditCard, show: true },
+    { id: "errors", label: "Error Logs", icon: AlertTriangle, show: canSeeOps },
     { id: "health", label: "System Health", icon: Activity, show: canSeeOps },
     { id: "audit", label: "Audit Log", icon: FileClock, show: canSeeOps },
     { id: "team", label: "Admin Team", icon: Shield, show: isSuper },
@@ -175,6 +179,7 @@ export function ConsoleShell() {
           {tab === "users" && canSeeOps && <UsersPage role={profile.role} />}
           {tab === "workspaces" && <WorkspacesPage role={profile.role} />}
           {tab === "subscriptions" && <SubscriptionsPage />}
+          {tab === "errors" && canSeeOps && <ErrorLogsPage />}
           {tab === "health" && canSeeOps && <SystemHealthPage />}
           {tab === "audit" && canSeeOps && <AuditLogsPage />}
           {tab === "team" && isSuper && <AdminTeamPage currentAdmin={profile} />}

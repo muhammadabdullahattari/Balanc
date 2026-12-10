@@ -164,8 +164,117 @@ describe("Platform Admin Console UI", () => {
     expect(screen.getByRole("button", { name: /Workspaces/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Plans & Revenue/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Users & Logins/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Error Logs/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /System Health/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Audit Log/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Admin Team/i })).not.toBeInTheDocument();
+  });
+
+  it("lists one-line error logs with email, feature & file:line and opens full stack trace on click", async () => {
+    vi.spyOn(adminApi, "me").mockResolvedValue({
+      id: "admin-1",
+      email: "founder@example.com",
+      name: "Founder Admin",
+      role: "super_admin",
+      mfa_verified: true,
+      active: true,
+      last_login_at: "2026-12-10T10:00:00Z",
+      created_at: "2026-12-01T10:00:00Z",
+    });
+    vi.spyOn(adminApi, "dashboard").mockResolvedValue({
+      users: { total_users: 5, verified_users: 5, suspended_users: 0, signups_7d: 1, signups_30d: 5 },
+      logins: { active_24h: 2, active_7d: 4, active_30d: 5, active_sessions: 2 },
+      workspaces: {
+        total_workspaces: 4,
+        paid_workspaces: 2,
+        comped_workspaces: 0,
+        unpaid_workspaces: 2,
+        starter_count: 2,
+        growth_count: 0,
+        enterprise_count: 0,
+      },
+      revenue: { total_collected_cents: 59800, pending_checkouts: 0, paid_checkouts: 2 },
+      daily_trend: [],
+      recent_logins: [],
+      recent_subscriptions: [],
+    });
+    vi.spyOn(adminApi, "listErrorLogs").mockResolvedValue({
+      total: 1,
+      summary: { open_count: 1, errors_24h: 1, critical_5xx_24h: 1, affected_users_24h: 1 },
+      features: ["Payments & Refunds"],
+      items: [
+        {
+          id: "err-1",
+          request_id: "2efbe1c1-566a-4b07-9c17-37b5406e90a0",
+          severity: "error",
+          status_code: 500,
+          error_code: "ERR_INTERNAL",
+          error_type: "KeyError",
+          message: "KeyError: 'credit_note_id'",
+          feature: "Payments & Refunds",
+          method: "POST",
+          path: "/api/v1/businesses/biz-1/refunds",
+          user_id: "u-1",
+          user_email: "owner@carshop.pk",
+          business_id: "biz-1",
+          workspace_name: "The car shop",
+          source_file: "ledgerpilot/trade/router.py",
+          source_line: 412,
+          source_function: "record_refund",
+          code_line: "cid = payload['credit_note_id']",
+          resolved: false,
+          resolved_at: null,
+          created_at: "2026-12-10T10:15:00Z",
+        },
+      ],
+    });
+    vi.spyOn(adminApi, "errorLogDetail").mockResolvedValue({
+      id: "err-1",
+      request_id: "2efbe1c1-566a-4b07-9c17-37b5406e90a0",
+      severity: "error",
+      status_code: 500,
+      error_code: "ERR_INTERNAL",
+      error_type: "KeyError",
+      message: "KeyError: 'credit_note_id'",
+      feature: "Payments & Refunds",
+      method: "POST",
+      path: "/api/v1/businesses/biz-1/refunds",
+      user_id: "u-1",
+      user_email: "owner@carshop.pk",
+      business_id: "biz-1",
+      workspace_name: "The car shop",
+      source_file: "ledgerpilot/trade/router.py",
+      source_line: 412,
+      source_function: "record_refund",
+      code_line: "cid = payload['credit_note_id']",
+      traceback_text: "Traceback (most recent call last):\n  File \"ledgerpilot/trade/router.py\", line 412\nKeyError: 'credit_note_id'",
+      details: { ip_address: "10.0.0.5" },
+      resolved: false,
+      resolved_at: null,
+      resolved_by_email: null,
+      created_at: "2026-12-10T10:15:00Z",
+    });
+
+    renderConsole();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Error Logs/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Error Logs/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("owner@carshop.pk")).toBeInTheDocument();
+      expect(screen.getByText("ledgerpilot/trade/router.py:412")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("ledgerpilot/trade/router.py:412"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Exact Failure Line" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Full Stack Trace (Scrubbed)")).toBeInTheDocument();
+      expect(screen.getByText("cid = payload['credit_note_id']")).toBeInTheDocument();
+    });
   });
 });
