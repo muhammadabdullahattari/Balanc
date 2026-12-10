@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ConsoleShell } from "../src/App";
 import { adminApi, AdminApiError } from "../src/api/client";
@@ -93,17 +93,23 @@ describe("Platform Admin Console UI", () => {
         },
       ],
     });
+    vi.spyOn(adminApi, "listErrorLogs").mockResolvedValue({
+      total: 0,
+      summary: { open_count: 0, errors_24h: 0, critical_5xx_24h: 0, affected_users_24h: 0 },
+      features: [],
+      items: [],
+    });
 
     renderConsole();
 
     await waitFor(() => {
-      expect(screen.getByText("Platform Console")).toBeInTheDocument();
+      expect(screen.getByLabelText(/Admin email/i)).toBeInTheDocument();
     });
 
     fireEvent.change(screen.getByLabelText(/Admin email/i), {
       target: { value: "founder@example.com" },
     });
-    fireEvent.change(screen.getByLabelText(/Password/i), {
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
       target: { value: "SuperSecretAdmin!2026" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Continue to 2FA/i }));
@@ -161,13 +167,14 @@ describe("Platform Admin Console UI", () => {
       expect(screen.getByText("Executive Overview")).toBeInTheDocument();
     });
 
-    expect(screen.getByRole("button", { name: /Workspaces/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Plans & Revenue/i })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Users & Logins/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Error Logs/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /System Health/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Audit Log/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Admin Team/i })).not.toBeInTheDocument();
+    const nav = within(screen.getByRole("navigation", { name: /Admin Console/i }));
+    expect(nav.getByRole("button", { name: /Workspaces/i })).toBeInTheDocument();
+    expect(nav.getByRole("button", { name: /Plans & Revenue/i })).toBeInTheDocument();
+    expect(nav.queryByRole("button", { name: /Users & Logins/i })).not.toBeInTheDocument();
+    expect(nav.queryByRole("button", { name: /Error Logs/i })).not.toBeInTheDocument();
+    expect(nav.queryByRole("button", { name: /System Health/i })).not.toBeInTheDocument();
+    expect(nav.queryByRole("button", { name: /Audit Log/i })).not.toBeInTheDocument();
+    expect(nav.queryByRole("button", { name: /Admin Team/i })).not.toBeInTheDocument();
   });
 
   it("lists one-line error logs with email, feature & file:line and opens full stack trace on click", async () => {

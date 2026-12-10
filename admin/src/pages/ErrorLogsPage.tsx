@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -15,8 +15,21 @@ import {
   AdminApiError,
   downloadCsv,
   formatDateTime,
+  formatRelativeTime,
 } from "../api/client";
 import { ReasonModal } from "../components/ReasonModal";
+
+const SEVERITY_PILLS = [
+  { id: "all", label: "All" },
+  { id: "error", label: "5xx Errors" },
+  { id: "warning", label: "4xx Warnings" },
+];
+
+const RESOLVED_PILLS = [
+  { id: "open", label: "Open" },
+  { id: "resolved", label: "Resolved" },
+  { id: "all", label: "All" },
+];
 
 export function ErrorLogsPage() {
   const qc = useQueryClient();
@@ -31,6 +44,14 @@ export function ErrorLogsPage() {
     nextResolved: boolean;
   } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !pendingAction) setSelectedId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingAction]);
 
   const listQuery = useQuery({
     queryKey: ["admin-error-logs", search, severity, feature, resolved],
@@ -61,6 +82,7 @@ export function ErrorLogsPage() {
       setPendingAction(null);
       setActionError(null);
       void qc.invalidateQueries({ queryKey: ["admin-error-logs"] });
+      void qc.invalidateQueries({ queryKey: ["admin-open-errors-badge"] });
       void qc.invalidateQueries({ queryKey: ["admin-error-log-detail", selectedId] });
     },
     onError: (err) => {
@@ -74,7 +96,7 @@ export function ErrorLogsPage() {
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
-      // ignore clipboard errors
+      // ignore
     }
   };
 
@@ -88,7 +110,7 @@ export function ErrorLogsPage() {
         <div>
           <h2>Error Logs &amp; Failure Inspector</h2>
           <p className="muted">
-            One-line stream of live API and server errors with user email, feature, and exact failing file &amp; line. Click any row to inspect the full stack trace.
+            Live one-line stream of backend errors with user email, feature, and exact failing file &amp; line. Click any row for the full trace.
           </p>
         </div>
         <div className="badge-row">
@@ -122,22 +144,22 @@ export function ErrorLogsPage() {
       {summary && (
         <section className="kpi-grid">
           <div className="kpi-card">
-            <span>Open Errors</span>
+            <span className="kpi-top">Open Errors</span>
             <strong>{summary.open_count}</strong>
             <small>Unresolved incidents</small>
           </div>
           <div className="kpi-card">
-            <span>Errors (24h)</span>
+            <span className="kpi-top">Errors (24h)</span>
             <strong>{summary.errors_24h}</strong>
             <small>All 4xx + 5xx events</small>
           </div>
           <div className="kpi-card accent">
-            <span>5xx Server Crashes (24h)</span>
+            <span className="kpi-top">5xx Server Crashes (24h)</span>
             <strong>{summary.critical_5xx_24h}</strong>
             <small>Unhandled / DB failures</small>
           </div>
           <div className="kpi-card">
-            <span>Affected Users (24h)</span>
+            <span className="kpi-top">Affected Users (24h)</span>
             <strong>{summary.affected_users_24h}</strong>
             <small>Unique logged-in emails</small>
           </div>
@@ -145,45 +167,59 @@ export function ErrorLogsPage() {
       )}
 
       <div className="toolbar">
-        <div className="search-box">
-          <Search size={15} />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search email, support ref, file, route, or message…"
-          />
+        <div className="toolbar-left">
+          <div className="search-box">
+            <Search size={15} />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search email, support ref, file, route, or message…"
+            />
+          </div>
+          <div className="pill-tabs" role="tablist" aria-label="Severity filter">
+            {SEVERITY_PILLS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                role="tab"
+                aria-selected={severity === p.id}
+                className={`pill-tab ${severity === p.id ? "is-active" : ""}`}
+                onClick={() => setSeverity(p.id)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <div className="pill-tabs" role="tablist" aria-label="Resolution status">
+            {RESOLVED_PILLS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                role="tab"
+                aria-selected={resolved === p.id}
+                className={`pill-tab ${resolved === p.id ? "is-active" : ""}`}
+                onClick={() => setResolved(p.id)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          {features.length > 0 && (
+            <select
+              value={feature}
+              onChange={(e) => setFeature(e.target.value)}
+              aria-label="Feature filter"
+            >
+              <option value="all">All features</option>
+              {features.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
-        <select
-          value={severity}
-          onChange={(e) => setSeverity(e.target.value)}
-          aria-label="Severity filter"
-        >
-          <option value="all">All severities</option>
-          <option value="error">5xx Server Errors</option>
-          <option value="warning">4xx Warnings</option>
-        </select>
-        <select
-          value={feature}
-          onChange={(e) => setFeature(e.target.value)}
-          aria-label="Feature filter"
-        >
-          <option value="all">All features</option>
-          {features.map((f) => (
-            <option key={f} value={f}>
-              {f}
-            </option>
-          ))}
-        </select>
-        <select
-          value={resolved}
-          onChange={(e) => setResolved(e.target.value)}
-          aria-label="Resolution status"
-        >
-          <option value="open">Open only</option>
-          <option value="resolved">Resolved</option>
-          <option value="all">All</option>
-        </select>
         <span className="muted">{listQuery.data?.total ?? 0} errors</span>
       </div>
 
@@ -191,7 +227,10 @@ export function ErrorLogsPage() {
         {listQuery.isPending ? (
           <div className="loading-box">Loading live error logs…</div>
         ) : items.length === 0 ? (
-          <p className="muted">All clear — no error logs match these filters.</p>
+          <div className="empty-state">
+            <strong>All clear — zero matching error logs</strong>
+            <span>Any API, database, or unhandled runtime error will stream here automatically.</span>
+          </div>
         ) : (
           <div className="table-wrap">
             <table className="error-stream-table">
@@ -213,10 +252,12 @@ export function ErrorLogsPage() {
                   return (
                     <tr
                       key={row.id}
-                      className={`clickable error-row ${selectedId === row.id ? "is-selected" : ""}`}
+                      className={`clickable error-sev-${row.severity} ${selectedId === row.id ? "is-selected" : ""}`}
                       onClick={() => setSelectedId(row.id)}
                     >
-                      <td className="nowrap muted">{formatDateTime(row.created_at)}</td>
+                      <td className="nowrap muted" title={formatDateTime(row.created_at)}>
+                        {formatRelativeTime(row.created_at)}
+                      </td>
                       <td className="nowrap">
                         <span
                           className={`badge ${row.status_code >= 500 ? "status-danger" : "status-pending"}`}
@@ -321,7 +362,7 @@ export function ErrorLogsPage() {
                   )}
                 </div>
 
-                <div className="subpanel stack">
+                <div className="subpanel stack-sm">
                   <h4>Error Message</h4>
                   <p className="error-msg-box">{detailQuery.data.message}</p>
                 </div>
@@ -347,7 +388,7 @@ export function ErrorLogsPage() {
                   </div>
                 </div>
 
-                <div className="subpanel stack">
+                <div className="subpanel stack-sm">
                   <h4>Exact Failure Line</h4>
                   <div className="mono">
                     <strong>File:</strong> {detailQuery.data.source_file || "Unavailable"}
@@ -364,7 +405,7 @@ export function ErrorLogsPage() {
                 </div>
 
                 {detailQuery.data.traceback_text && (
-                  <div className="stack">
+                  <div className="stack-sm">
                     <div className="row-between">
                       <h4>Full Stack Trace (Scrubbed)</h4>
                       <button
@@ -382,7 +423,7 @@ export function ErrorLogsPage() {
                   </div>
                 )}
 
-                <div className="stack">
+                <div className="stack-sm">
                   <h4>Request Context &amp; Diagnostics</h4>
                   <pre className="trace-box">
                     {JSON.stringify(detailQuery.data.details || {}, null, 2)}

@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, UserPlus } from "lucide-react";
+import { Eye, EyeOff, KeyRound, ShieldCheck, UserPlus } from "lucide-react";
 import {
   adminApi,
   AdminApiError,
   formatDateTime,
+  formatRelativeTime,
   type AdminProfile,
   type AdminRole,
 } from "../api/client";
@@ -20,6 +21,7 @@ export function AdminTeamPage({ currentAdmin }: AdminTeamPageProps) {
   const [name, setName] = useState("");
   const [role, setRole] = useState<AdminRole>("support_ops");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [reason, setReason] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -142,16 +144,31 @@ export function AdminTeamPage({ currentAdmin }: AdminTeamPageProps) {
             </label>
           </div>
           <div className="form-row">
-            <label className="field">
-              <span>Temporary password (15+ chars, upper/lower/digit/symbol)</span>
-              <input
-                type="password"
-                required
-                minLength={15}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </label>
+            <div className="field">
+              <label htmlFor="admin-temp-password">
+                Temporary password (15+ chars, upper/lower/digit/symbol)
+              </label>
+              <div className="input-with-action">
+                <input
+                  id="admin-temp-password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={15}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Generate a strong temporary password"
+                />
+                <button
+                  type="button"
+                  className="input-eye-btn"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  tabIndex={-1}
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </div>
             <label className="field">
               <span>Audit reason (min 5 chars)</span>
               <input
@@ -178,7 +195,17 @@ export function AdminTeamPage({ currentAdmin }: AdminTeamPageProps) {
       </section>
 
       <section className="panel">
-        <h3>Platform Admins ({admins.length})</h3>
+        <div className="panel-head">
+          <h3>Platform Admins ({admins.length})</h3>
+        </div>
+        {query.isPending ? (
+          <div className="loading-box">Loading admin team…</div>
+        ) : admins.length === 0 ? (
+          <div className="empty-state">
+            <ShieldCheck size={28} />
+            <strong>No platform admins found</strong>
+          </div>
+        ) : (
         <div className="table-wrap">
           <table>
             <thead>
@@ -195,19 +222,32 @@ export function AdminTeamPage({ currentAdmin }: AdminTeamPageProps) {
               {admins.map((a) => (
                 <tr key={a.id}>
                   <td>
-                    <strong>{a.name}</strong>
-                    <div className="muted">{a.email}</div>
+                    <div className="user-cell">
+                      <span className="avatar-circle" aria-hidden="true">
+                        {(a.name || a.email).slice(0, 1).toUpperCase()}
+                      </span>
+                      <div>
+                        <strong>{a.name}</strong>
+                        <div className="muted">{a.email}</div>
+                      </div>
+                    </div>
                   </td>
                   <td>
                     <span className="badge">{a.role}</span>
                   </td>
-                  <td>{a.mfa_verified ? "Enrolled" : "Pending setup"}</td>
+                  <td>
+                    <span className={`badge ${a.mfa_verified ? "status-active" : "status-warn"}`}>
+                      {a.mfa_verified ? "Enrolled" : "Pending setup"}
+                    </span>
+                  </td>
                   <td>
                     <span className={`badge ${a.active ? "status-active" : "status-danger"}`}>
                       {a.active ? "Active" : "Disabled"}
                     </span>
                   </td>
-                  <td>{formatDateTime(a.last_login_at)}</td>
+                  <td title={formatDateTime(a.last_login_at)}>
+                    {formatRelativeTime(a.last_login_at)}
+                  </td>
                   <td>
                     <div className="badge-row">
                       <button
@@ -233,6 +273,7 @@ export function AdminTeamPage({ currentAdmin }: AdminTeamPageProps) {
             </tbody>
           </table>
         </div>
+        )}
       </section>
 
       {pendingAction && (

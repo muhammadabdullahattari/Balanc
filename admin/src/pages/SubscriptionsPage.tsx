@@ -13,6 +13,13 @@ function safeExternalUrl(raw: string | null | undefined): string | null {
   }
 }
 
+const PLAN_TABS = [
+  { id: "all", label: "All Plans" },
+  { id: "starter", label: "Starter" },
+  { id: "growth", label: "Growth" },
+  { id: "enterprise", label: "Enterprise" },
+];
+
 export function SubscriptionsPage() {
   const [plan, setPlan] = useState("all");
   const [status, setStatus] = useState("all");
@@ -31,7 +38,7 @@ export function SubscriptionsPage() {
         <div>
           <h2>Subscriptions, Plans &amp; Revenue</h2>
           <p className="muted">
-            Every workspace plan purchased via Stripe or granted via Super Admin override, with invoice PDF links.
+            Every workspace plan purchased via Stripe or granted via Super Admin override, with direct invoice PDF links.
           </p>
         </div>
         <button
@@ -52,22 +59,22 @@ export function SubscriptionsPage() {
       {summary && (
         <section className="kpi-grid">
           <div className="kpi-card accent">
-            <span>Total Collected</span>
+            <span className="kpi-top">Total Collected</span>
             <strong>{formatMoney(summary.total_collected_cents)}</strong>
             <small>Confirmed paid &amp; claimed checkouts</small>
           </div>
           <div className="kpi-card">
-            <span>Active Paid</span>
+            <span className="kpi-top">Active Paid</span>
             <strong>{summary.active_paid_count}</strong>
             <small>Live Stripe subscriptions</small>
           </div>
           <div className="kpi-card">
-            <span>Admin Comped</span>
+            <span className="kpi-top">Admin Comped</span>
             <strong>{summary.comped_count}</strong>
-            <small>Manual plan overrides</small>
+            <small>Manual Super Admin overrides</small>
           </div>
           <div className="kpi-card">
-            <span>Pending / Canceled</span>
+            <span className="kpi-top">Pending / Canceled</span>
             <strong>
               {summary.pending_count} / {summary.canceled_count}
             </strong>
@@ -77,25 +84,35 @@ export function SubscriptionsPage() {
       )}
 
       <div className="toolbar">
-        <select value={plan} onChange={(e) => setPlan(e.target.value)} aria-label="Filter by plan">
-          <option value="all">All plans</option>
-          <option value="starter">Starter</option>
-          <option value="growth">Growth</option>
-          <option value="enterprise">Enterprise</option>
-        </select>
-        <select
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          aria-label="Filter by status"
-        >
-          <option value="all">All statuses</option>
-          <option value="claimed">Claimed</option>
-          <option value="paid">Paid</option>
-          <option value="comped">Comped (Override)</option>
-          <option value="pending">Pending</option>
-          <option value="canceled">Canceled</option>
-          <option value="expired">Expired</option>
-        </select>
+        <div className="toolbar-left">
+          <div className="pill-tabs" role="tablist" aria-label="Filter by plan">
+            {PLAN_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={plan === t.id}
+                className={`pill-tab ${plan === t.id ? "is-active" : ""}`}
+                onClick={() => setPlan(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <select
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            aria-label="Filter by status"
+          >
+            <option value="all">All statuses</option>
+            <option value="claimed">Claimed</option>
+            <option value="paid">Paid</option>
+            <option value="comped">Comped (Override)</option>
+            <option value="pending">Pending</option>
+            <option value="canceled">Canceled</option>
+            <option value="expired">Expired</option>
+          </select>
+        </div>
         <span className="muted">{query.data?.total ?? 0} records</span>
       </div>
 
@@ -103,7 +120,10 @@ export function SubscriptionsPage() {
         {query.isPending ? (
           <div className="loading-box">Loading subscriptions…</div>
         ) : items.length === 0 ? (
-          <p className="muted">No subscription records match these filters.</p>
+          <div className="empty-state">
+            <strong>No subscription records match these filters</strong>
+            <span>Paid checkouts and Super Admin comped plans will appear here.</span>
+          </div>
         ) : (
           <div className="table-wrap">
             <table>
@@ -140,9 +160,11 @@ export function SubscriptionsPage() {
                         <span className={`badge status-${row.status}`}>{row.status}</span>
                       </td>
                       <td className="num">
-                        {row.amount_paid_cents > 0
-                          ? formatMoney(row.amount_paid_cents, row.currency)
-                          : "—"}
+                        <strong>
+                          {row.amount_paid_cents > 0
+                            ? formatMoney(row.amount_paid_cents, row.currency)
+                            : "—"}
+                        </strong>
                       </td>
                       <td>
                         {pdf ? (
@@ -152,13 +174,13 @@ export function SubscriptionsPage() {
                             rel="noopener noreferrer"
                             className="link-btn"
                           >
-                            Invoice <ExternalLink size={13} />
+                            PDF <ExternalLink size={13} />
                           </a>
                         ) : (
                           "—"
                         )}
                       </td>
-                      <td>{formatDateTime(row.created_at)}</td>
+                      <td className="muted">{formatDateTime(row.created_at)}</td>
                     </tr>
                   );
                 })}

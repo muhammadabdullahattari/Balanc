@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
-import { adminApi, formatDateTime } from "../api/client";
+import { ScrollText, Search } from "lucide-react";
+import { adminApi, formatDateTime, formatRelativeTime } from "../api/client";
 
 export function AuditLogsPage() {
   const [q, setQ] = useState("");
@@ -40,13 +40,17 @@ export function AuditLogsPage() {
         {query.isPending ? (
           <div className="loading-box">Loading audit history…</div>
         ) : items.length === 0 ? (
-          <p className="muted">No audit log entries match this filter.</p>
+          <div className="empty-state">
+            <ScrollText size={28} />
+            <strong>No audit log entries match this filter</strong>
+            <span className="muted">Try clearing your search query.</span>
+          </div>
         ) : (
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Timestamp</th>
+                  <th>When</th>
                   <th>Admin</th>
                   <th>Action</th>
                   <th>Target</th>
@@ -57,12 +61,17 @@ export function AuditLogsPage() {
               <tbody>
                 {items.map((log) => (
                   <tr key={log.id}>
-                    <td>{formatDateTime(log.created_at)}</td>
+                    <td title={formatDateTime(log.created_at)}>
+                      <div>{formatRelativeTime(log.created_at)}</div>
+                      <small className="muted">{formatDateTime(log.created_at)}</small>
+                    </td>
                     <td>
                       <div>{log.admin_email}</div>
                       <small className="muted">{log.admin_role}</small>
                     </td>
-                    <td className="mono">{log.action}</td>
+                    <td>
+                      <span className="badge mono">{log.action}</span>
+                    </td>
                     <td className="mono">
                       {log.target_type}
                       {log.target_id ? ` · ${log.target_id.slice(0, 8)}` : ""}

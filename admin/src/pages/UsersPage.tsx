@@ -1,11 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Search, ShieldOff, CheckCircle2, LogOut, X } from "lucide-react";
+import {
+  CheckCircle2,
+  Copy,
+  Check,
+  Download,
+  LogOut,
+  Search,
+  ShieldOff,
+  X,
+} from "lucide-react";
 import {
   adminApi,
   AdminApiError,
   downloadCsv,
   formatDateTime,
+  formatRelativeTime,
   type AdminRole,
 } from "../api/client";
 import { ReasonModal } from "../components/ReasonModal";
@@ -15,12 +25,23 @@ interface UsersPageProps {
 }
 
 type UserActionKind = "suspend" | "unsuspend" | "revoke" | "verify";
+type UserDrawerTab = "workspaces" | "logins" | "sessions";
+
+const STATUS_PILLS = [
+  { id: "all", label: "All" },
+  { id: "verified", label: "Verified" },
+  { id: "unverified", label: "Unverified" },
+  { id: "suspended", label: "Suspended" },
+  { id: "mfa", label: "2FA Enabled" },
+];
 
 export function UsersPage({ role }: UsersPageProps) {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<UserDrawerTab>("workspaces");
+  const [copied, setCopied] = useState(false);
   const [pendingAction, setPendingAction] = useState<{
     kind: UserActionKind;
     email: string;
@@ -29,6 +50,14 @@ export function UsersPage({ role }: UsersPageProps) {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const canWrite = role === "super_admin" || role === "support_ops";
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !pendingAction) setSelectedId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingAction]);
 
   const listQuery = useQuery({
     queryKey: ["admin-users", search, status],
@@ -68,6 +97,16 @@ export function UsersPage({ role }: UsersPageProps) {
     },
   });
 
+  const copyEmail = async (email: string) => {
+    try {
+      await navigator.clipboard.writeText(email);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
   const items = listQuery.data?.items ?? [];
 
   return (
@@ -76,7 +115,7 @@ export function UsersPage({ role }: UsersPageProps) {
         <div>
           <h2>Users &amp; Login Activity</h2>
           <p className="muted">
-            Every registered account, login timestamps, active sessions, 2FA/Google status, and linked workspaces.
+            Every registered person, login history, active sessions, 2FA/Google status, and linked workspaces.
           </p>
         </div>
         <button
@@ -92,41 +131,53 @@ export function UsersPage({ role }: UsersPageProps) {
       </div>
 
       <div className="toolbar">
-        <div className="search-box">
-          <Search size={15} />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by email address…"
-          />
+        <div className="toolbar-left">
+          <div className="search-box">
+            <Search size={15} />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search user email…"
+            />
+          </div>
+          <div className="pill-tabs" role="tablist" aria-label="Status filter">
+            {STATUS_PILLS.map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                role="tab"
+                aria-selected={status === pill.id}
+                className={`pill-tab ${status === pill.id ? "is-active" : ""}`}
+                onClick={() => setStatus(pill.id)}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status filter">
-          <option value="all">All users</option>
-          <option value="verified">Verified</option>
-          <option value="unverified">Unverified</option>
-          <option value="suspended">Suspended</option>
-          <option value="mfa">2FA enabled</option>
-        </select>
-        <span className="muted">{listQuery.data?.total ?? 0} total</span>
+        <span className="muted">{listQuery.data?.total ?? 0} users</span>
       </div>
 
       <section className="panel">
         {listQuery.isPending ? (
           <div className="loading-box">Loading users…</div>
         ) : items.length === 0 ? (
-          <p className="muted">No users match this filter.</p>
+          <div className="empty-state">
+            <strong>No matching users</strong>
+            <span>Try clearing your search or switching the status filter.</span>
+          </div>
         ) : (
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Email</th>
+                  <th>User</th>
                   <th>Status</th>
-                  <th>Security</th>
+                  <th>Auth &amp; Security</th>
                   <th>Workspaces</th>
                   <th>Sessions</th>
-                  <th>Last Login</th>
+                  <th>Last Active</th>
                   <th>Joined</th>
                 </tr>
               </thead>
@@ -135,10 +186,16 @@ export function UsersPage({ role }: UsersPageProps) {
                   <tr
                     key={u.id}
                     className={`clickable ${selectedId === u.id ? "is-selected" : ""}`}
-                    onClick={() => setSelectedId(u.id)}
+                    onClick={() => {
+                      setDrawerTab("workspaces");
+                      setSelectedId(u.id);
+                    }}
                   >
                     <td>
-                      <strong>{u.email}</strong>
+                      <div className="row-center">
+                        <span className="avatar-circle">{u.email.slice(0, 1)}</span>
+                        <strong>{u.email}</strong>
+                      </div>
                     </td>
                     <td>
                       {u.suspended ? (
@@ -151,15 +208,27 @@ export function UsersPage({ role }: UsersPageProps) {
                     </td>
                     <td>
                       <div className="badge-row">
-                        {u.mfa_enabled && <span className="badge">2FA</span>}
+                        {u.mfa_enabled && <span className="badge status-active">2FA</span>}
                         {u.google_linked && <span className="badge">Google</span>}
-                        {!u.mfa_enabled && !u.google_linked && <span className="muted">Password</span>}
+                        {!u.mfa_enabled && !u.google_linked && (
+                          <span className="muted">Password</span>
+                        )}
                       </div>
                     </td>
                     <td>{u.workspace_count}</td>
-                    <td>{u.active_sessions} live</td>
-                    <td>{formatDateTime(u.last_login_at)}</td>
-                    <td>{formatDateTime(u.created_at)}</td>
+                    <td>
+                      {u.active_sessions > 0 ? (
+                        <span className="badge status-active">{u.active_sessions} live</span>
+                      ) : (
+                        <span className="muted">0 live</span>
+                      )}
+                    </td>
+                    <td title={formatDateTime(u.last_login_at)}>
+                      {formatRelativeTime(u.last_login_at)}
+                    </td>
+                    <td className="muted" title={formatDateTime(u.created_at)}>
+                      {formatDateTime(u.created_at)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -172,13 +241,35 @@ export function UsersPage({ role }: UsersPageProps) {
         <aside className="drawer-backdrop" onClick={() => setSelectedId(null)}>
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-head">
-              <div>
-                <h3>{detailQuery.data?.email || "User details"}</h3>
-                <p className="muted mono">{selectedId}</p>
+              <div className="row-center">
+                <span className="avatar-circle">
+                  {(detailQuery.data?.email || "?").slice(0, 1)}
+                </span>
+                <div>
+                  <h3>{detailQuery.data?.email || "User details"}</h3>
+                  <p className="muted mono">{selectedId}</p>
+                </div>
               </div>
-              <button type="button" className="icon-btn" onClick={() => setSelectedId(null)} aria-label="Close">
-                <X size={18} />
-              </button>
+              <div className="badge-row">
+                {detailQuery.data?.email && (
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => void copyEmail(detailQuery.data!.email)}
+                  >
+                    {copied ? <Check size={13} /> : <Copy size={13} />}
+                    {copied ? "Copied" : "Copy email"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setSelectedId(null)}
+                  aria-label="Close"
+                >
+                  <X size={17} />
+                </button>
+              </div>
             </div>
 
             {detailQuery.isPending || !detailQuery.data ? (
@@ -232,10 +323,42 @@ export function UsersPage({ role }: UsersPageProps) {
                   </div>
                 )}
 
-                <div>
-                  <h4>Workspaces ({detailQuery.data.workspaces.length})</h4>
-                  {detailQuery.data.workspaces.length === 0 ? (
-                    <p className="muted">This user has not created or joined a workspace yet.</p>
+                <div className="drawer-tabs" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={drawerTab === "workspaces"}
+                    className={`drawer-tab ${drawerTab === "workspaces" ? "is-active" : ""}`}
+                    onClick={() => setDrawerTab("workspaces")}
+                  >
+                    Workspaces ({detailQuery.data.workspaces.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={drawerTab === "logins"}
+                    className={`drawer-tab ${drawerTab === "logins" ? "is-active" : ""}`}
+                    onClick={() => setDrawerTab("logins")}
+                  >
+                    Login History ({detailQuery.data.login_events.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={drawerTab === "sessions"}
+                    className={`drawer-tab ${drawerTab === "sessions" ? "is-active" : ""}`}
+                    onClick={() => setDrawerTab("sessions")}
+                  >
+                    Sessions ({detailQuery.data.sessions.length})
+                  </button>
+                </div>
+
+                {drawerTab === "workspaces" &&
+                  (detailQuery.data.workspaces.length === 0 ? (
+                    <div className="empty-state">
+                      <strong>No workspaces yet</strong>
+                      <span>This user hasn&apos;t created or joined any business workspace.</span>
+                    </div>
                   ) : (
                     <div className="table-wrap">
                       <table>
@@ -272,13 +395,14 @@ export function UsersPage({ role }: UsersPageProps) {
                         </tbody>
                       </table>
                     </div>
-                  )}
-                </div>
+                  ))}
 
-                <div>
-                  <h4>Recent Login History ({detailQuery.data.login_events.length})</h4>
-                  {detailQuery.data.login_events.length === 0 ? (
-                    <p className="muted">No recorded login events since tracking started.</p>
+                {drawerTab === "logins" &&
+                  (detailQuery.data.login_events.length === 0 ? (
+                    <div className="empty-state">
+                      <strong>No login events yet</strong>
+                      <span>Sign-ins after login tracking was enabled appear here.</span>
+                    </div>
                   ) : (
                     <div className="table-wrap">
                       <table>
@@ -286,27 +410,29 @@ export function UsersPage({ role }: UsersPageProps) {
                           <tr>
                             <th>When</th>
                             <th>Method</th>
-                            <th>IP</th>
+                            <th>IP Address</th>
                           </tr>
                         </thead>
                         <tbody>
                           {detailQuery.data.login_events.map((ev) => (
                             <tr key={ev.id}>
-                              <td>{formatDateTime(ev.created_at)}</td>
-                              <td>
-                                <span className="badge">{ev.auth_method}</span>
+                              <td title={formatDateTime(ev.created_at)}>
+                                {formatRelativeTime(ev.created_at)}
                               </td>
-                              <td className="mono">{ev.ip_address || "—"}</td>
+                              <td>
+                                <span className="badge">
+                                  {ev.auth_method.replace("_", " + ")}
+                                </span>
+                              </td>
+                              <td className="mono muted">{ev.ip_address || "—"}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
-                  )}
-                </div>
+                  ))}
 
-                <div>
-                  <h4>Sessions ({detailQuery.data.sessions.length})</h4>
+                {drawerTab === "sessions" && (
                   <div className="table-wrap">
                     <table>
                       <thead>
@@ -321,19 +447,23 @@ export function UsersPage({ role }: UsersPageProps) {
                         {detailQuery.data.sessions.map((s) => (
                           <tr key={s.id}>
                             <td>
-                              <span className={`badge ${s.active ? "status-active" : "status-canceled"}`}>
+                              <span
+                                className={`badge ${s.active ? "status-active" : "status-canceled"}`}
+                              >
                                 {s.active ? "Active" : "Ended"}
                               </span>
                             </td>
                             <td>{s.mfa ? "Yes" : "No"}</td>
-                            <td>{formatDateTime(s.last_seen_at)}</td>
-                            <td>{formatDateTime(s.expires_at)}</td>
+                            <td title={formatDateTime(s.last_seen_at)}>
+                              {formatRelativeTime(s.last_seen_at)}
+                            </td>
+                            <td className="muted">{formatDateTime(s.expires_at)}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -351,7 +481,7 @@ export function UsersPage({ role }: UsersPageProps) {
                   ? `Force sign-out ${pendingAction.email}`
                   : `Verify email for ${pendingAction.email}`
           }
-          description="This action is immediately applied and permanently logged in the Admin Audit Log."
+          description="This action takes effect immediately and is permanently written to the Admin Audit Log."
           confirmLabel="Confirm action"
           danger={pendingAction.kind === "suspend" || pendingAction.kind === "revoke"}
           busy={actionMutation.isPending}
