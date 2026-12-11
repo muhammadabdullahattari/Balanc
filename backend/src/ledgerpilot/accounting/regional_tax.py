@@ -378,7 +378,7 @@ def seed_regional_tax_preset(
     # Ensure daily tax_filing_reminders job exists
     from ledgerpilot.jobs.scheduler import upsert_scheduled_job
 
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), db.begin_nested():
         upsert_scheduled_job(
             db,
             business_id=bid,

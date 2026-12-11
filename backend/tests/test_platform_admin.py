@@ -475,3 +475,47 @@ def test_error_logs_endpoints_rbac_and_detail() -> None:
             )
             assert r_res.status_code == 200
             assert r_res.json()["resolved"] is True
+
+
+def test_has_paid_subscription_isolates_plan_override_errors_in_savepoint() -> None:
+    """If app.active_plan_override fails (e.g. missing grant), the outer PG tx must stay healthy."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from ledgerpilot.tenancy.service import has_paid_subscription
+
+    class FakePostgresSession:
+        def __init__(self) -> None:
+            self.aborted = False
+            self.in_savepoint = False
+            self.savepoints_used = 0
+
+        @contextmanager
+        def begin_nested(self):
+            self.savepoints_used += 1
+            prev_aborted = self.aborted
+            self.in_savepoint = True
+            try:
+                yield self
+            except Exception:
+                # PostgreSQL ROLLBACK TO SAVEPOINT clears the sub-transaction failure
+                self.aborted = prev_aborted
+                raise
+            finally:
+                self.in_savepoint = False
+
+        def execute(self, stmt, params=None):
+            if self.aborted:
+                raise RuntimeError("InFailedSqlTransaction (25P02)")
+            sql = str(stmt)
+            if "active_plan_override" in sql:
+                self.aborted = True
+                raise PermissionError("permission denied for function active_plan_override")
+            if "stripe_entitlement" in sql:
+                return SimpleNamespace(scalar_one_or_none=lambda: {"status": "active"})
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+    db = FakePostgresSession()
+    assert has_paid_subscription(db, uuid4()) is True  # type: ignore[arg-type]
+    assert db.savepoints_used == 1
+    assert db.aborted is False

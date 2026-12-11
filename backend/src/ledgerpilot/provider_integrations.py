@@ -2336,7 +2336,7 @@ def get_subscription(
     snapshot = current.get("snapshot") or {}
     override: dict[str, Any] | None = None
     if type(db).__name__ != "MagicMock":
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception), db.begin_nested():
             raw_ov = db.execute(
                 text("SELECT app.active_plan_override(:b)"), {"b": business_id}
             ).scalar_one_or_none()

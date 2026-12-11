@@ -541,7 +541,7 @@ def create_saved_report(
     if data.enabled:
         from ledgerpilot.jobs.scheduler import upsert_scheduled_job
 
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception), db.begin_nested():
             upsert_scheduled_job(
                 db,
                 business_id=business_id,

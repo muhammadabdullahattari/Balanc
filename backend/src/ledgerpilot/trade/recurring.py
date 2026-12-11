@@ -200,7 +200,7 @@ def create_recurring_template(
     # Ensure daily recurring_invoices scheduled job exists for this business
     from ledgerpilot.jobs.scheduler import upsert_scheduled_job
 
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), db.begin_nested():
         upsert_scheduled_job(
             db,
             business_id=bid,
